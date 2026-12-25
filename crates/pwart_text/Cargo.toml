@@ -8,4 +8,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+harfrust.workspace = true
+png.workspace = true
 pwart_core.workspace = true
+
+[dev-dependencies]
+font-test-data.workspace = true
+ttf-noto-sans.workspace = true

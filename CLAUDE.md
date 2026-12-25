@@ -2,7 +2,7 @@
 
 pwart is a general-purpose, cross-platform 2D graphics library on the GPU, written in Rust and following Skia's architecture. A custom browser is its first user, but nothing browser-specific belongs in the library.
 
-**Status: M1 to M3 are written and pass on macOS; CI has never run. M4 is next.** Update this line when a milestone is done.
+**Status: M1 to M4 are written and pass on macOS; CI has never run. Next is the first real use (see the roadmap), then M5.** Update this line when a milestone is done.
 
 ## How to work here
 
@@ -26,6 +26,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p pwart_viewer
 cargo run -p pwart_viewer -- card --png out.png              # add --cpu for the reference
+cargo run -p pwart_viewer -- --text "Tiếng Việt 😀"           # any text in system fonts
 cargo check -p pwart --target wasm32-unknown-unknown
 ```
 

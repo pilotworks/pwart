@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
 use pwart_core::{
-    Affine, BlendMode, Canvas, Color, FillRule, Paint, Path, PathBuilder, Picture, Point, RRect,
-    Radius, Rect, Sampling, Shader, Stop, TileMode,
+    Affine, BlendMode, Canvas, Color, FillRule, GlyphRun, Paint, Path, PathBuilder, Picture, Point,
+    PositionedGlyph, RRect, Radius, Rect, Sampling, Shader, Stop, TileMode,
 };
 
-use crate::scenes::test_image;
+use crate::{
+    fonts::{emoji, sans, shape},
+    scenes::{large_image, test_image},
+};
 
 /// Small deterministic generator (SplitMix64), so failures can be reproduced
 /// from the seed alone.
@@ -45,7 +48,7 @@ pub fn random_picture(seed: u64, width: f32, height: f32, commands: usize) -> Pi
     let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, width, height));
     let mut depth = 0;
     for _ in 0..commands {
-        match random.next_u64() % 14 {
+        match random.next_u64() % 16 {
             0 => {
                 canvas.save();
                 depth += 1;
@@ -75,6 +78,20 @@ pub fn random_picture(seed: u64, width: f32, height: f32, commands: usize) -> Pi
                 let [dx, dy] = [0; 2].map(|_| random.range(0.0, 10.0));
                 let inner = random_rrect(&mut random, rect.outset(-dx, -dy));
                 canvas.draw_drrect(&outer, &inner, &random_paint(&mut random, width, height));
+            }
+            9 | 10 => {
+                let size = random.range(5.0, 40.0);
+                let shaped = if random.one_in(4) {
+                    shape(emoji(), "✍✍🏽", size)
+                } else {
+                    let words = ["Tiếng Việt", "ffi AV", "q\u{303}", "Hello, world"];
+                    let word = words[(random.next_u64() % 4) as usize];
+                    shape(sans(), word, size)
+                };
+                let x = random.range(-0.1, 0.9) * width;
+                let y = random.range(0.0, 1.1) * height;
+                let paint = random_paint(&mut random, width, height);
+                canvas.draw_glyphs(&shaped.run, Point::new(x, y), &paint);
             }
             7 | 8 => {
                 let path = path_from(&mut random, width, height);
@@ -197,10 +214,16 @@ fn random_paint(random: &mut Random, width: f32, height: f32) -> Paint {
             ];
             let mut mode = || modes[(random.next_u64() % 4) as usize];
             let (tile_x, tile_y) = (mode(), mode());
+            let (image, scale) = if random.one_in(3) {
+                (large_image(), 0.1)
+            } else {
+                (test_image(), 1.0)
+            };
             Shader::Image {
-                image: test_image(),
-                source: Rect::from_ltrb(0.0, 0.0, 8.0, 6.0),
+                source: Rect::from_ltrb(0.0, 0.0, image.width() as f32, image.height() as f32),
+                image,
                 transform: Affine::scale(random.range(1.0, 12.0), random.range(1.0, 12.0))
+                    .then(Affine::scale(scale, scale))
                     .then(Affine::rotate(random.range(-3.0, 3.0)))
                     .then(Affine::translate(center.x, center.y)),
                 tile_x,
@@ -278,6 +301,18 @@ pub fn strange_picture(seed: u64) -> Picture {
             );
         let path = builder.finish(FillRule::EvenOdd);
         canvas.draw_path(&path, &black);
+        let glyphs = [0, 1, 40, u32::MAX].map(|id| PositionedGlyph {
+            id,
+            offset: Point::new(pick(), pick()),
+        });
+        for face in [sans(), emoji()] {
+            let run = GlyphRun {
+                font: face.font().clone(),
+                size: pick(),
+                glyphs: glyphs.into(),
+            };
+            canvas.draw_glyphs(&run, Point::new(pick(), pick()), &black);
+        }
         if seed.is_multiple_of(2) {
             canvas.clip_rrect(&rrect);
         } else {

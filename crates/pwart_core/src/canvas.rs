@@ -1,6 +1,6 @@
 use crate::{
-    Affine, Image, Op, Paint, PaintId, Path, PathId, Picture, RRect, RRectId, Rect, Sampling,
-    Shader, TileMode, picture::Inner,
+    Affine, GlyphRun, GlyphRunId, Image, Op, Paint, PaintId, Path, PathId, Picture, Point, RRect,
+    RRectId, Rect, Sampling, Shader, TileMode, picture::Inner,
 };
 
 /// Records drawing commands into a [`Picture`]. Never draws anything itself.
@@ -22,6 +22,7 @@ impl Canvas {
                 paints: Vec::new(),
                 rrects: Vec::new(),
                 paths: Vec::new(),
+                glyph_runs: Vec::new(),
             },
             last_paint: None,
             depth: 0,
@@ -129,6 +130,27 @@ impl Canvas {
         if let Some(paint) = self.add_paint(paint) {
             let path = self.add_path(path);
             self.recording.ops.push(Op::DrawPath { path, paint });
+        }
+    }
+
+    /// Draws glyphs that are already laid out. `origin` is where the baseline
+    /// starts.
+    ///
+    /// Positions are rounded a little so that glyphs can be reused: along the
+    /// line to a quarter of a device pixel, and across to a whole one.
+    pub fn draw_glyphs(&mut self, run: &GlyphRun, origin: Point, paint: &Paint) {
+        let is_usable = run.size.is_finite() && run.size > 0.0 && origin.is_finite();
+        if !is_usable || run.glyphs.is_empty() {
+            return;
+        }
+        if let Some(paint) = self.add_paint(paint) {
+            if self.recording.glyph_runs.last() != Some(run) {
+                self.recording.glyph_runs.push(run.clone());
+            }
+            let run = GlyphRunId((self.recording.glyph_runs.len() - 1) as u32);
+            self.recording
+                .ops
+                .push(Op::DrawGlyphs { run, origin, paint });
         }
     }
 

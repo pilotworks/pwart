@@ -71,6 +71,10 @@ struct Paint {
     tile: vec2<u32>,
     first_stop: u32,
     stop_count: u32,
+    // Where the image starts in the atlas of small images, and on which page.
+    // The page is -1 for images with a texture of their own.
+    atlas: vec2<i32>,
+    page: i32,
 }
 
 struct Stop {
@@ -90,6 +94,7 @@ struct Frame {
 @group(0) @binding(5) var<storage, read> clips: array<Clip>;
 @group(0) @binding(6) var<storage, read> masks: array<Mask>;
 @group(0) @binding(7) var atlas: texture_2d_array<f32>;
+@group(0) @binding(8) var small_images: texture_2d_array<f32>; // premultiplied
 
 @group(1) @binding(0) var image: texture_2d<f32>; // premultiplied
 
@@ -300,7 +305,11 @@ fn texel(paint: Paint, index: vec2<i32>) -> vec4<f32> {
     if x < 0 || y < 0 {
         return vec4<f32>(0.0);
     }
-    return textureLoad(image, paint.source.xy + vec2<i32>(x, y), 0);
+    let position = paint.source.xy + vec2<i32>(x, y);
+    if paint.page >= 0 {
+        return textureLoad(small_images, paint.atlas + position, paint.page, 0);
+    }
+    return textureLoad(image, position, 0);
 }
 
 fn image_color(paint: Paint, p: vec2<f32>) -> vec4<f32> {

@@ -8,5 +8,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+font-test-data.workspace = true
 png.workspace = true
 pwart_core.workspace = true
+pwart_text.workspace = true
+ttf-noto-sans.workspace = true

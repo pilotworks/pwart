@@ -17,10 +17,12 @@ use winit::{
     window::{Window, WindowId},
 };
 
-pub fn run(scene: usize) -> Result<(), Box<dyn Error>> {
+use crate::Content;
+
+pub fn run(content: Content) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let mut app = App {
-        scene,
+        content,
         state: None,
         error: None,
     };
@@ -29,7 +31,7 @@ pub fn run(scene: usize) -> Result<(), Box<dyn Error>> {
 }
 
 struct App {
-    scene: usize,
+    content: Content,
     state: Option<WindowState>,
     /// `ApplicationHandler` callbacks cannot return errors, so keep it for `run`.
     error: Option<Box<dyn Error>>,
@@ -49,7 +51,7 @@ impl ApplicationHandler for App {
         }
         match WindowState::new(event_loop) {
             Ok(state) => {
-                state.set_title(self.scene);
+                state.set_title(self.content.name());
                 self.state = Some(state);
             }
             Err(e) => self.fail(event_loop, e),
@@ -65,7 +67,7 @@ impl ApplicationHandler for App {
             // A DPI change is followed by `Resized`, so it needs no handling here.
             WindowEvent::Resized(size) => state.resize(size),
             WindowEvent::RedrawRequested => {
-                if let Err(e) = state.draw(self.scene) {
+                if let Err(e) = state.draw(&self.content) {
                     self.fail(event_loop, e);
                 }
             }
@@ -78,14 +80,18 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => {
-                let count = scenes::ALL.len();
-                self.scene = match logical_key {
+                let step = match logical_key {
                     Key::Named(NamedKey::Escape) => return event_loop.exit(),
-                    Key::Named(NamedKey::ArrowRight) => (self.scene + 1) % count,
-                    Key::Named(NamedKey::ArrowLeft) => (self.scene + count - 1) % count,
+                    Key::Named(NamedKey::ArrowRight) => 1,
+                    Key::Named(NamedKey::ArrowLeft) => scenes::ALL.len() - 1,
                     _ => return,
                 };
-                state.set_title(self.scene);
+                let current = match self.content {
+                    Content::Scene(index) => index,
+                    Content::Text(_) => 0,
+                };
+                self.content = Content::Scene((current + step) % scenes::ALL.len());
+                state.set_title(self.content.name());
                 state.window.request_redraw();
             }
             _ => {}
@@ -145,8 +151,7 @@ impl WindowState {
         })
     }
 
-    fn set_title(&self, scene: usize) {
-        let name = scenes::ALL[scene].name;
+    fn set_title(&self, name: &str) {
         self.window.set_title(&format!(
             "pwart: {name} (left/right to switch, Esc to quit)"
         ));
@@ -163,7 +168,7 @@ impl WindowState {
         self.window.request_redraw();
     }
 
-    fn draw(&mut self, scene: usize) -> Result<(), Box<dyn Error>> {
+    fn draw(&mut self, content: &Content) -> Result<(), Box<dyn Error>> {
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
                 frame
@@ -189,7 +194,7 @@ impl WindowState {
         // in physical pixels, so this includes the DPI scale.
         let scale = (self.config.width as f32 / scenes::WIDTH as f32)
             .min(self.config.height as f32 / scenes::HEIGHT as f32);
-        let picture = scenes::ALL[scene].picture(Affine::scale(scale, scale));
+        let picture = content.picture(Affine::scale(scale, scale));
         self.renderer
             .render(&picture, &view, Some(scenes::BACKGROUND))?;
         self.window.pre_present_notify();

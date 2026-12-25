@@ -1,0 +1,212 @@
+use pwart_core::{PathElement, Point};
+use pwart_text::{Direction, FontError, FontFace, ShapeOptions, ShapedText};
+
+fn noto() -> FontFace {
+    FontFace::from_bytes(ttf_noto_sans::REGULAR, 0).unwrap()
+}
+
+fn shape(face: &FontFace, text: &str) -> ShapedText {
+    face.shape(text, 16.0, &ShapeOptions::default()).unwrap()
+}
+
+#[test]
+fn composed_and_decomposed_vietnamese_shape_the_same() {
+    let face = noto();
+    let composed = shape(&face, "Tiếng Việt: ẫ ợ ỹ");
+    let decomposed = shape(
+        &face,
+        "Tie\u{302}\u{301}ng Vie\u{323}\u{302}t: a\u{302}\u{303} o\u{31b}\u{323} y\u{303}",
+    );
+    assert_eq!(composed.run, decomposed.run);
+    assert_eq!(composed.advance, decomposed.advance);
+    assert!(!composed.has_missing_glyphs());
+    // The clusters still point into the text that was passed in.
+    assert_ne!(composed.clusters, decomposed.clusters);
+}
+
+/// There are no single characters for these, so the font has to place the marks.
+/// The numbers are in font units and come from the tables of the font.
+#[test]
+fn marks_without_a_composed_form_are_placed_by_the_font() {
+    let face = noto();
+    let offsets = |text| {
+        let shaped = face.shape(text, 2048.0, &ShapeOptions::default()).unwrap();
+        let glyphs = shaped.run.glyphs.iter();
+        let offsets: Vec<_> = glyphs.map(|g| (g.offset.x, g.offset.y)).collect();
+        (offsets, shaped.advances, shaped.clusters)
+    };
+    let (positions, advances, clusters) = offsets("q\u{303}");
+    // The letter is 1260 wide, and the mark goes back by 61.
+    assert_eq!(positions, [(0.0, 0.0), (1199.0, 0.0)]);
+    assert_eq!(advances, [1260.0, 0.0]);
+    assert_eq!(clusters, [0, 0]);
+
+    // The second mark sits on top of the first. Up is negative.
+    let (positions, ..) = offsets("x\u{302}\u{301}");
+    let [_, (_, first), (_, second)] = positions[..] else {
+        panic!("expected three glyphs");
+    };
+    assert_eq!(first, 0.0);
+    assert!(second < -200.0, "{second}");
+}
+
+#[test]
+fn kerning_can_be_turned_off() {
+    let face = noto();
+    let kerned = shape(&face, "AVAVAV");
+    let options = ShapeOptions {
+        features: vec![(*b"kern", 0)],
+        ..Default::default()
+    };
+    let loose = face.shape("AVAVAV", 16.0, &options).unwrap();
+    assert!(kerned.advance < loose.advance - 1.0);
+}
+
+#[test]
+fn positions_scale_with_the_size() {
+    let face = noto();
+    let small = shape(&face, "Scale");
+    let large = face
+        .shape("Scale", 160.0, &ShapeOptions::default())
+        .unwrap();
+    assert!((large.advance - 10.0 * small.advance).abs() < 0.01);
+    let sum: f32 = small.advances.iter().sum();
+    assert!((sum - small.advance).abs() < 0.001);
+    assert_eq!(small.run.glyphs[0].offset, Point::new(0.0, 0.0));
+}
+
+#[test]
+fn right_to_left_text_is_reversed() {
+    let options = ShapeOptions {
+        direction: Some(Direction::RightToLeft),
+        ..Default::default()
+    };
+    let shaped = noto().shape("abc", 16.0, &options).unwrap();
+    assert_eq!(shaped.clusters, [2, 1, 0]);
+}
+
+#[test]
+fn missing_characters_are_reported() {
+    let face = noto();
+    assert!(face.has_char('ẫ') && !face.has_char('漢'));
+    assert!(shape(&face, "漢").has_missing_glyphs());
+}
+
+#[test]
+fn outlines_use_em_units_with_y_down() {
+    let face = noto();
+    let glyph = shape(&face, "H").run.glyphs[0].id;
+    let path = face.font().outline(glyph).unwrap();
+    for element in path.elements() {
+        if let PathElement::MoveTo(p) | PathElement::LineTo(p) = element {
+            assert!(
+                (0.0..1.0).contains(&p.x) && (-0.8..=0.0).contains(&p.y),
+                "{p:?}"
+            );
+        }
+    }
+    // Asking again gives the same path, so renderers recognize it.
+    assert_eq!(face.font().outline(glyph), Some(path));
+    let space = shape(&face, " ").run.glyphs[0].id;
+    assert_eq!(face.font().outline(space), None);
+}
+
+#[test]
+fn metrics_are_positive_and_scale() {
+    let metrics = noto().metrics(100.0);
+    assert!((80.0..130.0).contains(&metrics.ascent), "{metrics:?}");
+    assert!((15.0..45.0).contains(&metrics.descent), "{metrics:?}");
+    assert!(
+        (1.0..20.0).contains(&metrics.underline_offset),
+        "{metrics:?}"
+    );
+    assert!(
+        (1.0..20.0).contains(&metrics.underline_thickness),
+        "{metrics:?}"
+    );
+}
+
+#[test]
+fn emoji_come_as_images_close_to_the_wanted_size() {
+    // Three strikes of 16, 64 and 128 pixels.
+    let face = FontFace::from_bytes(font_test_data::CBDT, 0).unwrap();
+    let image = |size| face.font().image(3, size).unwrap();
+    for size in [5.0, 9.0, 16.0, 20.0, 33.0, 64.0, 100.0, 128.0] {
+        // Pixels per em of the image that was chosen.
+        let resolution = 1.0 / image(size).transform.a;
+        assert!(
+            resolution >= size && resolution < 2.0 * size.max(8.0) + 64.0,
+            "{size}: {resolution}"
+        );
+        assert!(resolution < 2.0 * size || resolution == 16.0 || size > 16.0);
+    }
+    assert_eq!(image(20.0), image(21.0));
+    // Sits on the baseline, like a letter.
+    let glyph = image(128.0);
+    let top = glyph.transform.map_point(Point::new(0.0, 0.0)).y;
+    let height = glyph.image.height() as f32;
+    let bottom = glyph.transform.map_point(Point::new(0.0, height)).y;
+    assert!(top < -0.5 && bottom.abs() < 0.3, "{top} {bottom}");
+}
+
+#[test]
+fn fonts_without_color_have_no_images() {
+    let face = noto();
+    assert_eq!(face.font().image(36, 16.0), None);
+}
+
+#[test]
+fn garbage_is_an_error() {
+    for data in [&b""[..], b"not a font", &ttf_noto_sans::REGULAR[..100]] {
+        assert_eq!(
+            FontFace::from_bytes(data, 0).unwrap_err(),
+            FontError::Unsupported
+        );
+    }
+    let missing = FontFace::from_bytes(ttf_noto_sans::REGULAR, 3);
+    assert_eq!(missing.unwrap_err(), FontError::Unsupported);
+}
+
+/// Fonts from the web are untrusted. Damaged ones may look wrong, but nothing
+/// may panic or hang.
+#[test]
+fn damaged_fonts_never_panic() {
+    let mut state = 1_u64;
+    let mut random = move |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) as usize % n
+    };
+    let fonts = [
+        ttf_noto_sans::REGULAR,
+        font_test_data::CBDT,
+        font_test_data::NOTO_HANDWRITING_SBIX,
+    ];
+    for round in 0..300 {
+        let mut data = fonts[round % fonts.len()].to_vec();
+        for _ in 0..1 + random(20) {
+            // Mostly in the headers, where damage has more effect.
+            let limit = if random(2) == 0 { 2000 } else { data.len() };
+            let position = random(limit.min(data.len()));
+            data[position] = random(256) as u8;
+        }
+        if random(4) == 0 {
+            data.truncate(random(data.len()));
+        }
+        let Ok(face) = FontFace::from_bytes(data, 0) else {
+            continue;
+        };
+        face.metrics(16.0);
+        if let Ok(shaped) = face.shape("Tiếng Việt ✍ q\u{303}", 16.0, &ShapeOptions::default())
+        {
+            for glyph in shaped.run.glyphs.iter() {
+                face.font().outline(glyph.id);
+                face.font().image(glyph.id, 16.0);
+            }
+        }
+        for glyph in 0..4 {
+            face.font().image(glyph, 20.0);
+        }
+    }
+}

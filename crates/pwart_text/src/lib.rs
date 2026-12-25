@@ -1,2 +1,12 @@
-//! Font loading, shaping and glyph outlines. Starts in M4.
+//! Reads fonts and turns text into positioned glyphs.
+//!
+//! Parsing and shaping is done by `harfrust`. This crate adapts it to the types
+//! of `pwart_core`, decodes color bitmaps and caches what renderers ask for.
 #![forbid(unsafe_code)]
+
+mod bitmap;
+mod face;
+mod shape;
+
+pub use face::{FontError, FontFace, FontMetrics};
+pub use shape::{Direction, ShapeOptions, ShapedText};

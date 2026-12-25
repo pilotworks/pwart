@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod compare;
+pub mod fonts;
 mod png_file;
 mod random;
 pub mod scenes;

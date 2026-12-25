@@ -15,7 +15,7 @@ Unit tests, CPU vs GPU comparison and randomized tests exist. Random and hostile
 
 ## Scenes
 
-Each scene is a Rust function that records into a `Canvas`, shared by tests, the viewer and benchmarks. They live in `crates/pwart_testing/src/scenes.rs`. Name scenes after what they check: `rrect_nonuniform_scale`, not `test_12`.
+Each scene is a Rust function that records into a `Canvas`, shared by tests, the viewer and benchmarks. They live in `crates/pwart_testing/src/scenes.rs`. Fonts for them are bundled through crates (`crates/pwart_testing/src/fonts.rs`), so results do not depend on what is installed. Name scenes after what they check: `rrect_nonuniform_scale`, not `test_12`.
 
 A new drawing feature needs at least: the basic case, a half-pixel offset, rotation with non-uniform scale, being clipped, and alpha.
 
@@ -32,18 +32,20 @@ On the same GPU, two ways of rendering the same `Picture` (with or without batch
 
 ## Measured accuracy
 
-Measured for M3 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
+Measured for M4 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
 
 | Comparison | Result |
 |---|---|
-| CPU vs GPU, 29 scenes at 1x and 1.5x | at most 1 per channel |
-| CPU vs GPU, 100 random pictures, and once with 1500 | at most 1 per channel (2 in M1, with other pictures) |
+| CPU vs GPU, 35 scenes at 1x and 1.5x | at most 1 per channel |
+| CPU vs GPU, 100 random pictures (in M3 once with 1500) | at most 1 per channel (2 in M1, with other pictures) |
 | With vs without batching, 100 random pictures | identical |
 | CPU vs exact area, axis-aligned rects | rounding only |
 | CPU vs exact area, 3000 rotated rects | at most 0.08 per pixel; no bias (0.002 pixels on average) |
 | CPU vs 32x32 supersampling, rounded corners under 6 transforms | at most 0.1 per pixel; at most 0.01 on average |
 | CPU vs 24x24 supersampling, 60 random paths | at most 0.032 per pixel, part of it from the sampling itself; at most 0.0004 on average |
 | Hostile input (NaN, infinities, huge values), 2000 pictures, and once 108,000 | no panics |
+| Damaged fonts, 300, and once 60,000 | no panics |
+| Scrolling a page of text in 49 steps | no glyph rasterized again |
 
 CPU and GPU share the rasterizer for path masks, so comparing them does not check the masks themselves. The supersampling tests do.
 

@@ -50,13 +50,13 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 
 **Why:** `SrcOver` becomes just `src + dst * (1 - src.a)`, and texture filtering produces no dark fringes. The public API still takes non-premultiplied colors because they are easier to use.
 
-## D6. Build text on `harfrust` and `skrifa`, write the rasterization
+## D6. Build text on `harfrust`, write the rasterization
 
-**Why:** OpenType shaping is a project of its own, and getting it wrong breaks Vietnamese, Arabic and Hindi. `harfrust` handles shaping, `skrifa` reads fonts and outlines. Rasterization, caching and the atlas are written by hand.
+**Why:** OpenType shaping is a project of its own, and getting it wrong breaks Vietnamese, Arabic and Hindi. `harfrust` does the shaping. Its `Font` type also reads outlines, metrics and bitmaps, so a separate font reader such as `skrifa` is not needed. Rasterization, caching and the atlas are written here.
 
 **Considered:** `cosmic-text` is more convenient, but it also covers layout and fallback, duplicating the browser's work.
 
-**Open:** the library for finding system fonts. To be decided in M4.
+**Exception to "no image decoding":** emoji fonts contain PNGs that a host cannot get at, so `pwart_text` decodes those with the `png` crate, with size limits.
 
 ## D7. Grayscale AA, no LCD subpixel rendering
 
@@ -111,3 +111,19 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 **Cost:** four texture reads per pixel instead of one, and no mipmaps for free.
 
 **Revisit when:** mipmaps are added in M8, or image-heavy pages are slow. A sampler could then handle the common case: a whole image with `Clamp`.
+
+## D14. Hosts find system fonts with `fontique`
+
+**Why:** it uses the font services of each platform, including their fallback lists, so it knows which font has Thai or emoji. `fontdb` only scans font files and leaves fallback to the caller.
+
+**Where:** only in the viewer, as an example (`system_text.rs`). `pwart` itself takes font bytes and never looks for fonts, because the web has no access to them.
+
+## D15. Renderers get glyphs through a trait
+
+**Considered:** letting `Font` hold the bytes of the file, with each renderer parsing it through `pwart_text`. Every renderer would then need the font library and a cache of parsed fonts.
+
+**Why the trait:** two functions are all that a renderer needs. `pwart_core` stays free of font code, and tests, icon sets or other font libraries can provide glyphs too.
+
+**Cost:** a virtual call and a locked lookup per glyph.
+
+**Revisit when:** M8 shows that this lookup matters on pages full of text.

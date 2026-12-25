@@ -1,6 +1,6 @@
 # API
 
-> **Design draft, partly implemented.** Working as described: Geometry, Color, Path, Image, Rendering, and on `Canvas` everything except `save_layer`, `draw_glyphs`, `draw_box_shadow` and `draw_picture`. `Paint` has no `style` and no `anti_alias` yet, and `blend` only offers `SrcOver` and `Plus`. Text does not exist, and its snippets have not been compiled. Signatures may change during implementation; when they do, update this document in the same commit.
+> **Design draft, partly implemented.** Working as described: everything except, on `Canvas`, `save_layer`, `draw_box_shadow` and `draw_picture`. `Paint` has no `style` and no `anti_alias` yet, and `blend` only offers `SrcOver` and `Plus`. Signatures may change during implementation; when they do, update this document in the same commit.
 
 ## Example
 
@@ -148,8 +148,12 @@ pub struct BoxShadow { pub offset: Point, pub blur_sigma: f32, pub spread: f32, 
 ## Text
 
 ```rust
-let font: Font = pwart::text::load_font(data, face_index)?;
-let run: GlyphRun = pwart::text::shape(&font, 16.0, "Tiếng Việt", &ShapeOptions::default());
+use pwart::text::{FontFace, ShapeOptions};
+
+let face = FontFace::from_bytes(data, 0)?;          // 0: the only font in the file
+let shaped = face.shape("Tiếng Việt", 16.0, &ShapeOptions::default())?;
+canvas.draw_glyphs(&shaped.run, Point::new(x, baseline), &paint);
+x += shaped.advance;
 
 pub struct GlyphRun {
     pub font: Font,
@@ -158,9 +162,15 @@ pub struct GlyphRun {
 }
 ```
 
-`Font` and `GlyphRun` are data types of `pwart_core`; `load_font` and `shape` live in `pwart_text`. `load_font` returns an error if the font data is invalid.
+- `shape` handles only text with a single font, script and direction. Itemization, bidi, font fallback and line breaking are up to the caller. `ShapedText` also holds the advance and the source position of every glyph, for line breaking and cursors. `has_char` and `has_missing_glyphs` help to choose fallback fonts.
+- `ShapeOptions` can set the direction, the language and OpenType features. The script is guessed from the text.
+- `FontFace::metrics` gives ascent, descent, line gap and underline for a size. Draw underlines with `draw_rect`.
+- `Font` is a handle to a `GlyphSource`, a trait with two functions: the outline of a glyph, and optionally an image of it. `FontFace` implements it for font files; hosts can implement it for their own glyphs, such as icons.
+- Glyph positions are rounded: along the line to a quarter of a device pixel, across to a whole one. Rotated and skewed text uses quarters both ways. Glyphs larger than 128 device pixels are not rounded.
+- Glyphs with an image, such as emoji, keep their colors. Only the alpha of the paint, the alpha of a solid color, and the blend mode apply to them.
+- Fonts are untrusted data. `from_bytes` rejects unusable ones; glyphs that turn out to be broken are not drawn.
 
-`shape` handles only a run with a single font, script and direction. Itemization, bidi, font fallback and line breaking are up to the caller.
+Keep a `FontFace` for as long as its text may be drawn again. Glyphs are cached per face, so loading the same file twice does the work twice.
 
 ## Image
 
@@ -198,6 +208,8 @@ let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 | Gradient with zero length or radius | Solid color of the last stop |
 | Image larger than the device allows | `render` returns an error |
 | Path without segments, or with NaN or infinity | Draw nothing. Clip: the clip becomes empty |
+| `GlyphRun.size` that is not positive or not finite | Draw nothing |
+| Glyph with NaN or infinity in its offset, or unknown to the font | Skip that glyph |
 | Extra `restore` | Ignored, with a `debug_assert!` |
 | `save` without `restore` | Closed automatically by `finish` |
 

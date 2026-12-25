@@ -1,18 +1,17 @@
 use bytemuck::{bytes_of, cast_slice};
-use pwart_core::{BlendMode, Paint, Picture};
+use pwart_core::BlendMode;
 
 use crate::{
     Error,
     atlas::Atlas,
     buffer::GrowBuffer,
     images::ImageCache,
-    masks::MaskCache,
-    plan::{Instance, Plan, image_of},
+    plan::{Caches, Instance, Plan},
 };
 
 /// Number of storage buffers, bound after the frame uniforms.
 const TABLES: usize = 6;
-const ATLAS_BINDING: u32 = TABLES as u32 + 1;
+const FIRST_ATLAS_BINDING: u32 = TABLES as u32 + 1;
 
 /// Draws everything in a `Plan`.
 pub(crate) struct ShapePipeline {
@@ -25,7 +24,8 @@ pub(crate) struct ShapePipeline {
     tables: [GrowBuffer; TABLES],
     instances: GrowBuffer,
     images: ImageCache,
-    atlas: Atlas,
+    /// In binding order: masks, small images.
+    atlases: [Atlas; 2],
 }
 
 impl ShapePipeline {
@@ -33,8 +33,8 @@ impl ShapePipeline {
         let storage = wgpu::BufferBindingType::Storage { read_only: true };
         let mut entries = vec![layout_entry(0, wgpu::BufferBindingType::Uniform)];
         entries.extend((1..=TABLES as u32).map(|binding| layout_entry(binding, storage)));
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: ATLAS_BINDING,
+        entries.extend([0, 1].map(|i| wgpu::BindGroupLayoutEntry {
+            binding: FIRST_ATLAS_BINDING + i,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 // The shader only uses `textureLoad`.
@@ -43,7 +43,7 @@ impl ShapePipeline {
                 multisampled: false,
             },
             count: None,
-        });
+        }));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shape"),
             entries: &entries,
@@ -65,7 +65,10 @@ impl ShapePipeline {
         .map(|label| GrowBuffer::new(device, label, wgpu::BufferUsages::STORAGE));
         let instances = GrowBuffer::new(device, "instances", wgpu::BufferUsages::VERTEX);
         let images = ImageCache::new(device);
-        let atlas = Atlas::new(device);
+        let atlases = [
+            Atlas::new(device, "mask atlas", wgpu::TextureFormat::R8Unorm),
+            Atlas::new(device, "small image atlas", wgpu::TextureFormat::Rgba8Unorm),
+        ];
 
         let shader = device.create_shader_module(wgpu::include_wgsl!("shaders/shape.wgsl"));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -77,13 +80,13 @@ impl ShapePipeline {
         Self {
             src_over: pipeline(BlendMode::SrcOver),
             plus: pipeline(BlendMode::Plus),
-            bind_group: create_bind_group(device, &layout, &frame, &tables, &atlas),
+            bind_group: create_bind_group(device, &layout, &frame, &tables, &atlases),
             layout,
             frame,
             tables,
             instances,
             images,
-            atlas,
+            atlases,
         }
     }
 
@@ -92,15 +95,12 @@ impl ShapePipeline {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         plan: &Plan,
-        paints: &[Paint],
-        masks: &mut MaskCache,
+        caches: &mut Caches,
         viewport: [f32; 2],
     ) -> Result<(), Error> {
         self.images.evict_dropped();
-        for batch in &plan.batches {
-            if let Some(image) = batch.image.and_then(|id| image_of(paints, id)) {
-                self.images.ensure(device, queue, image)?;
-            }
+        for image in &plan.images {
+            self.images.ensure(device, queue, image)?;
         }
 
         let contents: [&[u8]; TABLES] = [
@@ -111,7 +111,9 @@ impl ShapePipeline {
             cast_slice(&plan.clips),
             cast_slice(&plan.masks),
         ];
-        let mut replaced = self.atlas.sync(device, queue, masks);
+        let [mask_atlas, image_atlas] = &mut self.atlases;
+        let mut replaced = mask_atlas.sync(device, queue, &mut caches.masks.slots);
+        replaced |= image_atlas.sync(device, queue, &mut caches.small_images);
         let mut result = Ok(());
         for (table, bytes) in self.tables.iter_mut().zip(contents) {
             match table.reserve(device, bytes.len()) {
@@ -121,8 +123,13 @@ impl ShapePipeline {
         }
         // Even after an error, so the bind group never points at old buffers.
         if replaced {
-            self.bind_group =
-                create_bind_group(device, &self.layout, &self.frame, &self.tables, &self.atlas);
+            self.bind_group = create_bind_group(
+                device,
+                &self.layout,
+                &self.frame,
+                &self.tables,
+                &self.atlases,
+            );
         }
         result?;
         let instances: &[u8] = cast_slice(&plan.instances);
@@ -136,7 +143,7 @@ impl ShapePipeline {
         Ok(())
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, plan: &Plan, picture: &Picture) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, plan: &Plan) {
         if plan.batches.is_empty() {
             return;
         }
@@ -147,7 +154,7 @@ impl ShapePipeline {
                 BlendMode::SrcOver => &self.src_over,
                 BlendMode::Plus => &self.plus,
             });
-            let image = batch.image.and_then(|id| image_of(picture.paints(), id));
+            let image = batch.image.map(|index| &plan.images[index as usize]);
             pass.set_bind_group(1, self.images.bind_group(image), &[]);
             pass.draw(0..6, batch.instances.clone());
         }
@@ -177,7 +184,7 @@ fn create_bind_group(
     layout: &wgpu::BindGroupLayout,
     frame: &wgpu::Buffer,
     tables: &[GrowBuffer; TABLES],
-    atlas: &Atlas,
+    atlases: &[Atlas; 2],
 ) -> wgpu::BindGroup {
     let buffers = std::iter::once(frame).chain(tables.iter().map(GrowBuffer::buffer));
     let mut entries: Vec<_> = (0..)
@@ -187,10 +194,11 @@ fn create_bind_group(
             resource: buffer.as_entire_binding(),
         })
         .collect();
-    entries.push(wgpu::BindGroupEntry {
-        binding: ATLAS_BINDING,
+    let views = (FIRST_ATLAS_BINDING..).zip(atlases);
+    entries.extend(views.map(|(binding, atlas)| wgpu::BindGroupEntry {
+        binding,
         resource: wgpu::BindingResource::TextureView(atlas.view()),
-    });
+    }));
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("shape"),
         layout,

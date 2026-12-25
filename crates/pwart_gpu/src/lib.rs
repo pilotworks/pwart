@@ -10,6 +10,7 @@ mod offscreen;
 mod plan;
 mod renderer;
 mod shape;
+mod slots;
 
 pub use context::GpuContext;
 pub use error::Error;

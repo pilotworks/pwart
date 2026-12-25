@@ -4,11 +4,18 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use pwart_core::{
-    Affine, BlendMode, Image, Op, Paint, PaintId, Path, Picture, RRect, RRectId, Rect, Sampling,
-    Shader, TileMode,
+    Affine, BlendMode, GlyphRun, Image, Op, Paint, Path, Picture, Point, RRect, RRectId, Rect,
+    Sampling, Shader, TileMode,
 };
 
-use crate::{Error, masks::MaskCache};
+use pwart_raster::{GlyphPlacement, image_alpha, place_glyphs};
+
+use crate::{
+    Error,
+    images::{fits_atlas, small_image_cache},
+    masks::MaskCache,
+    slots::SlotCache,
+};
 
 /// How many batches a command may look back through. Keeps planning linear.
 const MAX_LOOKBACK: usize = 32;
@@ -72,6 +79,9 @@ pub(crate) struct GpuPaint {
     pub tile: [u32; 2],
     pub first_stop: u32,
     pub stop_count: u32,
+    pub atlas: [i32; 2],
+    pub page: i32,
+    pub padding: u32,
 }
 
 #[repr(C)]
@@ -103,9 +113,9 @@ pub(crate) struct Instance {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Batch {
     pub blend: BlendMode,
-    /// A paint using the image this batch needs. Batches without one accept
-    /// commands with any image.
-    pub image: Option<PaintId>,
+    /// Index into `Plan::images` of the texture this batch needs. Batches
+    /// without one accept commands with any image.
+    pub image: Option<u32>,
     pub instances: Range<u32>,
     /// Union of the bounds of all its instances, in device pixels.
     bounds: Rect,
@@ -121,6 +131,8 @@ pub(crate) struct Plan {
     pub rrects: Vec<GpuRRect>,
     pub clips: Vec<GpuClip>,
     pub masks: Vec<GpuMask>,
+    /// Images that need a texture of their own. Each one appears once.
+    pub images: Vec<Image>,
     /// Grouped by batch.
     pub instances: Vec<Instance>,
     pub batches: Vec<Batch>,
@@ -172,15 +184,46 @@ struct Shape {
     inner_id: u32,
 }
 
+/// What a paint means for batching.
+#[derive(Clone, Copy)]
+struct PaintUse {
+    /// Index into `Plan::paints`.
+    id: u32,
+    blend: BlendMode,
+    /// Index into `Plan::images`.
+    image: Option<u32>,
+}
+
+/// Outlives single frames.
+pub(crate) struct Caches {
+    pub masks: MaskCache,
+    /// Small images by id.
+    pub small_images: SlotCache<u64>,
+}
+
+impl Caches {
+    pub fn new(max_page_size: u32, max_pages: u32) -> Self {
+        Self {
+            masks: MaskCache::new(max_page_size, max_pages),
+            small_images: small_image_cache(max_page_size, max_pages),
+        }
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.masks.slots.begin_frame();
+        self.small_images.begin_frame();
+    }
+}
+
 impl Plan {
     /// With `merge` off, every command becomes its own batch.
     ///
-    /// Fails when the masks of all visible paths do not fit into the atlas.
+    /// Fails when everything visible does not fit into the atlases.
     pub fn build(
         &mut self,
         picture: &Picture,
         viewport: Rect,
-        cache: &mut MaskCache,
+        caches: &mut Caches,
         merge: bool,
     ) -> Result<(), Error> {
         self.transforms.clear();
@@ -189,6 +232,7 @@ impl Plan {
         self.rrects.clear();
         self.clips.clear();
         self.masks.clear();
+        self.images.clear();
         self.instances.clear();
         self.batches.clear();
         self.ordered.clear();
@@ -199,6 +243,8 @@ impl Plan {
             let paint = gpu_paint(paint, &mut self.stops);
             self.paints.push(paint);
         }
+        // Images are placed when a paint is first used, if ever.
+        let mut uses: Vec<Option<PaintUse>> = vec![None; picture.paints().len()];
         self.rrects.extend(picture.rrects().iter().map(gpu_rrect));
 
         let mut state = State {
@@ -236,12 +282,22 @@ impl Plan {
                 }
                 Op::ClipPath(id) => {
                     let path = &picture.paths()[id.0 as usize];
-                    self.clip_path(&mut state, path, cache)?;
+                    self.clip_path(&mut state, path, &mut caches.masks)?;
                     continue;
                 }
                 Op::DrawPath { path, paint } => {
                     let path = &picture.paths()[path.0 as usize];
-                    self.draw_path(&mut state, path, paint, picture.paints(), cache, merge)?;
+                    let paint = self.use_paint(paint.0, picture, &mut uses, caches)?;
+                    let to_device = state.transform;
+                    let masks = &mut caches.masks;
+                    self.draw_path(&mut state, path, to_device, paint, masks, merge)?;
+                    continue;
+                }
+                Op::DrawGlyphs { run, origin, paint } => {
+                    let run = &picture.glyph_runs()[run.0 as usize];
+                    let used = self.use_paint(paint.0, picture, &mut uses, caches)?;
+                    let paint = &picture.paints()[paint.0 as usize];
+                    self.draw_glyphs(&mut state, run, origin, paint, used, caches, merge)?;
                     continue;
                 }
                 Op::DrawRect { rect, paint } => {
@@ -274,7 +330,8 @@ impl Plan {
                 }
                 _ => unimplemented!("{op:?}"),
             };
-            self.draw(&mut state, &shape, paint, picture.paints(), merge);
+            let paint = self.use_paint(paint.0, picture, &mut uses, caches)?;
+            self.draw(&mut state, &shape, paint, merge);
         }
         self.group_instances();
         Ok(())
@@ -319,7 +376,7 @@ impl Plan {
         path: &Path,
         cache: &mut MaskCache,
     ) -> Result<(), Error> {
-        let Some((shape_id, bounds)) = self.mask(state, path, cache)? else {
+        let Some((shape_id, bounds)) = self.mask(state, path, state.transform, cache)? else {
             state.hide_all();
             return Ok(());
         };
@@ -338,12 +395,13 @@ impl Plan {
         &mut self,
         state: &State,
         path: &Path,
+        to_device: Affine,
         cache: &mut MaskCache,
     ) -> Result<Option<(u32, Rect)>, Error> {
-        if state.clip_bounds.is_empty() || state.transform.inverse().is_none() {
+        if state.clip_bounds.is_empty() || to_device.inverse().is_none() {
             return Ok(None);
         }
-        let Some(placed) = cache.place(path, state.transform, state.clip_bounds)? else {
+        let Some(placed) = cache.place(path, to_device, state.clip_bounds)? else {
             return Ok(None);
         };
         let (device, slot) = (placed.device, placed.slot);
@@ -364,19 +422,71 @@ impl Plan {
         Ok(Some((id, Rect::from_ltrb(left, top, right, bottom))))
     }
 
+    /// Looks up a paint of the picture, placing its image if it has one.
+    fn use_paint(
+        &mut self,
+        id: u32,
+        picture: &Picture,
+        uses: &mut [Option<PaintUse>],
+        caches: &mut Caches,
+    ) -> Result<PaintUse, Error> {
+        if let Some(found) = uses[id as usize] {
+            return Ok(found);
+        }
+        let paint = &picture.paints()[id as usize];
+        let image = match &paint.shader {
+            Shader::Image { image, .. } => self.place_image(id, image, caches)?,
+            _ => None,
+        };
+        let found = PaintUse {
+            id,
+            blend: paint.blend,
+            image,
+        };
+        uses[id as usize] = Some(found);
+        Ok(found)
+    }
+
+    /// Puts a small image into the atlas. For others, returns the index of the
+    /// texture that the batch has to bind.
+    fn place_image(
+        &mut self,
+        paint_id: u32,
+        image: &Image,
+        caches: &mut Caches,
+    ) -> Result<Option<u32>, Error> {
+        if fits_atlas(image) {
+            let (width, height) = (image.width(), image.height());
+            let pixels = || image.pixels().data().to_vec();
+            let slot = caches
+                .small_images
+                .get_or_insert(image.id(), width, height, pixels)?;
+            let paint = &mut self.paints[paint_id as usize];
+            paint.atlas = [slot.x as i32, slot.y as i32];
+            paint.page = slot.page as i32;
+            return Ok(None);
+        }
+        let known = self.images.iter().position(|other| other == image);
+        let index = known.unwrap_or_else(|| {
+            self.images.push(image.clone());
+            self.images.len() - 1
+        });
+        Ok(Some(index as u32))
+    }
+
+    /// `to_device` places the path. Colors still follow `state.transform`.
     fn draw_path(
         &mut self,
         state: &mut State,
         path: &Path,
-        paint: PaintId,
-        paints: &[Paint],
+        to_device: Affine,
+        paint: PaintUse,
         cache: &mut MaskCache,
         merge: bool,
     ) -> Result<(), Error> {
-        let Some((outer_id, bounds)) = self.mask(state, path, cache)? else {
+        let Some((outer_id, bounds)) = self.mask(state, path, to_device, cache)? else {
             return Ok(());
         };
-        // Still needed to find the color of each pixel.
         let Some((transform_id, _)) = self.prepare(state) else {
             return Ok(());
         };
@@ -385,25 +495,91 @@ impl Plan {
             outer_id,
             inner_id: NONE,
         };
-        self.add_instance(state, &shape, transform_id, bounds, paint, paints, merge);
+        self.add_instance(state, &shape, transform_id, bounds, paint, merge);
         Ok(())
     }
 
-    fn draw(
+    #[expect(clippy::too_many_arguments, reason = "passes on what `build` has")]
+    fn draw_glyphs(
         &mut self,
         state: &mut State,
-        shape: &Shape,
-        paint: PaintId,
-        paints: &[Paint],
+        run: &GlyphRun,
+        origin: Point,
+        paint: &Paint,
+        used: PaintUse,
+        caches: &mut Caches,
         merge: bool,
-    ) {
+    ) -> Result<(), Error> {
+        let mut result = Ok(());
+        place_glyphs(run, origin, state.transform, |glyph| {
+            if result.is_err() {
+                return;
+            }
+            result = match glyph {
+                GlyphPlacement::Outline { path, transform } => {
+                    let masks = &mut caches.masks;
+                    self.draw_path(state, &path, transform, used, masks, merge)
+                }
+                GlyphPlacement::Image { image, transform } => {
+                    self.draw_glyph_image(state, &image, transform, paint, caches, merge)
+                }
+            };
+        });
+        result
+    }
+
+    /// Draws a whole image, with one image pixel as the local unit.
+    fn draw_glyph_image(
+        &mut self,
+        state: &State,
+        image: &Image,
+        to_device: Affine,
+        paint: &Paint,
+        caches: &mut Caches,
+        merge: bool,
+    ) -> Result<(), Error> {
+        let rect = Rect::from_ltrb(0.0, 0.0, image.width() as f32, image.height() as f32);
+        // Avoids uploads and table entries for hidden glyphs.
+        let bounds = to_device.map_rect_bounds(rect);
+        if !bounds.intersects(state.clip_bounds.outset(1.0, 1.0)) {
+            return Ok(());
+        }
+        let blend = paint.blend;
+        let paint = Paint {
+            shader: Shader::image(image.clone()),
+            alpha: image_alpha(paint),
+            blend,
+        };
+        let id = self.paints.len() as u32;
+        self.paints.push(gpu_paint(&paint, &mut self.stops));
+        let texture = self.place_image(id, image, caches)?;
+        let used = PaintUse {
+            id,
+            blend,
+            image: texture,
+        };
+        let shape = Shape {
+            rect,
+            outer_id: NONE,
+            inner_id: NONE,
+        };
+        let mut state = State {
+            transform: to_device,
+            prepared: None,
+            ..*state
+        };
+        self.draw(&mut state, &shape, used, merge);
+        Ok(())
+    }
+
+    fn draw(&mut self, state: &mut State, shape: &Shape, paint: PaintUse, merge: bool) {
         let Some((transform_id, [dx, dy])) = self.prepare(state) else {
             return;
         };
         // Must match how far the vertex shader grows the quad.
         let bounds = state.transform.map_rect_bounds(shape.rect.outset(dx, dy));
         if bounds.is_finite() {
-            self.add_instance(state, shape, transform_id, bounds, paint, paints, merge);
+            self.add_instance(state, shape, transform_id, bounds, paint, merge);
         }
     }
 
@@ -422,18 +598,13 @@ impl Plan {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "only passes on what callers have"
-    )]
     fn add_instance(
         &mut self,
         state: &State,
         shape: &Shape,
         transform_id: u32,
         bounds: Rect,
-        paint: PaintId,
-        paints: &[Paint],
+        paint: PaintUse,
         merge: bool,
     ) {
         let bounds = bounds.intersection(state.clip_bounds);
@@ -445,12 +616,12 @@ impl Plan {
             rect_local: [rect.left, rect.top, rect.right, rect.bottom],
             clip_device: [clip.left, clip.top, clip.right, clip.bottom],
             transform_id,
-            paint_id: paint.0,
+            paint_id: paint.id,
             clip_id: state.clip_id,
             outer_id: shape.outer_id,
             inner_id: shape.inner_id,
         };
-        let batch = self.assign_batch(paint, paints, bounds, merge);
+        let batch = self.assign_batch(paint, bounds, merge);
         self.ordered.push(Placed {
             instance,
             batch,
@@ -463,23 +634,18 @@ impl Plan {
     ///
     /// The command may only join an older batch if it touches nothing in the
     /// batches it would jump over, so the picture looks as if drawn in order.
-    fn assign_batch(&mut self, paint: PaintId, paints: &[Paint], bounds: Rect, merge: bool) -> u32 {
-        let blend = paints[paint.0 as usize].blend;
-        let image = image_of(paints, paint).map(Image::id);
+    fn assign_batch(&mut self, paint: PaintUse, bounds: Rect, merge: bool) -> u32 {
         if merge {
             let recent = self.batches.iter_mut().enumerate().rev();
             for (index, batch) in recent.take(MAX_LOOKBACK) {
-                let batch_image = batch.image.and_then(|id| image_of(paints, id));
-                let images_fit = match (batch_image, image) {
-                    (Some(a), Some(b)) => a.id() == b,
+                let images_fit = match (batch.image, paint.image) {
+                    (Some(a), Some(b)) => a == b,
                     _ => true,
                 };
-                if batch.blend == blend && images_fit {
+                if batch.blend == paint.blend && images_fit {
                     batch.bounds = batch.bounds.union(bounds);
                     batch.instances.end += 1;
-                    if batch.image.is_none() && image.is_some() {
-                        batch.image = Some(paint);
-                    }
+                    batch.image = batch.image.or(paint.image);
                     return index as u32;
                 }
                 if batch.bounds.intersects(bounds) {
@@ -488,8 +654,8 @@ impl Plan {
             }
         }
         self.batches.push(Batch {
-            blend,
-            image: image.map(|_| paint),
+            blend: paint.blend,
+            image: paint.image,
             instances: 0..1,
             bounds,
         });
@@ -513,14 +679,6 @@ impl Plan {
             self.instances[range.end as usize] = placed.instance;
             range.end += 1;
         }
-    }
-}
-
-/// The image a paint reads from, if any.
-pub(crate) fn image_of(paints: &[Paint], id: PaintId) -> Option<&Image> {
-    match &paints[id.0 as usize].shader {
-        Shader::Image { image, .. } => Some(image),
-        _ => None,
     }
 }
 
@@ -558,6 +716,7 @@ fn gpu_rrect(rrect: &RRect) -> GpuRRect {
 fn gpu_paint(paint: &Paint, gpu_stops: &mut Vec<GpuStop>) -> GpuPaint {
     let base = GpuPaint {
         color: [paint.alpha; 4],
+        page: -1,
         ..Default::default()
     };
     let (gradient, stops) = match &paint.shader {
@@ -677,7 +836,7 @@ mod tests {
 
     fn plan(picture: &Picture) -> Plan {
         let mut plan = Plan::default();
-        plan.build(picture, VIEWPORT, &mut MaskCache::new(8192, 256), true)
+        plan.build(picture, VIEWPORT, &mut Caches::new(8192, 256), true)
             .unwrap();
         plan
     }
@@ -709,7 +868,9 @@ mod tests {
         assert_eq!(offset_of!(GpuPaint, source), 48);
         assert_eq!(offset_of!(GpuPaint, tile), 64);
         assert_eq!(offset_of!(GpuPaint, first_stop), 72);
-        assert_eq!(size_of::<GpuPaint>(), 80);
+        assert_eq!(offset_of!(GpuPaint, atlas), 80);
+        assert_eq!(offset_of!(GpuPaint, page), 88);
+        assert_eq!(size_of::<GpuPaint>(), 96);
         assert_eq!(offset_of!(GpuStop, offset), 16);
         assert_eq!(size_of::<GpuStop>(), 32);
         assert_eq!(offset_of!(Instance, clip_device), 16);
@@ -821,8 +982,10 @@ mod tests {
         assert!(merged_any);
     }
 
-    fn image_paint() -> Paint {
-        let image = Image::from_rgba8(1, 1, vec![255; 4], AlphaType::Premultiplied).unwrap();
+    /// `size` decides whether the image goes into the atlas.
+    fn image_paint(size: u32) -> Paint {
+        let pixels = vec![255; (size * size * 4) as usize];
+        let image = Image::from_rgba8(size, size, pixels, AlphaType::Premultiplied).unwrap();
         Paint::new(Shader::image(image))
     }
 
@@ -833,15 +996,29 @@ mod tests {
             c.draw_rrect(&RRect::uniform(square(5.0), 4.0), &OVER);
             c.concat(Affine::rotate(0.1));
             c.clip_rrect(&RRect::uniform(square(5.0), 4.0));
-            c.draw_rect(square(10.0), &image_paint());
+            c.draw_rect(square(10.0), &image_paint(300));
         });
         assert_eq!(batch_sizes(&plan), [3]);
         assert!(plan.batches[0].image.is_some());
     }
 
     #[test]
-    fn different_images_split_batches() {
-        let (a, b) = (image_paint(), image_paint());
+    fn small_images_share_a_batch() {
+        let plan = record(|c| {
+            for i in 0..10 {
+                c.draw_rect(square(5.0 * i as f32), &image_paint(20));
+            }
+        });
+        assert_eq!(batch_sizes(&plan), [10]);
+        assert!(plan.images.is_empty());
+        // Every one has a place of its own.
+        let places: Vec<_> = plan.paints.iter().map(|p| (p.atlas, p.page)).collect();
+        assert!((1..10).all(|i| !places[..i].contains(&places[i])));
+    }
+
+    #[test]
+    fn different_large_images_split_batches() {
+        let (a, b) = (image_paint(300), image_paint(300));
         let plan = record(|c| {
             c.draw_rect(square(0.0), &a);
             c.draw_rect(square(0.0), &b);

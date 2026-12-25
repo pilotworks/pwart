@@ -11,6 +11,8 @@ pub const WIDTH: u32 = 400;
 pub const HEIGHT: u32 = 300;
 pub const BACKGROUND: Color = Color::new(0.95, 0.95, 0.97, 1.0);
 
+use crate::fonts::{emoji, sans, shape};
+
 const BLUE: Color = Color::new(0.2, 0.4, 1.0, 1.0);
 const RED: Color = Color::new(0.9, 0.2, 0.25, 1.0);
 const GREEN: Color = Color::new(0.1, 0.7, 0.4, 1.0);
@@ -56,6 +58,12 @@ pub const ALL: &[Scene] = scenes![
     path_huge,
     clip_path,
     border_colors,
+    image_large,
+    text_sizes,
+    text_vietnamese,
+    text_transformed,
+    text_paints,
+    text_emoji,
     grid_10000,
 ];
 
@@ -517,14 +525,22 @@ fn card(c: &mut Canvas) {
     let gray = Color::from_rgba8(0xd4, 0xd4, 0xd8, 0xff);
     c.draw_drrect(&border, &padding, &Paint::fill(gray));
 
-    // Text comes in M4.
-    for (y, width, color) in [
-        (176.0, 140.0, Color::from_rgba8(0x3f, 0x3f, 0x46, 0xff)),
-        (194.0, 196.0, gray),
-    ] {
-        let line = RRect::uniform(Rect::from_xywh(100.0, y, width, 8.0), 4.0);
-        c.draw_rrect(&line, &Paint::fill(color));
-    }
+    text(
+        c,
+        100.0,
+        184.0,
+        18.0,
+        "Bãi biển Mỹ Khê",
+        Color::from_rgba8(0x18, 0x18, 0x1b, 0xff),
+    );
+    text(
+        c,
+        100.0,
+        203.0,
+        11.0,
+        "Cách trung tâm 6 km về phía đông",
+        Color::from_rgba8(0x71, 0x71, 0x7a, 0xff),
+    );
     let button = Shader::LinearGradient {
         start: Point::new(0.0, 216.0),
         end: Point::new(0.0, 244.0),
@@ -538,6 +554,10 @@ fn card(c: &mut Canvas) {
         &RRect::uniform(Rect::from_xywh(100.0, 216.0, 90.0, 28.0), 14.0),
         &Paint::new(button),
     );
+    let label = shape(sans(), "Đặt phòng", 12.0);
+    // Centered in the button.
+    let x = 145.0 - label.advance / 2.0;
+    c.draw_glyphs(&label.run, Point::new(x, 234.0), &Paint::fill(WHITE));
 }
 
 /// Five points in one stroke, crossing itself. Radius 1 around the origin.
@@ -740,5 +760,224 @@ fn border_colors(c: &mut Canvas) {
             c.clip_path(&builder.finish(FillRule::NonZero));
             c.draw_drrect(&ring.0, &ring.1, &Paint::fill(color));
         });
+    }
+}
+
+/// 300 x 200 pixels: too large for the atlas, so it gets a texture of its own.
+pub(crate) fn large_image() -> Image {
+    static IMAGE: OnceLock<Image> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            let mut pixels = Vec::new();
+            for y in 0..200_u32 {
+                for x in 0..300_u32 {
+                    let ring = ((x * x + y * y) / 700 % 2) as u8;
+                    let alpha = if x < 150 { 255 } else { 180 };
+                    pixels.extend([
+                        (x * 255 / 300) as u8,
+                        (y * 255 / 200) as u8,
+                        ring * 200,
+                        alpha,
+                    ]);
+                }
+            }
+            Image::from_rgba8(300, 200, pixels, AlphaType::Unpremultiplied).unwrap()
+        })
+        .clone()
+}
+
+/// Large and small images mixed, so both ways of reading texels are used.
+fn image_large(c: &mut Canvas) {
+    let paint = Paint::fill(Color::BLACK);
+    let (large, small) = (large_image(), test_image());
+    let whole = Rect::from_ltrb(0.0, 0.0, 300.0, 200.0);
+    c.draw_image(
+        &large,
+        whole,
+        Rect::from_xywh(10.3, 10.6, 250.0, 180.0),
+        Sampling::Linear,
+        &paint,
+    );
+    c.draw_image(
+        &small,
+        Rect::from_ltrb(0.0, 0.0, 8.0, 6.0),
+        Rect::from_xywh(200.0, 100.0, 80.0, 60.0),
+        Sampling::Linear,
+        &paint,
+    );
+    c.concat(Affine::rotate(0.2));
+    c.draw_image(
+        &large,
+        Rect::from_ltrb(20.0, 30.0, 120.0, 100.0),
+        Rect::from_xywh(260.0, 100.0, 120.0, 84.0),
+        Sampling::Linear,
+        &paint,
+    );
+}
+
+/// Returns how wide the text is.
+fn text(c: &mut Canvas, x: f32, y: f32, size: f32, text: &str, color: Color) -> f32 {
+    let shaped = shape(sans(), text, size);
+    c.draw_glyphs(&shaped.run, Point::new(x, y), &Paint::fill(color));
+    shaped.advance
+}
+
+fn text_sizes(c: &mut Canvas) {
+    let mut y = 12.0;
+    for size in [8.0, 10.0, 12.0, 14.0, 16.0, 20.0, 26.0, 36.0, 60.0] {
+        text(
+            c,
+            10.0,
+            y + size * 0.6,
+            size,
+            "Hamburgefonstiv 0123 AVATAR",
+            Color::BLACK,
+        );
+        y += size * 1.25;
+    }
+    // Larger than what is snapped to subpixel steps.
+    text(c, 240.3, 290.6, 200.0, "ẫ", BLUE);
+}
+
+/// Text in single characters, and the same with separate marks.
+const VIETNAMESE: [(&str, &str); 3] = [
+    (
+        "Tiếng Việt: ẫ ợ ỹ",
+        "Tie\u{302}\u{301}ng Vie\u{323}\u{302}t: a\u{302}\u{303} o\u{31b}\u{323} y\u{303}",
+    ),
+    (
+        "ẮẰẲẴẶ ẾỀỂỄỆ",
+        "A\u{306}\u{301}A\u{306}\u{300}A\u{306}\u{309}A\u{306}\u{303}A\u{323}\u{306} E\u{302}\u{301}E\u{302}\u{300}E\u{302}\u{309}E\u{302}\u{303}E\u{323}\u{302}",
+    ),
+    (
+        "Đường phố Hà Nội",
+        "Đu\u{31b}o\u{31b}\u{300}ng pho\u{302}\u{301} Ha\u{300} No\u{323}\u{302}i",
+    ),
+];
+
+/// Left: single characters. Right: letters followed by separate marks. Both
+/// halves must look the same.
+fn text_vietnamese(c: &mut Canvas) {
+    for (i, (composed, decomposed)) in VIETNAMESE.into_iter().enumerate() {
+        let y = 50.0 + 60.0 * i as f32;
+        text(c, 10.0, y, 21.0, composed, Color::BLACK);
+        text(c, 210.0, y, 21.0, decomposed, Color::BLACK);
+    }
+    // No single characters exist for these.
+    text(
+        c,
+        10.0,
+        250.0,
+        44.0,
+        "q\u{303} m\u{301} x\u{302}\u{301}",
+        RED,
+    );
+    // Kerning, ligatures and an underline.
+    let y = 250.0;
+    let width = text(c, 210.0, y, 30.0, "To Ty. ffi", BLUE);
+    let metrics = sans().metrics(30.0);
+    let line = Rect::from_xywh(
+        210.0,
+        y + metrics.underline_offset,
+        width,
+        metrics.underline_thickness,
+    );
+    c.draw_rect(line, &Paint::fill(BLUE));
+}
+
+fn text_transformed(c: &mut Canvas) {
+    let word = shape(sans(), "Xoay chữ", 22.0);
+    let transforms = [
+        Affine::IDENTITY,
+        Affine::rotate(std::f32::consts::FRAC_PI_2),
+        Affine::rotate(-0.4),
+        Affine::skew(-0.4, 0.0),
+        Affine::scale(1.4, 0.7),
+        Affine::scale(-1.0, 1.0),
+    ];
+    for (i, transform) in transforms.into_iter().enumerate() {
+        let (column, row) = ((i % 3) as f32, (i / 3) as f32);
+        c.with_save(|c| {
+            c.concat(Affine::translate(70.3 + 130.0 * column, 75.4 + 140.0 * row));
+            c.concat(transform);
+            let origin = Point::new(-word.advance / 2.0, 6.0);
+            c.draw_glyphs(&word.run, origin, &Paint::fill([BLUE, RED, GREEN][i % 3]));
+        });
+    }
+}
+
+fn text_paints(c: &mut Canvas) {
+    let big = shape(sans(), "Gradient", 72.0);
+    let origin = Point::new(20.0, 80.0);
+    let shader = Shader::LinearGradient {
+        start: Point::new(20.0, 0.0),
+        end: Point::new(20.0 + big.advance, 0.0),
+        stops: stops(&RAINBOW[..3]),
+        tile: TileMode::Clamp,
+    };
+    c.draw_glyphs(&big.run, origin, &Paint::new(shader));
+    let shader = Shader::Image {
+        image: test_image(),
+        source: Rect::from_ltrb(0.0, 0.0, 8.0, 6.0),
+        transform: Affine::scale(6.0, 6.0),
+        tile_x: TileMode::Repeat,
+        tile_y: TileMode::Repeat,
+        sampling: Sampling::Linear,
+    };
+    c.draw_glyphs(
+        &big.run,
+        Point::new(20.0, 160.0),
+        &Paint::new(shader).with_alpha(0.8),
+    );
+    c.draw_rect(
+        Rect::from_ltrb(20.0, 185.0, 380.0, 285.0),
+        &Paint::fill(Color::BLACK),
+    );
+    c.with_save(|c| {
+        c.clip_rrect(&RRect::uniform(
+            Rect::from_ltrb(40.0, 195.0, 360.0, 275.0),
+            40.0,
+        ));
+        c.draw_glyphs(&big.run, Point::new(30.0, 255.0), &Paint::fill(WHITE));
+    });
+}
+
+fn text_emoji(c: &mut Canvas) {
+    let mut x = 10.0;
+    for size in [10.0, 16.0, 24.0, 40.0, 64.0, 128.0] {
+        // One line of text and emoji on the same baseline.
+        let letter = shape(sans(), "Ký", size);
+        let sign = shape(emoji(), "✍", size);
+        let y = if size < 64.0 { 60.0 } else { 220.0 };
+        if size == 64.0 {
+            x = 10.0;
+        }
+        c.draw_glyphs(&letter.run, Point::new(x, y), &Paint::fill(BLUE));
+        x += letter.advance;
+        c.draw_glyphs(&sign.run, Point::new(x, y), &Paint::fill(Color::BLACK));
+        x += sign.advance;
+    }
+    // Colors do not apply to emoji, but alpha and transforms do.
+    c.concat(Affine::translate(60.0, 280.0));
+    c.concat(Affine::rotate(-0.3));
+    let sign = shape(emoji(), "✍🏽", 50.0);
+    c.draw_glyphs(
+        &sign.run,
+        Point::new(0.0, 0.0),
+        &Paint::fill(Color::new(0.9, 0.2, 0.25, 0.5)),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The scene promises that both columns look the same.
+    #[test]
+    fn vietnamese_columns_match() {
+        for (composed, decomposed) in VIETNAMESE {
+            let [a, b] = [composed, decomposed].map(|text| shape(sans(), text, 20.0));
+            assert_eq!(a.run, b.run, "{composed}");
+        }
     }
 }

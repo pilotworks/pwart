@@ -17,8 +17,13 @@ pwart_testing = { path = "crates/pwart_testing" }
 pwart_text = { path = "crates/pwart_text" }
 
 bytemuck = { version = "1.25", features = ["derive"] }
+# Loads fontconfig at run time, so building on Linux does not need it.
+fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
+font-test-data = "0.10"
+harfrust = "0.16"
 png = "0.18"
 pollster = "1.0"
+ttf-noto-sans = "0.1"
 wgpu = "31.0.1"
 winit = "0.30.13"
 

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Affine, Paint, Path, RRect, Rect};
+use crate::{Affine, GlyphRun, Paint, Path, Point, RRect, Rect};
 
 /// Index into [`Picture::paints`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +13,10 @@ pub struct RRectId(pub u32);
 /// Index into [`Picture::paths`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PathId(pub u32);
+
+/// Index into [`Picture::glyph_runs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlyphRunId(pub u32);
 
 /// One recorded command. Shapes that are drawn are finite and not empty.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,6 +42,13 @@ pub enum Op {
         path: PathId,
         paint: PaintId,
     },
+    /// Glyphs with an image are drawn as they are and only use the alpha and blend
+    /// mode of the paint.
+    DrawGlyphs {
+        run: GlyphRunId,
+        origin: Point,
+        paint: PaintId,
+    },
     /// The area inside `outer` but not inside `inner`.
     DrawDRRect {
         outer: RRectId,
@@ -59,6 +70,7 @@ pub(crate) struct Inner {
     pub paints: Vec<Paint>,
     pub rrects: Vec<RRect>,
     pub paths: Vec<Path>,
+    pub glyph_runs: Vec<GlyphRun>,
 }
 
 impl Picture {
@@ -82,6 +94,11 @@ impl Picture {
     /// inside the image, and alpha is in `0..=1`.
     pub fn paints(&self) -> &[Paint] {
         &self.inner.paints
+    }
+
+    /// Not empty, with a positive finite size. Single offsets may still be NaN.
+    pub fn glyph_runs(&self) -> &[GlyphRun] {
+        &self.inner.glyph_runs
     }
 
     /// Finite and not empty.

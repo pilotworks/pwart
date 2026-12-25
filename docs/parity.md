@@ -19,7 +19,7 @@ This table is the only place that records which features actually work.
 | Rect and rrect clips | `clipRect`, `clipRRect` | ✅ | ✅ | M2 |
 | Path fill | `drawPath` | ✅ | ✅ | M3 |
 | Path clip | `clipPath` | ✅ | ✅ | M3 |
-| Glyphs | `drawGlyphs` | ⬜ | ⬜ | M4 |
+| Glyphs (no COLR, no hinting) | `drawGlyphs` | ✅ | ✅ | M4 |
 | Layers | `saveLayer` | ⬜ | ⬜ | M5 |
 | Blend modes (only `SrcOver` and `Plus` so far) | `SkBlendMode` | 🟨 | 🟨 | M5 |
 | Strokes, dashes | `SkPaint`, `SkDashPathEffect` | ⬜ | ⬜ | M6 |
@@ -43,8 +43,8 @@ This table is the only place that records which features actually work.
 | `linear-gradient`, `radial-gradient`, `conic-gradient` | `Shader` | ✅ | M2 |
 | `overflow: hidden` | `clip_rect`, `clip_rrect` | ✅ | M2 |
 | `clip-path` | `clip_path` | ✅ | M3 |
-| Text | `draw_glyphs` | ⬜ | M4 |
-| `text-decoration` | `draw_rect`, `draw_path` | ⬜ | M4 |
+| Text | `draw_glyphs` | ✅ | M4 |
+| `text-decoration` (solid lines; the text does not interrupt them) | `draw_rect`, `draw_path` | 🟨 | M4 |
 | `opacity` | `save_layer` | ⬜ | M5 |
 | `mix-blend-mode` | `save_layer` | ⬜ | M5 |
 | `box-shadow` | `draw_box_shadow` | ⬜ | M7 |

@@ -6,13 +6,15 @@ use pwart::{
     raster,
 };
 use pwart_testing::{
-    scenes::{BACKGROUND, HEIGHT, Scene, WIDTH},
+    scenes::{BACKGROUND, HEIGHT, WIDTH},
     write_png,
 };
 
-/// Draws a scene without a window, on the GPU or with the CPU renderer.
-pub fn run(scene: &Scene, path: &Path, cpu: bool) -> Result<(), Box<dyn Error>> {
-    let picture = scene.picture(Affine::scale(2.0, 2.0));
+use crate::Content;
+
+/// Draws without a window, on the GPU or with the CPU renderer.
+pub fn run(content: &Content, path: &Path, cpu: bool) -> Result<(), Box<dyn Error>> {
+    let picture = content.picture(Affine::scale(2.0, 2.0));
     let (width, height) = (WIDTH * 2, HEIGHT * 2);
     let pixmap = if cpu {
         raster::render(&picture, width, height, Some(BACKGROUND))

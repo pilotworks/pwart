@@ -1,0 +1,109 @@
+use std::str::FromStr;
+
+use harfrust::{Buffer, Feature, Language, ShaperFont, Tag, shape};
+use pwart_core::{GlyphRun, Point, PositionedGlyph};
+
+use crate::{FontError, FontFace};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    LeftToRight,
+    RightToLeft,
+}
+
+/// Everything is guessed from the text by default.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShapeOptions {
+    pub direction: Option<Direction>,
+    /// BCP 47 language tag such as `vi`. Some fonts draw letters differently
+    /// depending on the language.
+    pub language: Option<String>,
+    /// OpenType features and their values, such as `(*b"liga", 0)`.
+    pub features: Vec<([u8; 4], u32)>,
+}
+
+/// The result of shaping. All vectors have one entry per glyph, in the order in
+/// which glyphs are drawn: from left to right, also for right-to-left text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapedText {
+    pub run: GlyphRun,
+    /// How far to move on after the whole text.
+    pub advance: f32,
+    pub advances: Vec<f32>,
+    /// Byte index of the text each glyph comes from. Several glyphs may share
+    /// one, and one glyph may stand for several characters.
+    pub clusters: Vec<usize>,
+}
+
+impl ShapedText {
+    /// True when the font lacks a glyph for some character. Those show up as a
+    /// box, unless the text is shaped with a fallback font.
+    pub fn has_missing_glyphs(&self) -> bool {
+        self.run.glyphs.iter().any(|glyph| glyph.id == 0)
+    }
+}
+
+impl FontFace {
+    /// Turns text into glyphs, applying ligatures, kerning and mark placement.
+    ///
+    /// The whole text must use the same script and direction. Splitting mixed
+    /// text, choosing fallback fonts and breaking lines is up to the caller.
+    pub fn shape(
+        &self,
+        text: &str,
+        size: f32,
+        options: &ShapeOptions,
+    ) -> Result<ShapedText, FontError> {
+        let mut buffer = Buffer::new();
+        buffer.push_str(text);
+        if let Some(direction) = options.direction {
+            buffer.set_direction(match direction {
+                Direction::LeftToRight => harfrust::Direction::LeftToRight,
+                Direction::RightToLeft => harfrust::Direction::RightToLeft,
+            });
+        }
+        let language = options.language.as_deref();
+        buffer.set_language(language.and_then(|tag| Language::from_str(tag).ok()));
+        // Only fills in what is not set yet.
+        buffer.guess_segment_properties();
+        let features: Vec<Feature> = options
+            .features
+            .iter()
+            .map(|(tag, value)| Feature::new(Tag::new(tag), *value, ..))
+            .collect();
+        let shaper_options = harfrust::ShapeOptions::new().features(&features);
+        shape(&ShaperFont::new(&self.parsed), &mut buffer, shaper_options)
+            .map_err(|_| FontError::Shaping)?;
+
+        let scale = size / f32::from(self.parsed.units_per_em());
+        let count = buffer.len();
+        let mut glyphs = Vec::with_capacity(count);
+        let mut advances = Vec::with_capacity(count);
+        let mut clusters = Vec::with_capacity(count);
+        // Summed up in font units, so rounding errors do not pile up.
+        let (mut x, mut y) = (0_i64, 0_i64);
+        for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
+            let glyph_x = x + i64::from(position.x_offset);
+            let glyph_y = y + i64::from(position.y_offset);
+            glyphs.push(PositionedGlyph {
+                id: info.glyph_id,
+                // Font units have y pointing up.
+                offset: Point::new(glyph_x as f32 * scale, -(glyph_y as f32) * scale),
+            });
+            advances.push(position.x_advance as f32 * scale);
+            clusters.push(info.cluster as usize);
+            x += i64::from(position.x_advance);
+            y += i64::from(position.y_advance);
+        }
+        Ok(ShapedText {
+            run: GlyphRun {
+                font: self.font().clone(),
+                size,
+                glyphs: glyphs.into(),
+            },
+            advance: x as f32 * scale,
+            advances,
+            clusters,
+        })
+    }
+}

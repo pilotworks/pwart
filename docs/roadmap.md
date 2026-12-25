@@ -4,7 +4,7 @@ Milestones are ordered by dependency and carry no dates. A milestone is done whe
 
 **Write by hand** items are the core algorithms, written in this repo instead of taken from a library. Reading for each milestone is in [learning](learning.md).
 
-**Current:** M1 to M3 are written and pass on macOS. The last criterion of M1 is open: CI has never run, because the repo has no remote yet. M4 is next.
+**Current:** M1 to M4 are written and pass on macOS. The last criterion of M1 is open: CI has never run, because the repo has no remote yet. Next is the first real use described after M4, then M5.
 
 ## Platform support
 
@@ -73,9 +73,9 @@ A `font-rs`-style accumulation buffer sums signed areas, so it does not handle `
 
 - Font reading, shaping, outlines, a glyph cache with subpixel positions.
 - Color emoji, at least as bitmaps.
-- Choose a library for finding system fonts and record it in [decisions](decisions.md). It stays optional and outside the core: the web has no system font access, so hosts must be able to pass font bytes in.
+- A library for finding system fonts, see [D14](decisions.md#d14-hosts-find-system-fonts-with-fontique). It stays outside the core: the web has no system font access, so hosts must be able to pass font bytes in.
 
-**Write by hand:** the glyph cache, the atlas page eviction policy. So far the mask cache simply starts over once it holds more than 64 MiB.
+**Write by hand:** the glyph cache, the atlas page eviction policy.
 
 **Done when:** `Tiếng Việt: ẫ ợ ỹ` renders correctly in both precomposed (NFC) and decomposed (NFD) form; scrolling a page of text does not rasterize existing glyphs again.
 
@@ -139,7 +139,7 @@ Pick by interest, in no particular order:
 - Compositing layers with a 4×4 matrix for CSS 3D.
 - Wide gamut and HDR.
 - User-written shaders, similar to SkSL.
-- Variable fonts, COLRv1 color fonts.
+- Variable fonts, COLR color fonts (v0 and v1). Until then, fonts that only have COLR glyphs draw nothing or a plain outline.
 - A backend that calls Metal directly.
 - A C ABI, then bindings for languages such as Swift, Kotlin and JavaScript. Wait until the Rust API is stable, because every change would break all bindings.
 

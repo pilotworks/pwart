@@ -2,9 +2,33 @@ use std::collections::HashMap;
 
 use pwart_core::{Image, WeakImage};
 
-use crate::Error;
+use crate::{
+    Error,
+    slots::{SlotCache, SlotCacheOptions},
+};
 
-/// Textures for images, uploaded on first use and kept while the image lives.
+/// Images up to this size share an atlas, so they do not split batches. This
+/// covers emoji and icons.
+const MAX_ATLAS_SIZE: u32 = 256;
+
+pub(crate) fn fits_atlas(image: &Image) -> bool {
+    image.width() <= MAX_ATLAS_SIZE && image.height() <= MAX_ATLAS_SIZE
+}
+
+/// Slots of small images, by image id.
+pub(crate) fn small_image_cache(max_page_size: u32, max_pages: u32) -> SlotCache<u64> {
+    SlotCache::new(SlotCacheOptions {
+        what: "small images",
+        bytes_per_pixel: 4,
+        page_size: 1024,
+        max_bytes: 64 << 20,
+        max_page_size,
+        max_pages,
+    })
+}
+
+/// Textures for larger images, uploaded on first use and kept while the image
+/// lives.
 pub(crate) struct ImageCache {
     layout: wgpu::BindGroupLayout,
     /// Bound when a batch uses no image.

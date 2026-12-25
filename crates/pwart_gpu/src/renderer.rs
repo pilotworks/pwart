@@ -1,6 +1,10 @@
 use pwart_core::{Color, Picture, Rect};
 
-use crate::{Error, masks::MaskCache, plan::Plan, shape::ShapePipeline};
+use crate::{
+    Error,
+    plan::{Caches, Plan},
+    shape::ShapePipeline,
+};
 
 pub struct RendererOptions {
     pub target_format: wgpu::TextureFormat,
@@ -12,7 +16,7 @@ pub struct FrameStats {
     pub draw_calls: usize,
     /// Commands left after dropping the invisible ones.
     pub instances: usize,
-    /// Path masks that were not in the cache.
+    /// Masks of paths and glyphs that were not in the cache.
     pub masks_rasterized: usize,
 }
 
@@ -22,7 +26,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     shape: ShapePipeline,
     plan: Plan,
-    masks: MaskCache,
+    caches: Caches,
     /// Off only in tests, to compare against drawing one command at a time.
     merge_batches: bool,
 }
@@ -43,7 +47,7 @@ impl Renderer {
             queue: queue.clone(),
             shape: ShapePipeline::new(device, format),
             plan: Plan::default(),
-            masks: MaskCache::new(
+            caches: Caches::new(
                 limits.max_texture_dimension_2d,
                 limits.max_texture_array_layers,
             ),
@@ -64,15 +68,14 @@ impl Renderer {
         let size = target.texture().size();
         let viewport = [size.width as f32, size.height as f32];
         let bounds = Rect::from_ltrb(0.0, 0.0, viewport[0], viewport[1]);
-        self.masks.begin_frame();
+        self.caches.begin_frame();
         self.plan
-            .build(picture, bounds, &mut self.masks, self.merge_batches)?;
+            .build(picture, bounds, &mut self.caches, self.merge_batches)?;
         self.shape.upload(
             &self.device,
             &self.queue,
             &self.plan,
-            picture.paints(),
-            &mut self.masks,
+            &mut self.caches,
             viewport,
         )?;
 
@@ -102,9 +105,11 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            self.shape.draw(&mut pass, &self.plan, picture);
+            self.shape.draw(&mut pass, &self.plan);
         }
         self.queue.submit([encoder.finish()]);
+        // Do not keep images alive until the next frame.
+        self.plan.images.clear();
         Ok(())
     }
 
@@ -112,7 +117,7 @@ impl Renderer {
         FrameStats {
             draw_calls: self.plan.batches.len(),
             instances: self.plan.instances.len(),
-            masks_rasterized: self.masks.rasterized,
+            masks_rasterized: self.caches.masks.slots.misses,
         }
     }
 }
@@ -165,7 +170,7 @@ mod tests {
         let target = Offscreen::new(&gpu.device, 8, 8).unwrap();
         let area = Rect::from_ltrb(0.0, 0.0, 8.0, 8.0);
 
-        let image = Image::from_rgba8(1, 1, vec![255; 4], AlphaType::Premultiplied).unwrap();
+        let image = Image::from_rgba8(300, 1, vec![255; 1200], AlphaType::Premultiplied).unwrap();
         let mut canvas = Canvas::new(area);
         canvas.draw_rect(area, &Paint::new(Shader::image(image)));
         let picture = canvas.finish();

@@ -7,6 +7,7 @@
 
 mod coverage;
 mod flatten;
+mod glyph;
 mod mask;
 mod shade;
 
@@ -14,8 +15,9 @@ use std::rc::Rc;
 
 use coverage::{Bounds, Space, box_coverage, rrect_coverage};
 pub use flatten::{TOLERANCE, flatten};
+pub use glyph::{GlyphPlacement, image_alpha, place_glyphs};
 pub use mask::{PixelRect, fill_mask, path_bounds, snap_position};
-use pwart_core::{Affine, BlendMode, Color, Op, Paint, Path, Picture, Pixmap, RRect};
+use pwart_core::{Affine, BlendMode, Color, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader};
 
 /// Draws `picture` on top of `clear`, or on transparent pixels when `None`.
 pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) -> Pixmap {
@@ -73,8 +75,36 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
             Op::DrawPath { path, paint } => {
                 if let Some(mask) = mask(path, state.transform) {
                     let paint = &picture.paints()[paint.0 as usize];
-                    fill(&mut pixmap, &Shape::Mask(&mask), &state, paint);
+                    let shape = Shape::Mask(&mask);
+                    fill(&mut pixmap, &shape, state.transform, &state.clip, paint);
                 }
+                continue;
+            }
+            Op::DrawGlyphs { run, origin, paint } => {
+                let run = &picture.glyph_runs()[run.0 as usize];
+                let paint = &picture.paints()[paint.0 as usize];
+                place_glyphs(run, origin, state.transform, |glyph| match glyph {
+                    GlyphPlacement::Outline { path, transform } => {
+                        if let Some(mask) = Mask::new(&path, transform, screen) {
+                            let shape = Shape::Mask(&mask);
+                            fill(&mut pixmap, &shape, state.transform, &state.clip, paint);
+                        }
+                    }
+                    GlyphPlacement::Image { image, transform } => {
+                        let (width, height) = (image.width() as f32, image.height() as f32);
+                        let outer = square(Rect::from_ltrb(0.0, 0.0, width, height));
+                        let shape = Shape::RRect {
+                            outer: &outer,
+                            inner: None,
+                        };
+                        let paint = Paint {
+                            shader: Shader::image(image),
+                            alpha: image_alpha(paint),
+                            blend: paint.blend,
+                        };
+                        fill(&mut pixmap, &shape, transform, &state.clip, &paint);
+                    }
+                });
                 continue;
             }
             Op::DrawRect { rect, paint } => (square(rect), None, paint),
@@ -91,7 +121,7 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
             outer: &outer,
             inner: inner.as_ref(),
         };
-        fill(&mut pixmap, &shape, &state, paint);
+        fill(&mut pixmap, &shape, state.transform, &state.clip, paint);
     }
     pixmap
 }
@@ -219,8 +249,9 @@ impl Shape<'_> {
     }
 }
 
-fn fill(pixmap: &mut Pixmap, shape: &Shape<'_>, state: &State, paint: &Paint) {
-    let Some(space) = Space::new(state.transform) else {
+/// `transform` belongs to the paint, and to the shape unless it is a mask.
+fn fill(pixmap: &mut Pixmap, shape: &Shape<'_>, transform: Affine, clip: &Clip, paint: &Paint) {
+    let Some(space) = Space::new(transform) else {
         return;
     };
     let bounds = shape.bounds(&space);
@@ -233,7 +264,7 @@ fn fill(pixmap: &mut Pixmap, shape: &Shape<'_>, state: &State, paint: &Paint) {
             let local = space.to_local(device);
             let mut coverage = shape.coverage(device, local, &space);
             if coverage > 0.0 {
-                coverage *= state.clip.coverage(device);
+                coverage *= clip.coverage(device);
             }
             if coverage > 0.0 {
                 let color = shade::color_at(paint, local);

@@ -6,19 +6,19 @@ This document describes the target design. See [parity](parity.md) for what actu
 
 | Crate | Responsibility | Internal dependencies |
 |---|---|---|
-| `pwart_core` | Geometry, color, `Path`, `Paint`, `Image`, `Font`, `GlyphRun`, `Canvas`, `Picture` | none |
-| `pwart_raster` | Flattening, fill, stroke, coverage masks, CPU renderer. The GPU renderer uses its masks too | `core`, `text` |
-| `pwart_text` | Font reading, shaping, glyph outlines | `core` |
-| `pwart_gpu` | Pass splitting, batching, atlas, shaders, `wgpu` | `core`, `raster`, `text` |
+| `pwart_core` | Geometry, color, `Path`, `Paint`, `Image`, `Font`, `GlyphRun`, `GlyphSource`, `Canvas`, `Picture` | none |
+| `pwart_raster` | Flattening, fill, stroke, coverage masks, CPU renderer. The GPU renderer uses its masks and glyph placement too | `core` |
+| `pwart_text` | Font reading, shaping, glyph outlines, emoji bitmaps | `core` |
+| `pwart_gpu` | Pass splitting, batching, atlas, shaders, `wgpu` | `core`, `raster` |
 | `pwart` | Gathers the public API | all of the above |
-| `pwart_testing` | Scenes, random pictures, image comparison, not published | `core` |
+| `pwart_testing` | Scenes, fonts, random pictures, image comparison, not published | `core`, `text` |
 | `pwart_viewer` | `winit` app for viewing scenes, not published | `pwart`, `testing` |
 
 Dependencies go one way only. `pwart_core` does not know the GPU exists, so the browser can build and test display lists without one.
 
-`Font` in `pwart_core` is only a handle: the bytes of the font file, a face index and an id. `Picture` has to hold `GlyphRun`, so this type must live in `core`; placing it in `pwart_text` would make the two crates depend on each other. Reading and validating the font contents belongs to `pwart_text`.
+Renderers do not know about font files. `pwart_core` defines the trait `GlyphSource`: give me the outline of this glyph, or an image of it at about this size. `Font` is a handle to such a source, so `Picture` can hold glyph runs without `core` depending on `pwart_text`, and hosts can plug in their own glyphs.
 
-`pwart_text` only returns outlines, as `Path`. Turning an outline into pixels is the job of `pwart_raster`, so text and paths share one rasterizer.
+Outlines are plain `Path`s. Turning them into pixels is the job of `pwart_raster`, so text and paths share one rasterizer and one cache.
 
 ## The life of a frame
 
@@ -81,7 +81,7 @@ Keep the number of pipelines small and fixed:
 
 | Pipeline | Draws | Exists |
 |---|---|---|
-| `shape` | Rects, rrects, borders, and masks from the atlas, filled with a color, a gradient or an image; later glyphs and box shadows | yes |
+| `shape` | Rects, rrects, borders, and masks from the atlas, filled with a color, a gradient or an image; later box shadows | yes |
 | `composite` | Layer compositing and advanced blend modes | M5 |
 | `blur` | Gaussian blur along two axes | M7 |
 
@@ -126,7 +126,7 @@ The bounds of all clips are intersected on the CPU as well. They cull commands t
 
 ## Images
 
-- `Image` stores premultiplied pixels and has a unique id. Its texture is uploaded when a visible command first uses it, and freed on the first frame after the last `Image` handle is gone.
+- `Image` stores premultiplied pixels and has a unique id. Small ones go into the atlas. Larger ones get a texture of their own when a visible command first uses them; it is freed on the first frame after the last `Image` handle is gone, and using different ones splits batches.
 - Texels are read with `textureLoad` and filtered in the shader, see [D13](decisions.md#d13-filter-images-in-the-shader-instead-of-with-a-sampler).
 
 ## Paths
@@ -149,21 +149,30 @@ Crossings are found by comparing the order at the top and at the bottom of a ban
 
 ```text
 string + font ──shaping──> glyph ids + positions ──> outline ──> mask ──> atlas ──> quad
-   (browser calls pwart_text)                       └────────── renderer ──────────┘
+   (host calls pwart_text)                          └────────── renderer ──────────┘
 ```
 
-- Canvas takes **positioned glyphs**, not strings. Font selection, bidi, line breaking and alignment belong to the browser's layout.
-- Cache key: font, variation, device size, glyph id, subpixel position along x (4 steps). The y position is rounded when text is horizontal.
-- Glyphs too large for the atlas are drawn as regular paths.
-- Under rotation or skew, rasterize the transformed outline instead of rotating the bitmap.
-- Grayscale antialiasing. No LCD subpixel rendering.
+- Canvas takes **positioned glyphs**, not strings. Font selection, bidi, line breaking and alignment belong to the host's layout.
+- A glyph is a path with a stable id, scaled by the font size. Rounding its position to a quarter pixel along the line, and to a whole pixel across, means that every letter needs at most four masks per size. The mask cache then finds them like any other path, and scrolling text rasterizes nothing.
+- The CPU and the GPU renderer share this placement (`place_glyphs` in `pwart_raster`), because it is part of what drawing glyphs means.
+- Under rotation or skew, the transformed outline is rasterized; masks are never rotated.
+- Grayscale antialiasing, no hinting, no LCD subpixel rendering.
+
+**Emoji** come as bitmaps in a few sizes (`sbix`, `CBDT`). `pwart_text` takes the smallest one that is large enough and halves it until it is less than twice the size on screen, because bilinear filtering alone would skip pixels. The result is drawn like any image. COLR fonts are not supported yet.
 
 ## Atlas
 
-- One `R8Unorm` texture array for coverage. All pages are bound at once, so masks never split a batch. A second kind, `Rgba8Unorm`, follows in M4 for emoji.
-- Pages have 2048 pixels per side, or more if a single mask needs it. Growing copies the old contents, so existing slots stay valid.
-- Slots are packed into rows of similar height. They need no border: masks line up with device pixels and are read with `textureLoad`, so nothing is ever filtered.
-- Slots handed out during a frame are never moved or freed until its end. When the pages exceed 64 MiB, the next frame starts over with an empty atlas. M4 replaces this with real eviction.
+Two texture arrays, all of whose pages are bound at once, so nothing in them splits a batch:
+
+| Atlas | Format | Holds | Page size | Budget |
+|---|---|---|---|---|
+| Masks | `R8Unorm` | Paths and glyphs | 2048 | 64 MiB |
+| Small images | `Rgba8Unorm` | Images up to 256 pixels per side, such as emoji and icons | 1024 | 64 MiB |
+
+- Both use the same bookkeeping, `SlotCache`, which is plain CPU code. `Atlas` only copies the pixels.
+- Slots are packed into rows of similar height. They need no border: texels are read with `textureLoad`, and filtering happens in the shader, limited to the slot.
+- A page grows if a single slot needs more room. Growing copies the old contents, so existing slots stay valid.
+- **Eviction** works by page. When the budget is used up, the page that was used least recently is emptied and filled again. Pages that the current frame uses are never touched, so a very busy frame may exceed the budget. The extra memory is given back once it is no longer needed.
 
 ## Layers and blending
 

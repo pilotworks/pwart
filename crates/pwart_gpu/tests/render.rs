@@ -1,12 +1,12 @@
 //! These tests need a GPU adapter.
 
 use pwart_core::{
-    Affine, AlphaType, Canvas, Color, FillRule, Image, Paint, Path, PathBuilder, Picture, Pixmap,
-    Rect, Shader,
+    Affine, AlphaType, Canvas, Color, FillRule, GlyphRun, Image, Paint, Path, PathBuilder, Picture,
+    Pixmap, Point, PositionedGlyph, Rect, Shader,
 };
 use pwart_gpu::{Error, FrameStats, GpuContext, Offscreen, Renderer, RendererOptions, wgpu};
 use pwart_testing::{
-    Tolerance, assert_images_match, difference, random_path, random_picture, scenes,
+    Tolerance, assert_images_match, difference, fonts, random_path, random_picture, scenes,
     strange_picture,
 };
 
@@ -215,6 +215,90 @@ fn scrolling_by_whole_pixels_reuses_masks() {
         assert_eq!(draw(-3.0 * step as f32), 0, "step {step}");
     }
     assert!(draw(-7.5) > 0);
+}
+
+/// The point of caching glyphs: a page of text costs nothing after the first
+/// frame, wherever it is scrolled to.
+#[test]
+fn scrolling_text_rasterizes_no_glyph_twice() {
+    let mut gpu = Gpu::new();
+    let lines: Vec<_> = (0..60)
+        .map(|i| {
+            let text = format!("Dòng {i}: Tiếng Việt có nhiều dấu, cuộn không vẽ lại.");
+            fonts::shape(fonts::sans(), &text, 14.0)
+        })
+        .collect();
+    let mut draw = |scroll: f32| {
+        let picture = record(|c| {
+            c.concat(Affine::translate(0.0, -scroll));
+            for (i, line) in lines.iter().enumerate() {
+                let origin = Point::new(8.0, 20.0 * i as f32 + 16.0);
+                c.draw_glyphs(&line.run, origin, &Paint::fill(Color::BLACK));
+            }
+        });
+        gpu.render(&picture, 400, 1300, Color::WHITE);
+        let stats = gpu.renderer.stats();
+        assert_eq!(stats.draw_calls, 1);
+        assert!(stats.instances > 500);
+        stats.masks_rasterized
+    };
+    let first = draw(0.0);
+    // Far fewer masks than glyphs, because letters repeat.
+    assert!((20..400).contains(&first), "{first}");
+    for step in 1..50 {
+        assert_eq!(draw(step as f32 * 3.37), 0, "step {step}");
+    }
+}
+
+#[test]
+fn composed_and_decomposed_vietnamese_look_the_same() {
+    let mut gpu = Gpu::new();
+    let mut draw = |text| {
+        let shaped = fonts::shape(fonts::sans(), text, 30.0);
+        let picture = record(|c| {
+            c.draw_glyphs(
+                &shaped.run,
+                Point::new(5.0, 35.0),
+                &Paint::fill(Color::BLACK),
+            );
+        });
+        gpu.render(&picture, 100, 50, Color::WHITE)
+    };
+    let composed = draw("ẫ ợ ỹ");
+    assert!(composed.pixels().contains(&[0, 0, 0, 255]));
+    assert_eq!(composed, draw("a\u{302}\u{303} o\u{31b}\u{323} y\u{303}"));
+}
+
+/// Many sizes, as while zooming. Old glyphs have to make room, and what is drawn
+/// must be right every time.
+#[test]
+fn glyphs_stay_correct_while_the_atlas_reuses_pages() {
+    let mut gpu = Gpu::new();
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    for step in 0..100 {
+        let size = 60.0 + 4.0 * step as f32;
+        let shaped = fonts::shape(fonts::sans(), alphabet, size);
+        let picture = record(|c| {
+            // Everything lies on the target, so nothing is skipped.
+            for (i, glyph) in shaped.run.glyphs.iter().enumerate() {
+                let run = GlyphRun {
+                    glyphs: [PositionedGlyph {
+                        offset: Point::default(),
+                        ..*glyph
+                    }]
+                    .into(),
+                    ..shaped.run.clone()
+                };
+                let origin = Point::new((i % 13) as f32 * 30.0, 90.0 + (i / 13) as f32 * 50.0);
+                c.draw_glyphs(&run, origin, &Paint::fill(BLUE).with_alpha(0.3));
+            }
+        });
+        let actual = gpu.render(&picture, 400, 300, Color::WHITE);
+        if step % 9 == 0 {
+            let expected = pwart_raster::render(&picture, 400, 300, Some(Color::WHITE));
+            assert_images_match(&format!("zoom{step}"), &expected, &actual, CPU_GPU);
+        }
+    }
 }
 
 /// Fills the atlas until it has to grow, both in pages and in page size, and
