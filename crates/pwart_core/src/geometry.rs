@@ -1,5 +1,17 @@
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Point {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Point {
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+}
+
 /// Axis-aligned rectangle. Y points down.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
     pub left: f32,
     pub top: f32,
@@ -20,6 +32,55 @@ impl Rect {
     pub const fn from_xywh(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self::from_ltrb(x, y, x + width, y + height)
     }
+
+    /// True for zero or negative sizes, and when any edge is NaN.
+    pub fn is_empty(self) -> bool {
+        !(self.left < self.right && self.top < self.bottom)
+    }
+
+    pub fn is_finite(self) -> bool {
+        [self.left, self.top, self.right, self.bottom]
+            .iter()
+            .all(|v| v.is_finite())
+    }
+
+    /// True when the interiors overlap. Sharing only an edge does not count.
+    pub fn intersects(self, other: Self) -> bool {
+        self.left < other.right
+            && other.left < self.right
+            && self.top < other.bottom
+            && other.top < self.bottom
+    }
+
+    /// Smallest rect containing both.
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+
+    /// Moves the vertical edges out by `dx` and the horizontal edges by `dy`.
+    pub fn outset(self, dx: f32, dy: f32) -> Self {
+        Self {
+            left: self.left - dx,
+            top: self.top - dy,
+            right: self.right + dx,
+            bottom: self.bottom + dy,
+        }
+    }
+
+    /// Top-left, top-right, bottom-right, bottom-left.
+    pub fn corners(self) -> [Point; 4] {
+        [
+            Point::new(self.left, self.top),
+            Point::new(self.right, self.top),
+            Point::new(self.right, self.bottom),
+            Point::new(self.left, self.bottom),
+        ]
+    }
 }
 
 #[cfg(test)]
@@ -32,5 +93,20 @@ mod tests {
             Rect::from_xywh(10.0, 20.0, 30.0, 40.0),
             Rect::from_ltrb(10.0, 20.0, 40.0, 60.0)
         );
+    }
+
+    #[test]
+    fn empty_covers_inverted_and_nan() {
+        assert!(!Rect::from_ltrb(0.0, 0.0, 1.0, 1.0).is_empty());
+        assert!(Rect::from_ltrb(0.0, 0.0, 0.0, 1.0).is_empty());
+        assert!(Rect::from_ltrb(2.0, 0.0, 1.0, 1.0).is_empty());
+        assert!(Rect::from_ltrb(0.0, f32::NAN, 1.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn touching_rects_do_not_intersect() {
+        let a = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
+        assert!(!a.intersects(Rect::from_ltrb(10.0, 0.0, 20.0, 10.0)));
+        assert!(a.intersects(Rect::from_ltrb(9.0, 9.0, 20.0, 20.0)));
     }
 }

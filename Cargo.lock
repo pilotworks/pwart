@@ -1384,6 +1384,8 @@ dependencies = [
  "bytemuck",
  "pollster",
  "pwart_core",
+ "pwart_raster",
+ "pwart_testing",
  "wgpu",
 ]
 
@@ -1392,7 +1394,16 @@ name = "pwart_raster"
 version = "0.1.0"
 dependencies = [
  "pwart_core",
+ "pwart_testing",
  "pwart_text",
+]
+
+[[package]]
+name = "pwart_testing"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "pwart_core",
 ]
 
 [[package]]
@@ -1406,9 +1417,9 @@ dependencies = [
 name = "pwart_viewer"
 version = "0.1.0"
 dependencies = [
- "png",
  "pollster",
  "pwart",
+ "pwart_testing",
  "winit",
 ]
 

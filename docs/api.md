@@ -1,6 +1,6 @@
 # API
 
-> **Design draft.** Only `Color`, `Rect` and `Renderer` construction exist; until M1, `Renderer::render` temporarily takes a `DemoScene` instead of a `Picture`. The snippets below have not been compiled. Signatures may change during implementation; when they do, update this document in the same commit.
+> **Design draft.** Implemented so far: `Point`, `Rect`, `Affine`, `Color`, `Pixmap`, `Picture`, both renderers, and on `Canvas` everything under State except `save_layer`, plus `draw_rect`. `Paint` has `shader` (only `Solid`), `alpha` and `blend` (only `SrcOver` and `Plus`). The other snippets below have not been compiled. Signatures may change during implementation; when they do, update this document in the same commit.
 
 ## Example
 
@@ -46,7 +46,7 @@ pub struct Affine { pub a: f32, pub b: f32, pub c: f32, pub d: f32, pub e: f32, 
 pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 }
 ```
 
-The API takes non-premultiplied colors. The renderer converts them; users do not need to care.
+The API takes non-premultiplied colors. The renderer converts them; users do not need to care. Components are clamped to 0 to 1, and NaN counts as 0.
 
 ## Paint
 
@@ -126,6 +126,7 @@ pub struct LayerPaint { pub alpha: f32, pub blend: BlendMode, pub filters: Vec<F
 pub struct BoxShadow { pub offset: Point, pub blur_sigma: f32, pub spread: f32, pub color: Color, pub inset: bool }
 ```
 
+- The `cull_rect` passed to `Canvas::new` is a hint about the recorded area, not a clip.
 - `concat` applies the new transform **inside** the current one, like Skia and the HTML canvas.
 - `restore` restores both the transform and the clip; for `save_layer` it also composites the layer.
 - `draw_drrect` draws the area between two rrects, used for a `border` with the same color on all four sides.
@@ -168,7 +169,7 @@ renderer.render(&picture, &target_view, clear)?;
 let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 ```
 
-`clear` is an `Option<Color>`; `None` keeps the target's previous contents. If `target_format` is an sRGB format, `Renderer::new` returns an error, see [D4](decisions.md#d4-blend-in-srgb-space).
+`clear` is an `Option<Color>`; `None` keeps the target's previous contents (for the CPU renderer: transparent pixels). `Renderer::render` submits the work without waiting for the GPU, and returns an error without drawing when the picture does not fit in the device's buffer limits. `Renderer::stats` tells how many draw calls the last frame took. If `target_format` is an sRGB format, `Renderer::new` returns an error, see [D4](decisions.md#d4-blend-in-srgb-space).
 
 ## Edge cases
 
@@ -179,7 +180,7 @@ let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 | Singular transform (determinant 0) | Draw nothing |
 | Rect with `left >= right` or `top >= bottom` | Fill: draw nothing. Clip: the clip becomes empty |
 | Negative radius | Treated as 0 |
-| `alpha` outside 0 to 1 | Clamped to that range |
+| `alpha` outside 0 to 1 | Clamped to that range, NaN counts as 0 |
 | `Stroke.width <= 0` | Draw nothing. No implicit hairline as in Skia |
 | Gradient with no stops / one stop | Draw nothing / solid color |
 | Extra `restore` | Ignored, with a `debug_assert!` |

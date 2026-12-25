@@ -12,3 +12,7 @@ bytemuck.workspace = true
 pollster.workspace = true
 pwart_core.workspace = true
 wgpu.workspace = true
+
+[dev-dependencies]
+pwart_raster.workspace = true
+pwart_testing.workspace = true

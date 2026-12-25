@@ -1,28 +1,10 @@
 use std::sync::mpsc;
 
+use pwart_core::Pixmap;
+
 use crate::Error;
 
 const BYTES_PER_PIXEL: u32 = 4;
-
-/// Tightly packed premultiplied RGBA8 pixels, top row first.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pixels {
-    pub width: u32,
-    pub height: u32,
-    pub data: Vec<u8>,
-}
-
-impl Pixels {
-    /// Panics when `(x, y)` is out of bounds.
-    pub fn get(&self, x: u32, y: u32) -> [u8; 4] {
-        assert!(
-            x < self.width && y < self.height,
-            "({x}, {y}) out of bounds"
-        );
-        let i = (y as usize * self.width as usize + x as usize) * BYTES_PER_PIXEL as usize;
-        self.data[i..i + 4].try_into().unwrap()
-    }
-}
 
 /// A texture that can be rendered to and read back to the CPU.
 pub struct Offscreen {
@@ -62,7 +44,7 @@ impl Offscreen {
     }
 
     /// Copies the texture to the CPU. Blocks until the GPU is done.
-    pub fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Pixels, Error> {
+    pub fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Pixmap, Error> {
         let (width, height) = (self.texture.width(), self.texture.height());
         let row_bytes = width * BYTES_PER_PIXEL;
         // The GPU requires each row of the copy to start at a multiple of 256 bytes.
@@ -113,10 +95,7 @@ impl Offscreen {
         for row in mapped.chunks_exact(padded_row_bytes as usize) {
             data.extend_from_slice(&row[..row_bytes as usize]);
         }
-        Ok(Pixels {
-            width,
-            height,
-            data,
-        })
+        Pixmap::from_premultiplied(width, height, data)
+            .ok_or_else(|| Error::Readback("unexpected data size".into()))
     }
 }

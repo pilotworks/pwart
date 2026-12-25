@@ -13,6 +13,7 @@ pwart = { path = "crates/pwart" }
 pwart_core = { path = "crates/pwart_core" }
 pwart_gpu = { path = "crates/pwart_gpu" }
 pwart_raster = { path = "crates/pwart_raster" }
+pwart_testing = { path = "crates/pwart_testing" }
 pwart_text = { path = "crates/pwart_text" }
 
 bytemuck = { version = "1.25", features = ["derive"] }

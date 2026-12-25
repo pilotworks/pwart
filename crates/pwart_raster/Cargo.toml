@@ -10,3 +10,6 @@ workspace = true
 [dependencies]
 pwart_core.workspace = true
 pwart_text.workspace = true
+
+[dev-dependencies]
+pwart_testing.workspace = true

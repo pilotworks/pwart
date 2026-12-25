@@ -1,31 +1,32 @@
-use std::{error::Error, fs::File, io::BufWriter, path::Path};
+use std::{error::Error, path::Path};
 
-use pwart::gpu::{DemoScene, GpuContext, Offscreen, Renderer, RendererOptions};
+use pwart::{
+    Affine,
+    gpu::{GpuContext, Offscreen, Renderer, RendererOptions},
+    raster,
+};
+use pwart_testing::{
+    scenes::{BACKGROUND, HEIGHT, Scene, WIDTH},
+    write_png,
+};
 
-use crate::BACKGROUND;
-
-const WIDTH: u32 = 800;
-const HEIGHT: u32 = 600;
-
-pub fn write_png(scene: DemoScene, path: &Path) -> Result<(), Box<dyn Error>> {
-    let gpu = GpuContext::headless()?;
-    let options = RendererOptions {
-        target_format: Offscreen::FORMAT,
+/// Draws a scene without a window, on the GPU or with the CPU renderer.
+pub fn run(scene: &Scene, path: &Path, cpu: bool) -> Result<(), Box<dyn Error>> {
+    let picture = scene.picture(Affine::scale(2.0, 2.0));
+    let (width, height) = (WIDTH * 2, HEIGHT * 2);
+    let pixmap = if cpu {
+        raster::render(&picture, width, height, Some(BACKGROUND))
+    } else {
+        let GpuContext { device, queue, .. } = &GpuContext::headless()?;
+        let options = RendererOptions {
+            target_format: Offscreen::FORMAT,
+        };
+        let mut renderer = Renderer::new(device, queue, options)?;
+        let target = Offscreen::new(device, width, height)?;
+        renderer.render(&picture, target.view(), Some(BACKGROUND))?;
+        target.read(device, queue)?
     };
-    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, options)?;
-    let target = Offscreen::new(&gpu.device, WIDTH, HEIGHT)?;
-    renderer.render(scene, target.view(), Some(BACKGROUND));
-    let pixels = target.read(&gpu.device, &gpu.queue)?;
-
-    // PNG stores non-premultiplied alpha. The background is opaque, so every
-    // pixel is too and no conversion is needed.
-    let file = BufWriter::new(File::create(path)?);
-    let mut encoder = png::Encoder::new(file, pixels.width, pixels.height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(&pixels.data)?;
-    writer.finish()?;
+    write_png(&pixmap, path)?;
     println!("wrote {}", path.display());
     Ok(())
 }

@@ -4,7 +4,7 @@ A general-purpose, cross-platform 2D graphics library that runs on the GPU, writ
 
 It is meant for anything that draws in 2D: app UIs, editors, charts, 2D games, browsers. A custom browser is the first user and helps decide what gets built first, but the library knows nothing about HTML or CSS.
 
-> **Status: M0 is done.** The viewer can draw a triangle and a rect, and GPU pixels can be read back; there is no Canvas API yet. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
+> **Status: M1 is written.** `Canvas` and `Picture` can draw antialiased rects under any affine transform, on the GPU and on the CPU. Rounded corners, images, paths and text do not exist yet. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
 
 ## Goals
 
@@ -63,7 +63,7 @@ The [roadmap](docs/roadmap.md#platform-support) says when each one gets verified
 
 ## Getting started
 
-Open a window (keys 1 to 3 switch scenes, Esc quits):
+Open a window (left and right arrows switch scenes, Esc quits):
 
 ```bash
 cargo run -p pwart_viewer
@@ -72,8 +72,10 @@ cargo run -p pwart_viewer
 Render a scene to a PNG without a window:
 
 ```bash
-cargo run -p pwart_viewer -- rect --png out.png
+cargo run -p pwart_viewer -- blend_plus --png out.png
 ```
+
+Add `--cpu` to use the CPU reference renderer. An unknown scene name prints the list of scenes.
 
 Requirements: stable Rust and a GPU supported by `wgpu`.
 

@@ -2,12 +2,12 @@
 
 pwart is a general-purpose, cross-platform 2D graphics library on the GPU, written in Rust and following Skia's architecture. A custom browser is its first user, but nothing browser-specific belongs in the library.
 
-**Status: M0 is done, M1 is next.** Update this line when a milestone is done.
+**Status: M1 is written and passes on macOS; its CI has never run. M2 is next.** Update this line when a milestone is done.
 
-## This is a learning project
+## How to work here
 
-- The repo owner wants to write the core algorithms. The **Write by hand** items in `docs/roadmap.md` are theirs: set up the scaffold, function signatures and tests, explain the trade-offs, then let them write it. Only write it for them when asked.
-- Plumbing (windowing, `wgpu` setup, test loading, CI) is fine to do directly.
+- Claude writes the code, including the core algorithms. The repo owner reads it to learn, so clarity beats cleverness.
+- Core algorithms are written in this repo instead of pulled in as a dependency; `docs/roadmap.md` lists them per milestone.
 - When explaining, say why this approach was chosen and where the alternatives break.
 
 ## Read before changing
@@ -25,6 +25,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 cargo run -p pwart_viewer
+cargo run -p pwart_viewer -- blend_plus --png out.png        # add --cpu for the reference
+cargo check -p pwart --target wasm32-unknown-unknown
 ```
 
 ## Architectural invariants
@@ -57,7 +59,7 @@ Violating any of these is a bug, even when the tests are green:
 2. Add the command to the display list.
 3. Implement it in the CPU renderer first and look at the image.
 4. Implement it in the GPU renderer and compare with the CPU.
-5. Add test scenes, including cases with a transform, a clip and alpha.
+5. Add test scenes to `crates/pwart_testing/src/scenes.rs`, including cases with a transform, a clip and alpha.
 6. Update `docs/parity.md`.
 
 ## Reporting results

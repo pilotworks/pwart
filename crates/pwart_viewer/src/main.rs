@@ -1,47 +1,41 @@
-//! Opens demo scenes in a window, or writes them to a PNG.
+//! Shows test scenes in a window, or writes them to a PNG.
 
 mod export;
 mod window;
 
 use std::{error::Error, path::PathBuf, process::ExitCode};
 
-use pwart::{Color, Rect, gpu::DemoScene};
+use pwart_testing::scenes;
 
-const USAGE: &str = "usage: pwart_viewer [clear|triangle|rect] [--png <path>]";
-
-const SCENES: [(&str, DemoScene); 3] = [
-    ("clear", DemoScene::Clear),
-    ("triangle", DemoScene::Triangle),
-    (
-        "rect",
-        DemoScene::Rect {
-            rect: Rect::from_xywh(40.0, 40.0, 320.0, 160.0),
-            color: Color::new(0.2, 0.4, 1.0, 1.0),
-        },
-    ),
-];
-const BACKGROUND: Color = Color::new(0.95, 0.95, 0.97, 1.0);
+const USAGE: &str = "usage: pwart_viewer [scene] [--png <path> [--cpu]]";
 
 struct Args {
+    /// Index into `scenes::ALL`.
     scene: usize,
     png: Option<PathBuf>,
+    cpu: bool,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut parsed = Args {
         scene: 0,
         png: None,
+        cpu: false,
     };
     while let Some(arg) = args.next() {
-        if arg == "--png" {
-            let path = args.next().ok_or("--png needs a path")?;
-            parsed.png = Some(path.into());
-        } else {
-            parsed.scene = SCENES
-                .iter()
-                .position(|(name, _)| *name == arg)
-                .ok_or_else(|| format!("unknown argument: {arg}"))?;
+        match arg.as_str() {
+            "--png" => parsed.png = Some(args.next().ok_or("--png needs a path")?.into()),
+            "--cpu" => parsed.cpu = true,
+            name => {
+                parsed.scene = scenes::ALL
+                    .iter()
+                    .position(|scene| scene.name == name)
+                    .ok_or_else(|| format!("unknown scene: {name}"))?;
+            }
         }
+    }
+    if parsed.cpu && parsed.png.is_none() {
+        return Err("--cpu only works with --png".into());
     }
     Ok(parsed)
 }
@@ -50,12 +44,13 @@ fn main() -> ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("{e}\n{USAGE}");
+            let names: Vec<_> = scenes::ALL.iter().map(|scene| scene.name).collect();
+            eprintln!("{e}\n{USAGE}\nscenes: {}", names.join(", "));
             return ExitCode::FAILURE;
         }
     };
     let result: Result<(), Box<dyn Error>> = match &args.png {
-        Some(path) => export::write_png(SCENES[args.scene].1, path),
+        Some(path) => export::run(&scenes::ALL[args.scene], path, args.cpu),
         None => window::run(args.scene),
     };
     if let Err(e) = result {

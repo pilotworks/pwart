@@ -1,6 +1,6 @@
 # Testing
 
-Only unit tests and the M0 tests in `crates/pwart_gpu/tests/m0.rs` exist so far. The rest of this document is a plan.
+Unit tests, CPU vs GPU comparison and randomized tests exist. Reference images, fuzzing and benchmarks are still a plan.
 
 ## Test layers
 
@@ -15,7 +15,7 @@ Only unit tests and the M0 tests in `crates/pwart_gpu/tests/m0.rs` exist so far.
 
 ## Scenes
 
-Each scene is a Rust function returning a `Picture`, shared by tests, the viewer and benchmarks. Name scenes after what they check: `rrect_nonuniform_scale`, not `test_12`.
+Each scene is a Rust function that records into a `Canvas`, shared by tests, the viewer and benchmarks. They live in `crates/pwart_testing/src/scenes.rs`. Name scenes after what they check: `rrect_nonuniform_scale`, not `test_12`.
 
 A new drawing feature needs at least: the basic case, a half-pixel offset, rotation with non-uniform scale, being clipped, and alpha.
 
@@ -24,11 +24,25 @@ A new drawing feature needs at least: the basic case, a half-pixel offset, rotat
 Different GPUs give results that differ by a few units, so do not compare for exact equality:
 
 - Compare each channel of the premultiplied color. The color of a transparent pixel has no meaning.
-- The tolerance has two parts: the maximum difference per channel, and the number of pixels allowed to differ. Using only an average would miss a single wrong line.
-- The default tolerance is set in M1 from real measurements. A scene that needs more declares it individually, with a reason.
-- On failure, save three images: expected, actual, and the amplified difference.
+- The tolerance has two parts: the maximum difference per channel, and the number of pixels allowed to exceed it. Using only an average would miss a single wrong line.
+- The default tolerance between CPU and GPU is 2 per channel with no exceptions, based on the measurements below. A scene that needs more declares it individually, with a reason.
+- On failure, three images are saved in `target/image-failures`: expected, actual, and the amplified difference.
 
 On the same GPU, two ways of rendering the same `Picture` (with or without batching, with or without a cache) must match **exactly**.
+
+## Measured accuracy
+
+Measured for M1 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
+
+| Comparison | Result |
+|---|---|
+| CPU vs GPU, 9 scenes at 1x and 1.5x | at most 1 per channel |
+| CPU vs GPU, 100 random pictures | at most 2 per channel |
+| With vs without batching, 100 random pictures | identical |
+| CPU vs exact area, axis-aligned rects | rounding only |
+| CPU vs exact area, 3000 rotated rects | at most 0.08 per pixel; no bias (0.002 pixels on average) |
+
+The CPU and the GPU round to 8 bits after every blend, not always in the same direction, so stacks of translucent shapes can drift apart by more than 1.
 
 ## Reference images
 

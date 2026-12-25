@@ -11,6 +11,12 @@ pub enum Error {
         height: u32,
         max: u32,
     },
+    /// The picture needs more memory than one GPU buffer can hold.
+    PictureTooLarge {
+        what: &'static str,
+        size: u64,
+        max: u64,
+    },
     /// Reading pixels back from the GPU failed.
     Readback(String),
 }
@@ -25,6 +31,12 @@ impl fmt::Display for Error {
             }
             Self::InvalidSize { width, height, max } => {
                 write!(f, "invalid size {width}x{height}, expected 1..={max}")
+            }
+            Self::PictureTooLarge { what, size, max } => {
+                write!(
+                    f,
+                    "picture too large: {what} need {size} bytes, limit is {max}"
+                )
             }
             Self::Readback(e) => write!(f, "GPU readback failed: {e}"),
         }

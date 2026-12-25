@@ -1,20 +1,27 @@
-use pwart_core::Color;
+use pwart_core::{Color, Picture, Rect};
 
-use crate::{
-    DemoScene, Error,
-    demo::{RectPipeline, TrianglePipeline},
-};
+use crate::{Error, plan::Plan, shape::ShapePipeline};
 
 pub struct RendererOptions {
     pub target_format: wgpu::TextureFormat,
+}
+
+/// What the last frame cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameStats {
+    pub draw_calls: usize,
+    /// Commands left after dropping the invisible ones.
+    pub instances: usize,
 }
 
 /// Owns every pipeline. All of them are created up front, never during a frame.
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    triangle: TrianglePipeline,
-    rect: RectPipeline,
+    shape: ShapePipeline,
+    plan: Plan,
+    /// Off only in tests, to compare against drawing one command at a time.
+    merge_batches: bool,
 }
 
 impl Renderer {
@@ -30,20 +37,28 @@ impl Renderer {
         Ok(Self {
             device: device.clone(),
             queue: queue.clone(),
-            triangle: TrianglePipeline::new(device, format),
-            rect: RectPipeline::new(device, format),
+            shape: ShapePipeline::new(device, format),
+            plan: Plan::default(),
+            merge_batches: true,
         })
     }
 
-    /// Draws one demo scene. M1 replaces `scene` with a `Picture`.
+    /// Draws `picture` and submits the work. Does not wait for the GPU.
     ///
-    /// `clear: None` keeps the previous content of the target.
-    pub fn render(&mut self, scene: DemoScene, target: &wgpu::TextureView, clear: Option<Color>) {
+    /// `clear: None` keeps the previous content of the target. Nothing is drawn
+    /// when an error is returned.
+    pub fn render(
+        &mut self,
+        picture: &Picture,
+        target: &wgpu::TextureView,
+        clear: Option<Color>,
+    ) -> Result<(), Error> {
         let size = target.texture().size();
-        if let DemoScene::Rect { rect, color } = scene {
-            let viewport = [size.width as f32, size.height as f32];
-            self.rect.upload(&self.queue, rect, color, viewport);
-        }
+        let viewport = [size.width as f32, size.height as f32];
+        let bounds = Rect::from_ltrb(0.0, 0.0, viewport[0], viewport[1]);
+        self.plan.build(picture, bounds, self.merge_batches);
+        self.shape
+            .upload(&self.device, &self.queue, &self.plan, viewport)?;
 
         let load = match clear {
             Some(color) => {
@@ -71,12 +86,54 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            match scene {
-                DemoScene::Clear => {}
-                DemoScene::Triangle => self.triangle.draw(&mut pass),
-                DemoScene::Rect { .. } => self.rect.draw(&mut pass),
-            }
+            self.shape.draw(&mut pass, &self.plan);
         }
         self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    pub fn stats(&self) -> FrameStats {
+        FrameStats {
+            draw_calls: self.plan.batches.len(),
+            instances: self.plan.instances.len(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pwart_testing::{Tolerance, assert_images_match, random_picture};
+
+    use super::*;
+    use crate::{GpuContext, Offscreen};
+
+    #[test]
+    fn batching_does_not_change_a_single_pixel() {
+        let gpu = GpuContext::headless().unwrap();
+        let options = RendererOptions {
+            target_format: Offscreen::FORMAT,
+        };
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, options).unwrap();
+        let target = Offscreen::new(&gpu.device, 200, 150).unwrap();
+        let mut saved_draw_calls = 0;
+        for seed in 0..100 {
+            let picture = random_picture(seed, 200.0, 150.0, 80);
+            let mut draw = |merge| {
+                renderer.merge_batches = merge;
+                renderer
+                    .render(&picture, target.view(), Some(Color::WHITE))
+                    .unwrap();
+                let image = target.read(&gpu.device, &gpu.queue).unwrap();
+                (image, renderer.stats())
+            };
+            let (separate, separate_stats) = draw(false);
+            let (merged, merged_stats) = draw(true);
+            assert_eq!(separate_stats.draw_calls, separate_stats.instances);
+            assert_eq!(separate_stats.instances, merged_stats.instances);
+            saved_draw_calls += separate_stats.draw_calls - merged_stats.draw_calls;
+            let name = format!("batching-seed-{seed}");
+            assert_images_match(&name, &separate, &merged, Tolerance::EXACT);
+        }
+        assert!(saved_draw_calls > 0, "nothing was ever merged");
     }
 }

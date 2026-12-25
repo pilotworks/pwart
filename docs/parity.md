@@ -10,9 +10,9 @@ This table is the only place that records which features actually work.
 
 | Feature | Skia | CPU | GPU | Milestone |
 |---|---|---|---|---|
-| Command recording | `SkPicture` | ⬜ | ⬜ | M1 |
-| Rect | `drawRect` | ⬜ | ⬜ | M1 |
-| Affine transform | `concat` | ⬜ | ⬜ | M1 |
+| Command recording | `SkPicture` | ✅ | ✅ | M1 |
+| Rect | `drawRect` | ✅ | ✅ | M1 |
+| Affine transform | `concat` | ✅ | ✅ | M1 |
 | Rrect, area between two rrects | `drawRRect`, `drawDRRect` | ⬜ | ⬜ | M2 |
 | Linear, radial, conic gradients | `SkGradientShader` | ⬜ | ⬜ | M2 |
 | Images | `drawImageRect` | ⬜ | ⬜ | M2 |
@@ -21,7 +21,7 @@ This table is the only place that records which features actually work.
 | Path clip | `clipPath` | ⬜ | ⬜ | M3 |
 | Glyphs | `drawGlyphs` | ⬜ | ⬜ | M4 |
 | Layers | `saveLayer` | ⬜ | ⬜ | M5 |
-| Blend modes | `SkBlendMode` | ⬜ | ⬜ | M5 |
+| Blend modes (only `SrcOver` and `Plus` so far) | `SkBlendMode` | 🟨 | 🟨 | M5 |
 | Strokes, dashes | `SkPaint`, `SkDashPathEffect` | ⬜ | ⬜ | M6 |
 | Blur, filters | `SkImageFilter` | ⬜ | ⬜ | M7 |
 | Path boolean operations | `SkPathOps` | ⬜ | ➖ | M10 |
@@ -35,7 +35,7 @@ This table is the only place that records which features actually work.
 
 | CSS | API used | Status | Milestone |
 |---|---|---|---|
-| `background-color` | `draw_rect`, `draw_rrect` | ⬜ | M2 |
+| `background-color` (square corners only so far) | `draw_rect`, `draw_rrect` | 🟨 | M2 |
 | `border`, one color, solid | `draw_drrect` | ⬜ | M2 |
 | `border`, different color per side | path clip + `draw_drrect` | ⬜ | M3 |
 | `border-style: dashed`, `dotted` | stroke + dash | ⬜ | M6 |
@@ -51,6 +51,6 @@ This table is the only place that records which features actually work.
 | `text-shadow`, `filter` | `save_layer` + filter | ⬜ | M7 |
 | `backdrop-filter` | needs its own API, not designed yet | ⬜ | M7 |
 | `mask-image` | needs its own API, not designed yet | ⬜ | unscheduled |
-| `transform` 2D | `concat` | ⬜ | M1 |
+| `transform` 2D | `concat` | ✅ | M1 |
 | `transform` 3D | layer compositing | ⬜ | M10 |
 | SVG paths | `draw_path` | ⬜ | M3, M6 |

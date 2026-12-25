@@ -1,9 +1,13 @@
 use std::{error::Error, sync::Arc};
 
-use pwart::gpu::{
-    GpuContext, Renderer, RendererOptions,
-    wgpu::{self, CurrentSurfaceTexture},
+use pwart::{
+    Affine,
+    gpu::{
+        GpuContext, Renderer, RendererOptions,
+        wgpu::{self, CurrentSurfaceTexture},
+    },
 };
+use pwart_testing::scenes;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalSize},
@@ -12,8 +16,6 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
-
-use crate::{BACKGROUND, SCENES};
 
 pub fn run(scene: usize) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
@@ -75,18 +77,17 @@ impl ApplicationHandler for App {
                         ..
                     },
                 ..
-            } => match logical_key {
-                Key::Named(NamedKey::Escape) => event_loop.exit(),
-                Key::Character(c) => {
-                    let digit = c.parse::<usize>().unwrap_or(0);
-                    if (1..=SCENES.len()).contains(&digit) {
-                        self.scene = digit - 1;
-                        state.set_title(self.scene);
-                        state.window.request_redraw();
-                    }
-                }
-                _ => {}
-            },
+            } => {
+                let count = scenes::ALL.len();
+                self.scene = match logical_key {
+                    Key::Named(NamedKey::Escape) => return event_loop.exit(),
+                    Key::Named(NamedKey::ArrowRight) => (self.scene + 1) % count,
+                    Key::Named(NamedKey::ArrowLeft) => (self.scene + count - 1) % count,
+                    _ => return,
+                };
+                state.set_title(self.scene);
+                state.window.request_redraw();
+            }
             _ => {}
         }
     }
@@ -102,7 +103,8 @@ struct WindowState {
 
 impl WindowState {
     fn new(event_loop: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
-        let attributes = Window::default_attributes().with_inner_size(LogicalSize::new(800, 600));
+        let attributes = Window::default_attributes()
+            .with_inner_size(LogicalSize::new(scenes::WIDTH * 2, scenes::HEIGHT * 2));
         let window = Arc::new(event_loop.create_window(attributes)?);
 
         let display = Box::new(event_loop.owned_display_handle());
@@ -144,10 +146,10 @@ impl WindowState {
     }
 
     fn set_title(&self, scene: usize) {
-        let name = SCENES[scene].0;
-        let count = SCENES.len();
-        self.window
-            .set_title(&format!("pwart: {name} (press 1-{count}, Esc to quit)"));
+        let name = scenes::ALL[scene].name;
+        self.window.set_title(&format!(
+            "pwart: {name} (left/right to switch, Esc to quit)"
+        ));
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -183,8 +185,13 @@ impl WindowState {
             }
         };
         let view = frame.texture.create_view(&Default::default());
+        // Fit the scene to the window, keeping its proportions. The window size is
+        // in physical pixels, so this includes the DPI scale.
+        let scale = (self.config.width as f32 / scenes::WIDTH as f32)
+            .min(self.config.height as f32 / scenes::HEIGHT as f32);
+        let picture = scenes::ALL[scene].picture(Affine::scale(scale, scale));
         self.renderer
-            .render(SCENES[scene].1, &view, Some(BACKGROUND));
+            .render(&picture, &view, Some(scenes::BACKGROUND))?;
         self.window.pre_present_notify();
         self.gpu.queue.present(frame);
         Ok(())

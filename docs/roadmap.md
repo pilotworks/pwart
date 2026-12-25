@@ -2,9 +2,9 @@
 
 Milestones are ordered by dependency and carry no dates. A milestone is done when all its completion criteria are met and [parity](parity.md) is updated.
 
-**Write by hand** items are the core parts worth writing yourself. The rest can be done with tools or adapted from examples. Reading for each milestone is in [learning](learning.md).
+**Write by hand** items are the core algorithms, written in this repo instead of taken from a library. Reading for each milestone is in [learning](learning.md).
 
-**Current:** M0 is done. M1 is next.
+**Current:** M1 is written and passes on macOS. Its last criterion is open: CI has never run, because the repo has no remote yet. M2 is next.
 
 ## Platform support
 
@@ -29,16 +29,9 @@ Rules that keep every platform possible from the start:
 - The viewer opens a window, clears the background, and handles resize and DPI.
 - Render to a texture, read it back to the CPU and save a PNG. Every later image test needs this. Note that `bytes_per_row` must be a multiple of 256.
 
-**Write by hand:** a triangle, then a rect given in pixel coordinates. Both are in `crates/pwart_gpu/src/shaders/`:
+**Write by hand:** a triangle, then a rect given in pixel coordinates. M1 replaced both with the instanced `shape` pipeline.
 
-1. `triangle.wgsl`, checked by the test `triangle_is_visible`.
-2. `rect.wgsl`, checked by the test `rect_covers_exactly_its_pixels`.
-
-```bash
-cargo test -p pwart_gpu --test m0
-```
-
-**Done when:** both tests pass.
+**Done when:** a test without a window draws a rect and finds the right color in every pixel.
 
 ## M1. Canvas, Picture and batching
 

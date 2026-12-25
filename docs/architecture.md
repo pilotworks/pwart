@@ -11,7 +11,8 @@ This document describes the target design. See [parity](parity.md) for what actu
 | `pwart_text` | Font reading, shaping, glyph outlines | `core` |
 | `pwart_gpu` | Pass splitting, batching, atlas, shaders, `wgpu` | `core`, `raster`, `text` |
 | `pwart` | Gathers the public API | all of the above |
-| `pwart_viewer` | `winit` app for viewing scenes, not published | `pwart` |
+| `pwart_testing` | Scenes, random pictures, image comparison, not published | `core` |
+| `pwart_viewer` | `winit` app for viewing scenes, not published | `pwart`, `testing` |
 
 Dependencies go one way only. `pwart_core` does not know the GPU exists, so the browser can build and test display lists without one.
 
@@ -62,7 +63,7 @@ Each basic shape is one instance of a quad. Instances stay small and point into 
 
 ```text
 instance:   bounds, corner radii, border width, transform_id, clip_id, paint_id, shape kind
-transforms: [Affine]
+transforms: [Affine + local units per device pixel]
 clips:      [rrect + affine from device to the clip's local space]
 paints:     [color | gradient | image]
 ```
@@ -85,7 +86,8 @@ Each pipeline has a few variants by blend state. All of them are created when th
 
 ## Antialiasing
 
-- **SDF shapes:** the fragment shader computes the distance to the edge in device pixels, then `coverage = clamp(0.5 - distance, 0, 1)`. The quad is expanded by at least half a pixel so the edge is not cut off. When the transform has a non-uniform scale or skew, the distance must be divided by the length of the SDF's gradient; using the local distance directly makes edges too blurry or too hard.
+- **SDF shapes:** the fragment shader computes the distance to the edge in device pixels, then `coverage = clamp(0.5 - distance, 0, 1)`. The quad is expanded by one pixel so the edge is not cut off. When the transform has a non-uniform scale or skew, the distance must be divided by the length of the SDF's gradient; using the local distance directly makes edges too blurry or too hard. That length is computed once per transform on the CPU (`Affine::local_units_per_pixel`).
+- **Plain rects** do better than a single distance: for each axis, take how much of a one-pixel interval lies between the two parallel edges, then multiply both axes. This is the exact area when the rect is axis-aligned, so a line 0.2 pixels wide gets 20% coverage instead of up to 60%. Under rotation it is an approximation, see [testing](testing.md#measured-accuracy).
 - **Paths and glyphs:** the CPU computes the exact covered area for each pixel.
 
 Coverage multiplies the premultiplied color, like alpha. A known consequence: two shapes sharing an edge that is not on a pixel boundary show a faint seam. Skia's coverage-based AA has the same artifact. The browser avoids it by snapping box edges to pixels.
@@ -103,7 +105,7 @@ none found                                → create a new batch at the end
 
 This is correct because a command only ever jumps over batches it does not touch. Overlap within a batch is fine: the GPU blends instances in order.
 
-The bounds used for this comparison must include the expansion for AA, strokes and blur. Limit how many batches are searched to avoid O(n²) cost.
+The bounds used for this comparison must include the expansion for AA, strokes and blur. At most 32 batches are searched, to avoid O(n²) cost. Afterwards a counting sort groups the instances by batch while keeping their order.
 
 Later, opaque shapes could be drawn front to back with a depth buffer to reduce overdraw. Do this only once overdraw is measured to be a problem.
 
