@@ -11,7 +11,8 @@ This document describes the target design. See [parity](parity.md) for what actu
 | `pwart_text` | Font reading, shaping, glyph outlines, emoji bitmaps | `core` |
 | `pwart_gpu` | Pass splitting, batching, atlas, shaders, `wgpu` | `core`, `raster` |
 | `pwart` | Gathers the public API | all of the above |
-| `pwart_testing` | Scenes, fonts, random pictures, image comparison, not published | `core`, `text` |
+| `pwart_testing` | Scenes, a long page, fonts, random pictures, image comparison, not published | `core`, `text` |
+| `pwart_bench` | Measures frames on the CPU and the GPU, not published | `pwart`, `testing` |
 | `pwart_viewer` | `winit` app for viewing scenes, not published | `pwart`, `testing` |
 
 Dependencies go one way only. `pwart_core` does not know the GPU exists, so the browser can build and test display lists without one.
@@ -32,6 +33,8 @@ Outlines are plain `Path`s. Turning them into pixels is the job of `pwart_raster
 ```
 
 Steps 2 to 5 are pure CPU code that returns data, so they can be unit tested without a GPU.
+
+Step 2 begins with a cheap estimate of where a command can have an effect (`op_bounds`). On a long page, nearly all commands end there. With tiles, all of this only happens for the parts that are not up to date, see [Tiles](#tiles).
 
 ## Coordinate spaces
 
@@ -86,6 +89,7 @@ Keep the number of pipelines small and fixed:
 |---|---|---|
 | `shape` | Rects, rrects, borders, and masks from the atlas, filled with a color, a gradient, an image or a finished layer; box shadows | yes |
 | `filter` | The passes that filters are made of: blur, shrink, enlarge, shadow, color matrix | yes |
+| `tiles` | Finished tiles, all in one draw call | yes |
 
 `shape` has seven variants: one for each blend mode that hardware can do, and one for all the others. All of them are created when the renderer is initialized, to avoid stutter from compiling shaders mid-run. Why `shape` handles all paints is in [D11](decisions.md#d11-one-shader-for-every-shape-and-paint).
 
@@ -124,11 +128,12 @@ The clip stack supports intersection only. When resolving:
 2. Every other rect or rrect becomes an entry in the `clips` table that points to the clip around it. The fragment shader walks this chain and multiplies the coverages. Any depth works, and changing clips does not break a batch.
 3. Paths join the same chain, with a mask from the atlas instead of an rrect.
 
-The bounds of all clips are intersected on the CPU as well. They cull commands that cannot be visible and keep batch bounds tight. See [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader) for the trade-off.
+The bounds of all clips are intersected on the CPU as well. They cull commands that cannot be visible and keep batch bounds tight. Clips that contain a shape completely are left out of its chain. See [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader) for the trade-off.
 
 ## Images
 
 - `Image` stores premultiplied pixels and has a unique id. Small ones go into the atlas. Larger ones get a texture of their own when a visible command first uses them; it is freed on the first frame after the last `Image` handle is gone, and using different ones splits batches.
+- Images that are shrunk to half their size or less are replaced by a smaller copy of the part that is used, see [D23](decisions.md#d23-shrink-images-on-the-cpu-instead-of-using-mipmaps). Only the copy goes to the GPU.
 - Texels are read with `textureLoad` and filtered in the shader, see [D13](decisions.md#d13-filter-images-in-the-shader-instead-of-with-a-sampler).
 
 ## Paths
@@ -145,11 +150,15 @@ Paths are rasterized into coverage masks on the CPU, placed in the atlas, and dr
 
 Crossings are found by comparing the order at the top and at the bottom of a band: the first one is always between neighbors. Bands are never thinner than 1/1024 of a pixel, and corners are rounded to the same steps, so the number of bands per row is limited. With more than about a thousand edges in one row, bands get higher still. This bounds the work for hostile paths.
 
-**Cache.** A mask is found again by path id, fill rule, stroke, matrix, subpixel position and the rasterized region. Moving by whole pixels changes none of them. Paths up to 1024 pixels are rasterized as a whole, larger ones only where they are visible, which means that scrolling makes them again.
+**Cache.** A mask is found again by path id, fill rule, stroke, matrix, subpixel position and the rasterized region. Moving by whole pixels changes none of them. Paths up to 1024 pixels are rasterized as a whole, larger ones in cells of that size, counted from the origin of the path. Scrolling then only adds cells, and each one always looks the same. Clips need a single mask, so large ones are cut to the visible part.
+
+**Crossings that do not matter.** Where many pieces overlap, as in strokes, nearly all crossings are deep inside. The rasterizer looks an eighth of a pixel ahead: if the outline consists of the same edges there, everything in between is skipped.
+
+**Limits.** Every step is counted, and a frame may only take so many, see [D24](decisions.md#d24-limit-work-by-counting-not-by-time).
 
 ## Strokes
 
-A stroke is turned into an area that the path rasterizer fills. The usual way is to trace its outline, which is hard to get right where the pen is wider than a curve is tight, and at cusps. Here, a stroke is instead put together from many small convex pieces: one for each bit of the line, one for each join and one for each cap. All pieces wind the same way, so the non-zero rule gives exactly their union, however they overlap. The rasterizer already handles overlaps, so nothing else is needed.
+A stroke is turned into an area that the path rasterizer fills. The usual way is to trace its outline, which is hard to get right where the pen is wider than a curve is tight, and at cusps. Here, a stroke is instead put together from many small convex pieces: one for each bit of the line, one for each join and one for each cap. All pieces wind the same way, so the non-zero rule gives exactly their union, however they overlap. The rasterizer already handles overlaps, so nothing else is needed. Edges that two neighboring pieces share cancel out and are left out.
 
 - **Curves** are cut into bits that are flat enough and turn little enough for the round edge of the stroke to stay within the tolerance. Each bit covers the area between the pen at its beginning and at its end, at right angles to the true curve. Butt caps are therefore cut correctly, and wide strokes stay smooth.
 - **Tight turns.** On the inner side of a curve that is tighter than the pen, a piece folds over. Its two halves then wind in opposite ways and are drawn separately, or they would cancel out other pieces.
@@ -192,7 +201,7 @@ Two texture arrays, all of whose pages are bound at once, so nothing in them spl
 
 `save_layer` draws its content into a texture of its own, which is then drawn like an image. It is needed when opacity applies to a whole group, when a blend mode must apply to the group as a whole, or for masks and filters.
 
-**Order.** The planner keeps one list of batches per open layer. A layer is finished at its `restore`, so layers end up in a list where every one comes after those inside it, and the target comes last. The renderer simply works through that list. Layers therefore never interrupt the pass of the layer around them, which matters on mobile GPUs. The price is that all layers with the same parent exist at the same time.
+**Order.** The planner keeps one list of batches per open layer. A layer is finished at its `restore`, so layers end up in a list where every one comes after those inside it, and the target comes last. The renderer simply works through that list. Layers therefore never interrupt the pass of the layer around them, which matters on mobile GPUs. The price is that all layers with the same parent exist at the same time. When that would take too much memory, the parent is drawn with those that are finished, and continued in another pass later.
 
 **Coordinates** stay in device pixels everywhere. Each layer only has an origin, which the shader subtracts at the very end. Masks and cached glyphs work the same inside and outside of layers.
 
@@ -214,11 +223,24 @@ A pixel is an area, not a point. Averaging over it is a blur of its own with a v
 
 **Blur.** One pass along x, one along y. The pixel itself is in the middle of an odd number of samples, so nothing moves by half a pixel. Samples outside of the layer are transparent and still count, and colors are premultiplied, so edges fade without getting darker.
 
-For a sigma above 8 pixels, blocks of 2, 4, 8 or more pixels are averaged first. The small image is blurred with a sigma of 4 to 8 and enlarged with linear interpolation. Averaging and interpolating are blurs as well. Variances add up, so theirs are subtracted from the one in the middle, and the total is what was asked for.
+For a sigma above 4 pixels, blocks of 2, 4, 8 or more pixels are averaged first, at most 8 at a time. The small image is blurred with a sigma of 2 to 4 and enlarged with a quadratic B-spline. Averaging and enlarging are blurs as well. Variances add up, so theirs are subtracted from the one in the middle, and the total is what was asked for. Blocks begin at multiples of their size in device space, so the result does not depend on which part of a layer is drawn.
 
 Intermediate results have 16-bit floats per channel. With 8 bits, wide and faint shadows would show steps.
 
 **Backdrop filters** interrupt the pass like blend modes do: the area below the shape is copied, filtered, and drawn with `Src` through the same path as those modes. The planner treats all of the area as touched, not just what the clips show, because all of it is read.
+
+## Tiles
+
+`render_tiled` cuts a picture into tiles of 512 pixels and keeps those that were drawn, all in one texture array. A frame then does this:
+
+1. **Compare.** If the picture is a new one, `damage.rs` finds out what is different, for every tile that exists. See [D22](decisions.md#d22-find-changes-by-comparing-commands).
+2. **Place.** Every visible tile gets a layer of the texture, the least recently used first. There is room for twice as many as are visible.
+3. **Draw** what is not up to date. Neighboring areas are joined, because each one means going through the picture again. They are drawn into a scratch texture and copied, so nothing has to be erased first, and filters can see what is around them.
+4. **Put down** all visible tiles with one draw call.
+
+Tiles are in the coordinates of the picture, not of the target. Scrolling changes nothing but where they are put down.
+
+**Backdrop filters** read pixels that may belong to other tiles, or be out of view. The drawn area grows until it contains everything they read, and a change below a filter counts as a change of all of it.
 
 ## Browser integration
 
@@ -229,11 +251,11 @@ DOM + CSS → layout → paint → one Picture per scroll container → pwart
 ```
 
 - The browser handles stacking contexts and `z-index`, then emits commands in final paint order.
-- Each scroll area should be its own `Picture`. Scrolling only changes the transform used to draw it, with no need to record again.
-- The tile cache and damage tracking in M8 rely on `Picture` being immutable.
+- Each scroll area should be its own `Picture` with its own `TileCache`. Scrolling only changes where it is put down, with no need to record again. Things that stay in place, such as a header, belong into another picture on top.
 - Hit testing belongs to the browser, because it needs to know the DOM.
 
 ## Errors and device loss
 
 - Bad input: skip the command or normalize it as described in the [API](api.md); do not panic.
-- Out of memory or a lost device: `render` returns `Err`. Every GPU resource must be recreatable from CPU-side data, so a new renderer can draw the same `Picture` again.
+- Lost device: `GpuContext::is_lost` tells, and a new renderer can draw the same `Picture` again, because every GPU resource can be made from CPU-side data.
+- Running out of GPU memory is not handled. The limits make it unlikely.

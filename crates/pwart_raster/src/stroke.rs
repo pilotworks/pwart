@@ -14,7 +14,7 @@ use pwart_core::{Affine, Cap, Dash, Join, Path, PathElement, Point, Stroke};
 
 use crate::{
     flatten::{TOLERANCE, curve_steps},
-    mask::PixelRect,
+    mask::{PixelRect, WorkLimit},
 };
 
 type Vec2 = [f64; 2];
@@ -40,14 +40,19 @@ pub(crate) fn stroke_lines(
     stroke: &Stroke,
     transform: Affine,
     visible: PixelRect,
+    limit: &WorkLimit,
     line: &mut dyn FnMut(Vec2, Vec2),
 ) {
-    let mut stroker = Stroker::new(stroke, transform, visible, line);
+    let mut stroker = Stroker::new(stroke, transform, visible, limit, line);
     let mut contour = Contour::default();
     let local = |p: Point| [f64::from(p.x), f64::from(p.y)];
     let mut start = [0.0; 2];
     let mut current = start;
     for element in path.elements() {
+        limit.spend(1);
+        if limit.is_spent() {
+            return;
+        }
         match *element {
             PathElement::MoveTo(p) => {
                 stroker.finish_contour(&mut contour, false);
@@ -172,6 +177,11 @@ struct Stroker<'a> {
     /// left, top, right, bottom
     visible: [f64; 4],
     edges: usize,
+    /// Where the last bit ends, from one side of the pen to the other. Not passed on
+    /// yet, because the next bit usually begins with the same edge the other way
+    /// round. Together they have no effect, but would take a lot of time.
+    open_end: Option<(Vec2, Vec2)>,
+    limit: &'a WorkLimit,
     line: &'a mut dyn FnMut(Vec2, Vec2),
 }
 
@@ -180,6 +190,7 @@ impl<'a> Stroker<'a> {
         stroke: &'a Stroke,
         transform: Affine,
         visible: PixelRect,
+        limit: &'a WorkLimit,
         line: &'a mut dyn FnMut(Vec2, Vec2),
     ) -> Self {
         let Affine { a, b, c, d, e, f } = transform;
@@ -201,6 +212,8 @@ impl<'a> Stroker<'a> {
             device_radius,
             visible: [visible.left, visible.top, visible.right, visible.bottom].map(f64::from),
             edges: 0,
+            open_end: None,
+            limit,
             line,
         }
     }
@@ -252,6 +265,7 @@ impl<'a> Stroker<'a> {
         ends: [(f64, Vec2, Vec2); 2],
         depth: u32,
     ) {
+        self.limit.spend(1);
         let [(t0, from, from_direction), (t1, to, to_direction)] = ends;
         let turns_too_much = turn(from_direction, to_direction).abs() > self.max_turn;
         let is_tiny = self.device_distance(from, to) < TOLERANCE && depth > 2;
@@ -289,7 +303,11 @@ impl<'a> Stroker<'a> {
         match pieces {
             None => self.draw_line(&bits, is_closed),
             Some(pieces) => {
+                self.limit.spend(4 * pieces.len());
                 for piece in pieces {
+                    if self.limit.is_spent() {
+                        return;
+                    }
                     match piece {
                         Piece::Line(bits) => self.draw_line(&bits, false),
                         Piece::Dot(p, direction) => self.dot(p, direction),
@@ -304,8 +322,14 @@ impl<'a> Stroker<'a> {
             return;
         };
         for bit in bits {
+            // Each one becomes at least one polygon, which may turn out invisible.
+            self.limit.spend(4);
+            if self.limit.is_spent() {
+                return;
+            }
             self.draw_bit(bit);
         }
+        self.close_end();
         for pair in bits.windows(2) {
             if pair[1].starts_element {
                 self.draw_join(pair[1].from, pair[0].to_direction, pair[1].from_direction);
@@ -345,10 +369,42 @@ impl<'a> Stroker<'a> {
         // On the inner side of a tight curve, the edge runs backwards. The two
         // halves then wind in opposite ways and have to be drawn one by one.
         if (area(&[a, b, c]) > 0.0) == (area(&[a, c, d]) > 0.0) {
-            self.draw_polygon(&corners);
+            self.draw_quad(corners);
         } else {
             self.draw_polygon(&[a, b, c]);
             self.draw_polygon(&[a, c, d]);
+        }
+    }
+
+    /// The part of a line between two positions of the pen. The corners are on the
+    /// right side, twice, and then on the left side.
+    fn draw_quad(&mut self, corners: [Vec2; 4]) {
+        let is_reversed = area(&corners) < 0.0;
+        let corners = corners.map(|p| self.to_device(p));
+        if !self.is_visible(&corners, 0.0) {
+            return;
+        }
+        self.edges += 2;
+        let [a, b, c, d] = corners;
+        let turned = |(p, q)| if is_reversed { (q, p) } else { (p, q) };
+        for (p, q) in [(a, b), (c, d)].map(turned) {
+            (self.line)(p, q);
+        }
+        let (p, q) = turned((d, a));
+        if self.open_end == Some((q, p)) {
+            self.open_end = None;
+        } else {
+            self.edges += 1;
+            (self.line)(p, q);
+        }
+        self.close_end();
+        self.open_end = Some(turned((b, c)));
+    }
+
+    fn close_end(&mut self) {
+        if let Some((p, q)) = self.open_end.take() {
+            self.edges += 1;
+            (self.line)(p, q);
         }
     }
 
@@ -426,6 +482,7 @@ impl<'a> Stroker<'a> {
             1.0
         };
         let steps = (angle.abs() / max_turn).ceil().max(1.0) as u32;
+        self.limit.spend(4 * steps as usize);
         let mut points = vec![center];
         points.extend((0..=steps).map(|i| {
             let (sin, cos) = (angle * f64::from(i) / f64::from(steps)).sin_cos();
@@ -616,9 +673,15 @@ mod tests {
         let path = builder.finish(FillRule::NonZero);
         let mut count = 0;
         let visible = PixelRect::new(0, 0, 24, 24);
-        stroke_lines(&path, stroke, Affine::IDENTITY, visible, &mut |_, _| {
-            count += 1
-        });
+        let limit = WorkLimit::unlimited();
+        stroke_lines(
+            &path,
+            stroke,
+            Affine::IDENTITY,
+            visible,
+            &limit,
+            &mut |_, _| count += 1,
+        );
         count
     }
 

@@ -102,15 +102,17 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 
 **Cost:** the cost per pixel grows with the depth, for every pixel under the clips. Pages rarely nest more than two or three rounded clips.
 
-**Revisit when:** M8 finds real pages with long chains.
+**Measured in M8:** each rounded clip takes about 0.35 ms for a screen of 6 million pixels. A mask takes less than a single one of them, however many clips it stands for. Shapes that lie completely inside of a clip now skip it, so few pixels on real pages pay at all.
+
+**Revisit when:** a real page with long chains turns up.
 
 ## D13. Filter images in the shader instead of with a sampler
 
 **Why:** tile modes can differ per axis and apply to any part of an image, without neighbors bleeding in. A sampler cannot do that for a part of a texture. Hardware also interpolates with low precision that differs between GPUs, while this matches the CPU renderer to within one unit.
 
-**Cost:** four texture reads per pixel instead of one, and no mipmaps for free.
+**Cost:** four texture reads per pixel instead of one, and no mipmaps for free, see [D23](#d23-shrink-images-on-the-cpu-instead-of-using-mipmaps).
 
-**Revisit when:** mipmaps are added in M8, or image-heavy pages are slow. A sampler could then handle the common case: a whole image with `Clamp`.
+**Revisit when:** image-heavy pages are slow. A sampler could then handle the common case: a whole image with `Clamp`.
 
 ## D14. Hosts find system fonts with `fontique`
 
@@ -170,9 +172,9 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 
 **Considered:** blurring at full size, which needs over 1500 samples per pixel for the largest sigma. Three box blurs, which the specification allows, are independent of the size only with running sums, and those need compute shaders. Dual Kawase blurs are fast but not Gaussian, and only offer some sizes.
 
-**Why:** at most 49 samples per pixel and axis, with a result that differs from the exact blur by at most 2 of 255 in all scenes. The CPU renderer always does the exact blur, so this stays checked.
+**Why:** at most 25 samples per pixel and axis, with a result that differs from the exact blur by at most 2 of 255 in all scenes. The CPU renderer always does the exact blur, so this stays checked.
 
-**Cost:** linear interpolation is not exactly a Gaussian. It is good enough because the small image keeps a sigma of at least about 4.
+**Cost:** shrinking and enlarging are not exactly Gaussian. Linear interpolation blurs most in the middle between two pixels and not at all on top of one, so M8 replaced it by a quadratic B-spline, which blurs equally everywhere. The small image can then have a sigma as low as 2 instead of 4, which made the slowest blurs more than four times faster.
 
 **Revisit when:** M8 measures blurs on mobile.
 
@@ -185,3 +187,35 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 **Cost:** opacity on an element with a `backdrop-filter` has to be combined by the caller.
 
 **Revisit when:** the browser needs that combination.
+
+## D22. Find changes by comparing commands
+
+**Considered:** letting the host say what changed. That is what most toolkits do, and a constant source of bugs: whoever forgets something leaves stale pixels behind. Also hashes per tile, as in WebRender, which are compact but can collide.
+
+**Why comparing:** pictures are immutable and the cache keeps the last one, so both can simply be compared. For every tile, the commands that touch it are compared from both ends, and what remains in the middle is drawn again. Glyph runs, images and paths are shared between recordings, which makes this fast: 1.8 ms for a page with 1000 cards, including planning the redraw.
+
+**Cost:** the whole new picture is looked at after every change. Two changes on the same tile also redraw what is between them.
+
+**Consequence:** drawing a part of a picture must give exactly the same pixels as drawing all of it. Anything whose rounding depends on where the drawn area begins breaks that. Blurs therefore average blocks at fixed positions, and large paths are rasterized in fixed cells.
+
+**Revisit when:** recording and comparing long pages takes too long. Pictures inside of pictures would let unchanged parts be skipped as a whole.
+
+## D23. Shrink images on the CPU instead of using mipmaps
+
+**Considered:** mipmaps on the GPU, the usual way. They cover a whole texture, so parts of a sprite sheet bleed into each other at higher levels, and tiles of odd sizes no longer fit. They need a third more memory on top of the full image.
+
+**Why:** a copy of just the part that is drawn, just as large as needed, has none of these problems. A photo of 48 MB shown as a thumbnail sends less than 1 MB to the GPU. Both renderers share the code. The remaining reduction is less than a half, which linear filtering can do.
+
+**Cost:** the first frame with a large photo waits for the CPU. For 12 million pixels, that took 43 to 100 ms on a machine that was busy with other programs, which is several dropped frames. Copies are made again when an animated size passes a power of two.
+
+**Revisit when:** the browser shows large photos. The work could move to another thread, since images are immutable.
+
+## D24. Limit work by counting, not by time
+
+**Considered:** stopping when a frame has taken too many milliseconds.
+
+**Why counting:** the same picture always gives the same result, on a slow machine as well as in a test. Steps of the rasterizer take 4 to 12 nanoseconds each on the development machine, measured with 18,000 hostile paths, so they are a good stand-in for time.
+
+**Cost:** a slow machine waits longer than intended, unless the host lowers the limit. A path of enormous detail that somebody really wants to see is refused, unless the host raises it.
+
+**Revisit when:** paths move to compute shaders in M9.

@@ -15,7 +15,7 @@ This table is the only place that records which features actually work.
 | Affine transform | `concat` | ✅ | ✅ | M1 |
 | Rrect, area between two rrects | `drawRRect`, `drawDRRect` | ✅ | ✅ | M2 |
 | Linear, radial, conic gradients | `SkGradientShader` | ✅ | ✅ | M2 |
-| Images (no mipmaps yet) | `drawImageRect` | 🟨 | 🟨 | M2, M8 |
+| Images, smooth at any size | `drawImageRect` | ✅ | ✅ | M2, M8 |
 | Rect and rrect clips | `clipRect`, `clipRRect` | ✅ | ✅ | M2 |
 | Path fill | `drawPath` | ✅ | ✅ | M3 |
 | Path clip | `clipPath` | ✅ | ✅ | M3 |
@@ -41,7 +41,8 @@ This table is the only place that records which features actually work.
 | `border`, one color, solid | `draw_drrect` | ✅ | M2 |
 | `border`, different color per side | path clip + `draw_drrect` | ✅ | M3 |
 | `border-style: dashed`, `dotted` (the browser fits the dashes to the length) | stroke + dash | ✅ | M6 |
-| `background-image`, `<img>` (no mipmaps yet) | `Shader::Image`, `draw_image` | 🟨 | M2, M8 |
+| `background-image`, `<img>` | `Shader::Image`, `draw_image` | ✅ | M2, M8 |
+| `overflow: scroll` | `Renderer::render_tiled` | ✅ | M8 |
 | `linear-gradient`, `radial-gradient`, `conic-gradient` | `Shader` | ✅ | M2 |
 | `overflow: hidden` | `clip_rect`, `clip_rrect` | ✅ | M2 |
 | `clip-path` | `clip_path` | ✅ | M3 |

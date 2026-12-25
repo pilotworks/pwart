@@ -52,6 +52,7 @@ pub const ALL: &[Scene] = scenes![
     image_sampling,
     image_tiled,
     image_transformed,
+    image_shrunk,
     card,
     path_fill_rules,
     path_curves,
@@ -809,6 +810,84 @@ pub(crate) fn large_image() -> Image {
 }
 
 /// Large and small images mixed, so both ways of reading texels are used.
+/// Thin lines and small dots that must fade to an even gray instead of flickering.
+fn image_shrunk(c: &mut Canvas) {
+    let image = fine_image();
+    let paint = Paint::fill(Color::BLACK);
+    let whole = Rect::from_ltrb(0.0, 0.0, 301.0, 200.0);
+    let mut x = 10.0;
+    for scale in [0.6, 0.4, 0.2, 0.07, 0.01] {
+        let place = Rect::from_xywh(x, 10.3, 301.0 * scale, 200.0 * scale);
+        c.draw_image(&image, whole, place, Sampling::Linear, &paint);
+        x += 301.0 * scale * 0.8 + 6.0;
+    }
+    // Squeezed along one axis only.
+    let place = Rect::from_xywh(10.0, 150.0, 30.0, 130.0);
+    c.draw_image(&image, whole, place, Sampling::Linear, &paint);
+    // The red frame around this part must not show up.
+    let part = Rect::from_ltrb(201.0, 101.0, 260.0, 160.0);
+    let place = Rect::from_xywh(60.0, 150.0, 20.0, 20.0);
+    c.draw_image(&image, part, place, Sampling::Linear, &paint);
+    c.draw_image(
+        &image,
+        part,
+        Rect::from_xywh(60.0, 180.0, 59.0, 59.0),
+        Sampling::Linear,
+        &paint,
+    );
+    c.with_save(|c| {
+        c.concat(Affine::rotate(0.5).then(Affine::translate(180.0, 150.0)));
+        let place = Rect::from_xywh(0.0, 0.0, 90.0, 60.0);
+        c.draw_image(&image, whole, place, Sampling::Linear, &paint);
+    });
+    // Tiles of a size that is not divisible by the factor.
+    let tiled = Shader::Image {
+        image,
+        source: part,
+        transform: Affine::scale(0.3, 0.3).then(Affine::translate(280.0, 150.0)),
+        tile_x: TileMode::Repeat,
+        tile_y: TileMode::Mirror,
+        sampling: Sampling::Linear,
+    };
+    c.draw_rrect(
+        &RRect::uniform(Rect::from_xywh(280.0, 150.0, 110.0, 130.0), 10.0),
+        &Paint::new(tiled),
+    );
+}
+
+/// Lines and dots of single pixels, and a red frame with stripes inside.
+fn fine_image() -> Image {
+    static IMAGE: OnceLock<Image> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            let mut pixels = Vec::new();
+            for y in 0..200_u32 {
+                for x in 0..301_u32 {
+                    let is_in_frame = (200..261).contains(&x) && (100..161).contains(&y);
+                    let is_in_part = (201..260).contains(&x) && (101..160).contains(&y);
+                    pixels.extend(if is_in_part {
+                        [
+                            0,
+                            (x - 200) as u8 * 4,
+                            if y % 3 == 0 { 255 } else { 0 },
+                            255,
+                        ]
+                    } else if is_in_frame {
+                        [255, 0, 0, 255]
+                    } else if x < 150 {
+                        [if x % 2 == 0 { 255 } else { 0 }; 4]
+                    } else if x % 4 == 0 && y % 4 == 0 {
+                        [0, 0, 0, 255]
+                    } else {
+                        [255, 255, 255, 255]
+                    });
+                }
+            }
+            Image::from_rgba8(301, 200, pixels, AlphaType::Premultiplied).unwrap()
+        })
+        .clone()
+}
+
 fn image_large(c: &mut Canvas) {
     let paint = Paint::fill(Color::BLACK);
     let (large, small) = (large_image(), test_image());

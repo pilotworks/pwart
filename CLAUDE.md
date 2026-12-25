@@ -2,7 +2,7 @@
 
 pwart is a general-purpose, cross-platform 2D graphics library on the GPU, written in Rust and following Skia's architecture. A custom browser is its first user, but nothing browser-specific belongs in the library.
 
-**Status: M1 to M7 are written and pass on macOS; CI has never run. Open: the first real use described after M4 in the roadmap. M8 is next.** Update this line when a milestone is done.
+**Status: M1 to M8 are written and pass on macOS, except for iOS and Android in M8; CI has never run. Open: the first real use described after M4 in the roadmap. M9 is next.** Update this line when a milestone is done.
 
 ## How to work here
 
@@ -16,6 +16,7 @@ pwart is a general-purpose, cross-platform 2D graphics library on the GPU, writt
 - Adding or changing a public function: `docs/api.md`
 - Changing a design choice: `docs/decisions.md`
 - Current work and completion criteria: `docs/roadmap.md`
+- Making something faster: `docs/performance.md`
 
 ## Commands
 
@@ -27,6 +28,8 @@ cargo fmt --all
 cargo run -p pwart_viewer
 cargo run -p pwart_viewer -- card --png out.png              # add --cpu for the reference
 cargo run -p pwart_viewer -- --text "Tiếng Việt 😀"           # any text in system fonts
+cargo run --release -p pwart_viewer -- page                  # a long page to scroll
+cargo run --release -p pwart_bench                           # times on CPU and GPU
 cargo check -p pwart --target wasm32-unknown-unknown
 ```
 
@@ -68,4 +71,4 @@ Violating any of these is a bug, even when the tests are green:
 - Do not write down performance numbers that were not measured. Include the command, commit, machine and GPU.
 - Do not update reference images or loosen tolerances just to turn a test green. Say why the image changed.
 - For visual changes, open the resulting image and look at it; do not rely on tests alone.
-- Performance work needs a benchmark before and after.
+- Performance work needs a benchmark before and after, run in turns under the same conditions.

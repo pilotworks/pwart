@@ -125,6 +125,11 @@ impl Picture {
         }
     }
 
+    /// Whether one is a clone of the other. Does not look at the commands.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// The area the recording was made for. A hint, not a clip.
     pub fn cull_rect(&self) -> Rect {
         self.inner.cull_rect

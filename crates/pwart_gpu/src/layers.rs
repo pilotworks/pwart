@@ -1,4 +1,4 @@
-use crate::images::create_texture_bind_group;
+use crate::{images::create_texture_bind_group, plan::DEFAULT_LAYER_BYTES};
 
 /// Textures are rounded up to multiples of this, so that layers of similar size
 /// can share them.
@@ -19,6 +19,10 @@ pub(crate) fn texture_size(width: u32, height: u32, max: u32) -> (u32, u32) {
 pub(crate) struct LayerPool {
     textures: Vec<LayerTexture>,
     frame: u64,
+    /// The planner makes sure that no more than this is in use at any time. But a frame
+    /// with layers of very many different sizes would leave behind as many textures
+    /// that fit nothing else.
+    pub max_bytes: u64,
 }
 
 pub(crate) struct LayerTexture {
@@ -30,10 +34,31 @@ pub(crate) struct LayerTexture {
     last_used: u64,
 }
 
+impl LayerTexture {
+    fn bytes(&self) -> u64 {
+        texture_bytes(
+            self.texture.format(),
+            self.texture.width(),
+            self.texture.height(),
+        )
+    }
+}
+
+fn texture_bytes(format: wgpu::TextureFormat, width: u32, height: u32) -> u64 {
+    let pixel = format.block_copy_size(None).unwrap_or(4);
+    u64::from(width) * u64::from(height) * u64::from(pixel)
+}
+
 impl LayerPool {
-    /// Index of a texture with exactly the given format and size, and undefined
-    /// content. It
-    /// belongs to the caller until `release`.
+    pub fn new() -> Self {
+        Self {
+            max_bytes: DEFAULT_LAYER_BYTES,
+            ..Default::default()
+        }
+    }
+
+    /// Index of a texture with the given format and undefined content. It belongs to
+    /// the caller until `release`, and may be larger than asked for.
     pub fn acquire(
         &mut self,
         device: &wgpu::Device,
@@ -45,7 +70,28 @@ impl LayerPool {
             let size = (t.texture.width(), t.texture.height());
             t.is_free && t.texture.format() == format && size == (width, height)
         });
+        // When memory gets scarce, be less picky, and only make sizes that others can use.
+        let total = self.bytes() + texture_bytes(format, width, height);
+        let is_scarce = total > self.max_bytes / 2;
+        let free = free.or_else(|| {
+            let textures = self.textures.iter().enumerate().filter(|_| is_scarce);
+            let fitting = textures.filter(|(_, t)| {
+                let has_room = t.texture.width() >= width && t.texture.height() >= height;
+                t.is_free && t.texture.format() == format && has_room
+            });
+            let smallest = fitting.min_by_key(|(_, t)| t.bytes());
+            smallest.map(|(index, _)| index)
+        });
         let index = free.unwrap_or_else(|| {
+            let max = device.limits().max_texture_dimension_2d;
+            let round = |v: u32| {
+                if is_scarce {
+                    v.next_power_of_two().min(max)
+                } else {
+                    v
+                }
+            };
+            let (width, height) = (round(width), round(height));
             let texture = create_target(device, "layer", format, width, height);
             self.textures.push(LayerTexture {
                 view: texture.create_view(&Default::default()),
@@ -77,6 +123,11 @@ impl LayerPool {
         self.textures
             .retain(|t| t.last_used + MAX_IDLE_FRAMES > frame);
         self.frame += 1;
+    }
+
+    /// Of all textures, whether they are in use or not.
+    pub fn bytes(&self) -> u64 {
+        self.textures.iter().map(LayerTexture::bytes).sum()
     }
 
     #[cfg(test)]
@@ -126,7 +177,7 @@ impl Backdrop {
     }
 }
 
-fn create_target(
+pub(crate) fn create_target(
     device: &wgpu::Device,
     label: &str,
     format: wgpu::TextureFormat,

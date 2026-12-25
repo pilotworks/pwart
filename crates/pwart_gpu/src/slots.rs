@@ -72,6 +72,10 @@ impl<K: Eq + Hash> SlotCache<K> {
         self.pages.len() as u32
     }
 
+    pub fn upload_bytes(&self) -> u64 {
+        self.uploads.iter().map(|u| u.data.len() as u64).sum()
+    }
+
     /// Call before the first use in a frame. Slots handed out in this frame stay
     /// valid until its end.
     pub fn begin_frame(&mut self) {
@@ -88,6 +92,13 @@ impl<K: Eq + Hash> SlotCache<K> {
         self.misses = 0;
     }
 
+    /// The slot for `key`, if it is filled.
+    pub fn get(&mut self, key: &K) -> Option<Slot> {
+        let slot = *self.slots.get(key)?;
+        self.pages[slot.page as usize].last_used = self.frame;
+        Some(slot)
+    }
+
     /// Finds the slot for `key`, or fills a new one with the result of `make`.
     pub fn get_or_insert(
         &mut self,
@@ -96,9 +107,8 @@ impl<K: Eq + Hash> SlotCache<K> {
         height: u32,
         make: impl FnOnce() -> Vec<u8>,
     ) -> Result<Slot, Error> {
-        if let Some(slot) = self.slots.get(&key) {
-            self.pages[slot.page as usize].last_used = self.frame;
-            return Ok(*slot);
+        if let Some(slot) = self.get(&key) {
+            return Ok(slot);
         }
         let slot = self.allocate(width, height)?;
         self.pages[slot.page as usize].last_used = self.frame;

@@ -14,7 +14,17 @@ type Vec2 = [f64; 2];
 /// contours.
 ///
 /// Transforms the control points first, because the tolerance is in pixels.
-pub fn flatten(path: &Path, transform: Affine, mut line: impl FnMut(Vec2, Vec2)) {
+pub fn flatten(path: &Path, transform: Affine, line: impl FnMut(Vec2, Vec2)) {
+    flatten_until(path, transform, line, || false);
+}
+
+/// Like `flatten`, but gives up once `is_done` returns true.
+pub(crate) fn flatten_until(
+    path: &Path,
+    transform: Affine,
+    mut line: impl FnMut(Vec2, Vec2),
+    is_done: impl Fn() -> bool,
+) {
     let map = |p: Point| {
         let Affine { a, b, c, d, e, f } = transform;
         let [a, b, c, d, e, f, x, y] = [a, b, c, d, e, f, p.x, p.y].map(f64::from);
@@ -23,6 +33,9 @@ pub fn flatten(path: &Path, transform: Affine, mut line: impl FnMut(Vec2, Vec2))
     let mut start = [0.0; 2];
     let mut current = start;
     for element in path.elements() {
+        if is_done() {
+            return;
+        }
         match *element {
             PathElement::MoveTo(p) => {
                 line(current, start);

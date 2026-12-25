@@ -4,7 +4,7 @@ Milestones are ordered by dependency and carry no dates. A milestone is done whe
 
 **Write by hand** items are the core algorithms, written in this repo instead of taken from a library. Reading for each milestone is in [learning](learning.md).
 
-**Current:** M1 to M7 are written and pass on macOS. Two things are open: CI has never run, because the repo has no remote yet, and the first real use described after M4 has not happened. M8 is next.
+**Current:** M1 to M8 are written and pass on macOS. Three things are open: CI has never run, because the repo has no remote yet; the first real use described after M4 has not happened; and nothing has run on iOS or Android, which is part of M8. M9 is next.
 
 ## Platform support
 
@@ -111,20 +111,17 @@ A `font-rs`-style accumulation buffer sums signed areas, so it does not handle `
 
 ## M8. Performance and mobile
 
-- Measure first: CPU time per step, GPU timestamps, draw call count, upload volume.
+- Measurements: CPU time per step, GPU timestamps, draw call count, upload volume. Results are in [performance](performance.md).
 - Tile cache, damage tracking, scrolling without redrawing old content.
-- Hostile content: the worst stroke found so far still takes 2.4 seconds for a 24x24 image. A budget per frame is needed before untrusted pages can be drawn.
-- Hostile layers: nested blurs of the largest size each make the layer around them larger. Three of them want about a hundred million pixels, which the GPU renderer cuts to the largest texture and the CPU renderer does not. The budget has to cover memory as well.
-- Large blurs have not been timed yet.
-- Many layers: they all need a texture at the same time if they share a parent, and every copy of a backdrop starts a new pass. Measure on real pages before changing either.
-- Mipmaps, so images shrunk to less than half their size stop skipping pixels.
-- Compare long clip chains with masks, see [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader).
+- Hostile content: limits per frame for the work on paths and for the memory of layers.
+- Images that are shrunk to less than half their size no longer skip pixels.
 - Recovery after device loss.
-- iOS and Android. Mobile GPUs render in tiles, so switching render targets and reading the backdrop cost much more than on desktop.
 
 **Write by hand:** the tile cache and its invalidation.
 
 **Done when:** scrolling a long page on the development machine holds the display's refresh rate, backed by measurements; a blinking cursor redraws only its own area; the viewer runs on an iOS and an Android device, with measurements.
+
+**Open:** iOS and Android. Mobile GPUs render in tiles, so switching render targets and reading the backdrop cost much more than on desktop. Also not limited yet: how long the GPU takes for hostile pictures.
 
 ## M9. Paths in compute shaders
 
@@ -150,5 +147,5 @@ Pick by interest, in no particular order:
 ## Deliberately postponed
 
 - **LCD text:** see [D7](decisions.md#d7-grayscale-aa-no-lcd-subpixel-rendering).
-- **Multithreaded rendering:** waiting for the measurements in M8.
+- **Multithreaded rendering:** M8 did not find a need for it. The CPU takes 0.05 ms for most frames while scrolling, and 1 to 2.5 ms after a change.
 - **WebGL2 and other GPUs without storage buffers:** see [D9](decisions.md#d9-data-in-tables-instances-hold-only-indices).

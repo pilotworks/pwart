@@ -6,9 +6,11 @@
 //! counting windings along it tells which edges really separate inside from
 //! outside. Only those contribute area.
 
+use std::cell::Cell;
+
 use pwart_core::{Affine, Cap, FillRule, Join, Path, Stroke};
 
-use crate::{flatten::flatten, stroke::stroke_lines};
+use crate::{flatten::flatten_until, stroke::stroke_lines};
 
 /// Bands are at least this high, in pixels. Edges that cross inside a thinner
 /// band are so close together that their order there makes no visible difference.
@@ -23,6 +25,42 @@ const MAX_ROW_WORK: f64 = 1e6;
 /// have, however many edges end in it. Corners move by at most half as much, which
 /// is an eighth of a step of an 8-bit mask.
 const Y_STEP: f64 = MIN_BAND;
+
+/// How much may be done for paths. Counts steps instead of time, so that the same
+/// picture always looks the same. A step takes a few nanoseconds.
+///
+/// Any web page can contain a path that takes seconds, by accident or on purpose.
+#[derive(Debug)]
+pub struct WorkLimit {
+    left: Cell<u64>,
+}
+
+impl WorkLimit {
+    pub const fn new(steps: u64) -> Self {
+        Self {
+            left: Cell::new(steps),
+        }
+    }
+
+    pub const fn unlimited() -> Self {
+        Self::new(u64::MAX)
+    }
+
+    /// Steps that remain.
+    pub fn left(&self) -> u64 {
+        self.left.get()
+    }
+
+    /// Once this is true, whatever is going on should end soon. Its result is
+    /// incomplete.
+    pub fn is_spent(&self) -> bool {
+        self.left() == 0
+    }
+
+    pub(crate) fn spend(&self, steps: usize) {
+        self.left.set(self.left().saturating_sub(steps as u64));
+    }
+}
 
 /// Block of whole device pixels. `right` and `bottom` are exclusive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -95,6 +133,16 @@ pub fn snap_position(transform: Affine) -> Affine {
     }
 }
 
+/// How far a stroke reaches from its line at most, in local units.
+pub fn stroke_reach(stroke: &Stroke) -> f64 {
+    let miter = match stroke.join {
+        Join::Miter => f64::from(stroke.miter_limit),
+        _ => 1.0,
+    };
+    let cap: f64 = if stroke.cap == Cap::Square { 2.0 } else { 1.0 };
+    f64::from(stroke.width) / 2.0 * miter.max(cap.sqrt())
+}
+
 /// Pixels a transformed path may touch, filled or with a stroke. Based on control
 /// points, so it can be larger than needed.
 pub fn path_bounds(path: &Path, stroke: Option<&Stroke>, transform: Affine) -> PixelRect {
@@ -122,15 +170,7 @@ pub fn path_bounds(path: &Path, stroke: Option<&Stroke>, transform: Affine) -> P
             Close => {}
         }
     }
-    // How far the pen reaches from the line, in local units.
-    let reach = stroke.map_or(0.0, |stroke| {
-        let miter = match stroke.join {
-            Join::Miter => f64::from(stroke.miter_limit),
-            _ => 1.0,
-        };
-        let cap: f64 = if stroke.cap == Cap::Square { 2.0 } else { 1.0 };
-        f64::from(stroke.width) / 2.0 * miter.max(cap.sqrt())
-    });
+    let reach = stroke.map_or(0.0, stroke_reach);
     // A circle of that size becomes an ellipse with this extent.
     let (dx, dy) = (reach * a.hypot(c), reach * b.hypot(d));
     PixelRect::round_out(min[0] - dx, min[1] - dy, max[0] + dx, max[1] + dy)
@@ -144,20 +184,35 @@ pub fn path_mask(
     transform: Affine,
     region: PixelRect,
 ) -> Vec<u8> {
-    match stroke {
-        None => fill_lines(region, path.fill_rule(), |line| {
-            flatten(path, transform, line);
+    let limit = WorkLimit::unlimited();
+    let mask = path_mask_within(path, stroke, transform, region, &limit);
+    mask.unwrap_or_default()
+}
+
+/// Like `path_mask`, but `None` if that takes more work than allowed.
+pub fn path_mask_within(
+    path: &Path,
+    stroke: Option<&Stroke>,
+    transform: Affine,
+    region: PixelRect,
+    limit: &WorkLimit,
+) -> Option<Vec<u8>> {
+    let mask = match stroke {
+        None => fill_lines(region, path.fill_rule(), limit, |line| {
+            flatten_until(path, transform, line, || limit.is_spent());
         }),
-        Some(stroke) => fill_lines(region, FillRule::NonZero, |line| {
-            stroke_lines(path, stroke, transform, region, line);
+        Some(stroke) => fill_lines(region, FillRule::NonZero, limit, |line| {
+            stroke_lines(path, stroke, transform, region, limit, line);
         }),
-    }
+    };
+    (!limit.is_spent()).then_some(mask)
 }
 
 /// `lines` passes every edge of the area to the function it is given.
 fn fill_lines(
     region: PixelRect,
     rule: FillRule,
+    limit: &WorkLimit,
     lines: impl FnOnce(&mut dyn FnMut([f64; 2], [f64; 2])),
 ) -> Vec<u8> {
     let (width, height) = (region.width() as usize, region.height() as usize);
@@ -165,7 +220,7 @@ fn fill_lines(
     if mask.is_empty() {
         return mask;
     }
-    let edges = collect_edges(region, lines);
+    let edges = collect_edges(region, limit, lines);
 
     let mut next = 0;
     let mut active: Vec<Edge> = Vec::new();
@@ -173,6 +228,11 @@ fn fill_lines(
     let mut band: Vec<BandEdge> = Vec::new();
     let mut areas = vec![0.0; width + 1];
     for (row, pixels) in mask.chunks_exact_mut(width).enumerate() {
+        // Summing up a pixel takes much less than a step.
+        limit.spend(1 + width / 8);
+        if limit.is_spent() {
+            break;
+        }
         let (top, bottom) = (row as f64, row as f64 + 1.0);
         active.retain(|edge| edge.y1 > top);
         while next < edges.len() && edges[next].y0 < bottom {
@@ -194,6 +254,10 @@ fn fill_lines(
         breaks.dedup();
         areas.fill(0.0);
         for pair in breaks.windows(2) {
+            limit.spend(active.len());
+            if limit.is_spent() {
+                break;
+            }
             band.clear();
             let spanning = active
                 .iter()
@@ -203,7 +267,7 @@ fn fill_lines(
                 x_top: edge.x_at(pair[0]),
                 x_bottom: edge.x_at(pair[1]),
             }));
-            fill_band(&mut band, pair[0], pair[1], rule, &mut areas);
+            fill_band(&mut band, pair[0], pair[1], rule, &mut areas, limit);
         }
 
         let mut coverage = 0.0;
@@ -238,12 +302,14 @@ impl Edge {
 /// Edges that matter inside `region`, relative to its corner, sorted by `y0`.
 fn collect_edges(
     region: PixelRect,
+    limit: &WorkLimit,
     lines: impl FnOnce(&mut dyn FnMut([f64; 2], [f64; 2])),
 ) -> Vec<Edge> {
     let (left, top) = (f64::from(region.left), f64::from(region.top));
     let (width, height) = (f64::from(region.width()), f64::from(region.height()));
     let mut edges = Vec::new();
     lines(&mut |a, b| {
+        limit.spend(1);
         // Corners shared by two edges must stay shared, so all are rounded alike.
         let place = |[x, y]: [f64; 2]| [x - left, ((y - top) / Y_STEP).round() * Y_STEP];
         let (a, b) = (place(a), place(b));
@@ -273,38 +339,48 @@ struct BandEdge {
 }
 
 /// Adds the area of a band that all `edges` span from `top` to `bottom`.
-fn fill_band(edges: &mut [BandEdge], mut top: f64, bottom: f64, rule: FillRule, areas: &mut [f64]) {
+fn fill_band(
+    edges: &mut [BandEdge],
+    mut top: f64,
+    bottom: f64,
+    rule: FillRule,
+    areas: &mut [f64],
+    limit: &WorkLimit,
+) {
     let end = bottom;
     let min_band = MIN_BAND.max(edges.len() as f64 / MAX_ROW_WORK);
-    while top < end {
+    let mut outline: Vec<Outline> = Vec::new();
+    let mut search = OutlineSearch::default();
+    while top < end && !limit.is_spent() {
+        // Several times through all edges, once for sorting them.
+        limit.spend(4 * edges.len());
         edges.sort_unstable_by(|a, b| {
             let by_top = a.x_top.total_cmp(&b.x_top);
             by_top.then(a.x_bottom.total_cmp(&b.x_bottom))
         });
         // The first crossing is always between neighbors.
         let mut bottom = end;
+        let mut crossings = 0;
         for pair in edges.windows(2) {
             let gap_top = pair[1].x_top - pair[0].x_top;
             let gap_end = pair[1].edge.x_at(end) - pair[0].edge.x_at(end);
             if gap_end < 0.0 {
                 let crossing = top + (end - top) * gap_top / (gap_top - gap_end);
                 bottom = bottom.min(crossing);
+                crossings += 1;
             }
         }
         bottom = bottom.max(top + min_band).min(end);
+        find_outline(edges.iter(), rule, &mut outline);
+        if crossings >= MANY_CROSSINGS {
+            let same = search.same_until(edges, top, end, rule, &outline, limit);
+            bottom = bottom.max(same);
+        }
         for edge in &mut *edges {
             edge.x_bottom = edge.edge.x_at(bottom);
         }
-
-        let mut winding = 0;
-        for edge in &*edges {
-            let was_inside = is_inside(winding, rule);
-            winding += edge.edge.winding;
-            let sign = match (was_inside, is_inside(winding, rule)) {
-                (false, true) => 1.0,
-                (true, false) => -1.0,
-                _ => continue,
-            };
+        for Outline { index, sign } in &outline {
+            let edge = &edges[*index as usize];
             add_area(areas, edge.x_top, edge.x_bottom, sign * (bottom - top));
         }
 
@@ -313,6 +389,107 @@ fn fill_band(edges: &mut [BandEdge], mut top: f64, bottom: f64, rule: FillRule, 
             edge.x_top = edge.x_bottom;
             edge.x_bottom = edge.edge.x_at(end);
         }
+    }
+}
+
+/// An edge that separates inside from outside.
+#[derive(Clone, Copy, PartialEq)]
+struct Outline {
+    /// Index of the edge in its band.
+    index: u32,
+    /// 1 if the inside is on the right, -1 if it is on the left.
+    sign: f64,
+}
+
+/// `edges` go from left to right. Indices count them in this order.
+fn find_outline<'a>(
+    edges: impl Iterator<Item = &'a BandEdge>,
+    rule: FillRule,
+    outline: &mut Vec<Outline>,
+) {
+    outline.clear();
+    let mut winding = 0;
+    for (index, edge) in edges.enumerate() {
+        let was_inside = is_inside(winding, rule);
+        winding += edge.edge.winding;
+        let sign = match (was_inside, is_inside(winding, rule)) {
+            (false, true) => 1.0,
+            (true, false) => -1.0,
+            _ => continue,
+        };
+        outline.push(Outline {
+            index: index as u32,
+            sign,
+        });
+    }
+}
+
+/// With this many neighbors that cross each other, it is worth finding out whether
+/// that makes a difference.
+const MANY_CROSSINGS: usize = 3;
+
+/// Strokes consist of many pieces that overlap, so nearly all of their edges cross
+/// deep inside, where it does not matter.
+struct OutlineSearch {
+    /// Where to begin: the distance that worked last time, or a bit more.
+    height: f64,
+    /// Edges by their position at the bottom, and their index.
+    order: Vec<(f64, u32)>,
+    outline: Vec<Outline>,
+}
+
+impl Default for OutlineSearch {
+    fn default() -> Self {
+        Self {
+            height: Self::MAX_HEIGHT,
+            order: Vec::new(),
+            outline: Vec::new(),
+        }
+    }
+}
+
+impl OutlineSearch {
+    /// A gap that opens and closes again in between is missed, so this has to be
+    /// small.
+    const MAX_HEIGHT: f64 = 1.0 / 8.0;
+    /// Below, it is better to go from crossing to crossing.
+    const MIN_HEIGHT: f64 = 1.0 / 256.0;
+
+    /// Returns how far down the outline consists of the same edges as at the top,
+    /// whatever the others do. `top` if that cannot be told easily.
+    fn same_until(
+        &mut self,
+        edges: &[BandEdge],
+        top: f64,
+        end: f64,
+        rule: FillRule,
+        outline: &[Outline],
+        limit: &WorkLimit,
+    ) -> f64 {
+        while self.height >= Self::MIN_HEIGHT {
+            limit.spend(4 * edges.len());
+            let bottom = (top + self.height).min(end);
+            let indexed = (0..).zip(edges);
+            self.order.clear();
+            self.order
+                .extend(indexed.map(|(index, edge)| (edge.edge.x_at(bottom), index)));
+            self.order
+                .sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let sorted = self.order.iter().map(|(_, index)| &edges[*index as usize]);
+            find_outline(sorted, rule, &mut self.outline);
+            let is_same = outline.len() == self.outline.len()
+                && outline
+                    .iter()
+                    .zip(&self.outline)
+                    .all(|(a, b)| a.sign == b.sign && a.index == self.order[b.index as usize].1);
+            if is_same {
+                self.height = (self.height * 2.0).min(Self::MAX_HEIGHT);
+                return bottom;
+            }
+            self.height /= 2.0;
+        }
+        self.height = 4.0 * Self::MIN_HEIGHT;
+        top
     }
 }
 

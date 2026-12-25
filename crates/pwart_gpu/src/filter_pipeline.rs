@@ -3,6 +3,7 @@ use crate::{
     buffer::GrowBuffer,
     filters::{FilterKind, FilterPass, FilterSource, GpuFilter},
     layers::{LayerPool, texture_size},
+    recorder::Recorder,
 };
 
 /// Blurs are not rounded to 8 bits between passes, or smooth shadows would get
@@ -80,7 +81,7 @@ impl FilterPipeline {
     pub fn encode(
         &self,
         device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
+        recorder: &mut Recorder,
         pool: &mut LayerPool,
         passes: &[FilterPass],
         range: std::ops::Range<usize>,
@@ -100,7 +101,7 @@ impl FilterPipeline {
             };
             let source = slot(pass.source);
             self.record(
-                encoder,
+                recorder,
                 pass,
                 (index * self.stride) as u32,
                 [source, pass.second.map_or(source, slot)].map(|i| &pool.get(i).bind_group),
@@ -123,26 +124,17 @@ impl FilterPipeline {
 
     fn record(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        recorder: &mut Recorder,
         pass: &FilterPass,
         offset: u32,
         sources: [&wgpu::BindGroup; 2],
         view: &wgpu::TextureView,
     ) {
-        let mut recording = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("filter"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    // Every pixel that matters is about to be written.
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
+        let mut recording = {
+            // Every pixel that matters is about to be written.
+            let load = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+            recorder.begin_pass("filter", view, load)
+        };
         let (width, height) = pass.size;
         // The texture is usually larger than the result.
         recording.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);

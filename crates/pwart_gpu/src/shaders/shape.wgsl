@@ -203,27 +203,33 @@ fn ellipse_coverage(p: vec2<f32>, radius: vec2<f32>, inverse: vec4<f32>) -> f32 
     return clamp(0.5 - distance, 0.0, 1.0);
 }
 
+const OUTWARD_X: vec4<f32> = vec4<f32>(-1.0, 1.0, 1.0, -1.0);
+const OUTWARD_Y: vec4<f32> = vec4<f32>(-1.0, -1.0, 1.0, 1.0);
+
 fn rrect_coverage(id: u32, p: vec2<f32>, inverse: vec4<f32>, units: vec2<f32>) -> f32 {
     let shape = rrects[id];
-    var coverage = box_coverage(shape.rect, p, units);
-    // From the rect towards the outside of each corner.
-    var directions = array<vec2<f32>, 4>(
-        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0),
-        vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
-    );
-    for (var i = 0u; i < 4u; i++) {
-        let radius = vec2<f32>(shape.radii_x[i], shape.radii_y[i]);
-        if radius.x <= 0.0 {
-            continue;
-        }
-        let outward = directions[i];
-        let corner = select(shape.rect.xy, shape.rect.zw, outward > vec2<f32>(0.0));
-        let offset = p - (corner - outward * radius);
-        if all(offset * outward > vec2<f32>(0.0)) {
-            coverage = min(coverage, ellipse_coverage(offset, radius, inverse));
-        }
+    let coverage = box_coverage(shape.rect, p, units);
+    // How far `p` is beyond the center of each corner, towards the outside:
+    // top-left, top-right, bottom-right, bottom-left.
+    let r = shape.rect;
+    let x = (p.x - (r.xzzx + shape.radii_x * -OUTWARD_X)) * OUTWARD_X;
+    let y = (p.y - (r.yyww + shape.radii_y * -OUTWARD_Y)) * OUTWARD_Y;
+    var near = (x > vec4<f32>(0.0)) & (y > vec4<f32>(0.0)) & (shape.radii_x > vec4<f32>(0.0));
+    var result = coverage;
+    // Nearly always runs once or not at all, but two opposite corners can overlap.
+    //
+    // A single place that computes an ellipse, and no indexing with a variable: both
+    // would make the whole shader slower, even for pixels that never get here.
+    while result > 0.0 && any(near) {
+        // Only the first corner that is left.
+        let is_first = near & vec4<bool>(true, !near.x, !any(near.xy), !any(near.xyz));
+        let pick = select(vec4<f32>(0.0), vec4<f32>(1.0), is_first);
+        let radius = vec2<f32>(dot(pick, shape.radii_x), dot(pick, shape.radii_y));
+        let offset = vec2<f32>(dot(pick, x * OUTWARD_X), dot(pick, y * OUTWARD_Y));
+        result = min(result, ellipse_coverage(offset, radius, inverse));
+        near = near & !is_first;
     }
-    return coverage;
+    return result;
 }
 
 // Masks line up with device pixels, so there is exactly one texel to read. That
@@ -291,17 +297,29 @@ fn blurred_coverage(
     if start >= end {
         return 0.0;
     }
-    let height = (end - start) / f32(STRIPS);
-    var coverage = 0.0;
     // Everything beyond the outermost strips counts as part of them.
     var below = select(normal_cdf(lower.y), 0.0, start > lower.y);
+    let all_below = select(normal_cdf(upper.y), 1.0, end < upper.y);
+
+    // Where no corner is near, all strips have the same ends.
+    let top = max(shape.radii_y.x, shape.radii_y.y);
+    let bottom = max(shape.radii_y.z, shape.radii_y.w);
+    let is_plain_above = (start - lower.y) * sigmas.y >= top;
+    let is_plain_below = (upper.y - end) * sigmas.y >= bottom;
+    let left_corners = max(shape.radii_x.x, shape.radii_x.w) / sigmas.x;
+    let right_corners = max(shape.radii_x.y, shape.radii_x.z) / sigmas.x;
+    let is_far_from_sides = -lower.x - left_corners >= 4.0 && upper.x - right_corners >= 4.0;
+    if (is_plain_above && is_plain_below) || is_far_from_sides {
+        return (normal_cdf(upper.x) - normal_cdf(lower.x)) * (all_below - below);
+    }
+
+    let height = (end - start) / f32(STRIPS);
+    var coverage = 0.0;
     for (var i = 1u; i <= STRIPS; i++) {
         let edge = start + height * f32(i);
-        var next = 1.0;
+        var next = all_below;
         if i < STRIPS {
             next = normal_cdf(edge);
-        } else if end >= upper.y {
-            next = normal_cdf(upper.y);
         }
         let middle = p.y + (edge - 0.5 * height) * sigmas.y;
         let depth_top = middle - shape.rect.y;
@@ -326,6 +344,10 @@ fn blurred_coverage(
 fn shadow_coverage(id: u32, p: vec2<f32>, inverse: vec4<f32>, units: vec2<f32>) -> f32 {
     let shadow = shadows[id];
     let inside = rrect_coverage(shadow.box_id, p, inverse, units);
+    // Most pixels of a shadow are hidden by its box.
+    if inside == select(1.0, 0.0, shadow.is_inset != 0u) {
+        return 0.0;
+    }
     let blurred = blurred_coverage(shadow.caster_id, shadow.sigma_local, p, inverse, units);
     if shadow.is_inset != 0u {
         return (1.0 - blurred) * inside;

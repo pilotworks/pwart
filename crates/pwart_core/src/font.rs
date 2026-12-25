@@ -23,7 +23,7 @@ pub trait GlyphSource: Send + Sync {
     /// Color image to use instead of the outline, as for emoji.
     ///
     /// `size` is the font size in device pixels. The image should have close to
-    /// that resolution, because renderers do not smooth out large reductions.
+    /// that resolution, or renderers have to shrink it again for every size.
     fn image(&self, glyph: u32, size: f32) -> Option<GlyphImage>;
 }
 

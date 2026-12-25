@@ -45,10 +45,60 @@ impl Random {
 /// Colors never jump inside a shape: no hard stops, no nearest sampling. At a
 /// jump, rounding decides which side a pixel falls on, so renderers may differ.
 pub fn random_picture(seed: u64, width: f32, height: f32, commands: usize) -> Picture {
-    let mut random = Random::new(seed);
+    record_random(seed, None, width, height, commands).finish()
+}
+
+/// The same as `random_picture`, except for one command. Mostly, but not always, it
+/// stays a command that draws something.
+pub fn changed_picture(
+    seed: u64,
+    changed: Option<usize>,
+    width: f32,
+    height: f32,
+    commands: usize,
+) -> Picture {
+    record_random(seed, changed, width, height, commands).finish()
+}
+
+/// The same as `random_picture`, with a rect on top of everything.
+pub fn picture_with_rect(
+    seed: u64,
+    width: f32,
+    height: f32,
+    commands: usize,
+    rect: Rect,
+) -> Picture {
+    let mut canvas = Canvas::new(rect);
+    canvas.with_save(|c| record_into(c, seed, None, width, height, commands));
+    canvas.draw_rect(rect, &Paint::fill(Color::BLACK));
+    canvas.finish()
+}
+
+fn record_random(
+    seed: u64,
+    changed: Option<usize>,
+    width: f32,
+    height: f32,
+    commands: usize,
+) -> Canvas {
     let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, width, height));
+    record_into(&mut canvas, seed, changed, width, height, commands);
+    canvas
+}
+
+fn record_into(
+    canvas: &mut Canvas,
+    seed: u64,
+    changed: Option<usize>,
+    width: f32,
+    height: f32,
+    commands: usize,
+) {
     let mut depth = 0;
-    for _ in 0..commands {
+    for index in 0..commands {
+        // Every command has numbers of its own, so changing one leaves the others alone.
+        let salt = if changed == Some(index) { 1 << 40 } else { 0 };
+        let mut random = Random::new(seed << 16 ^ index as u64 ^ salt);
         match random.next_u64() % 18 {
             0 => {
                 canvas.save();
@@ -132,7 +182,6 @@ pub fn random_picture(seed: u64, width: f32, height: f32, commands: usize) -> Pi
             }
         }
     }
-    canvas.finish()
 }
 
 /// Up to three contours of lines and curves that cross each other freely.

@@ -120,13 +120,18 @@ fn ten_thousand_rects_take_one_draw_call() {
         scenes::HEIGHT,
         Color::WHITE,
     );
+    let stats = gpu.renderer.stats();
     let expected = FrameStats {
         draw_calls: 1,
         instances: 10_000,
         passes: 1,
         masks_rasterized: 0,
+        ..stats
     };
-    assert_eq!(gpu.renderer.stats(), expected);
+    assert_eq!(stats, expected);
+    // Every instance takes 52 bytes, and every color 96.
+    let bytes = stats.uploaded_bytes;
+    assert!((520_000..1_600_000).contains(&bytes), "{bytes} bytes");
 }
 
 #[test]
@@ -336,8 +341,16 @@ fn masks_survive_a_growing_atlas() {
     let wide = square_path(2500.0);
     let picture = |fillers: &[Path], last: Option<&Path>| {
         record(|c| {
-            for path in fillers.iter().chain(last) {
-                c.draw_path(path, &Paint::fill(BLUE).with_alpha(0.1));
+            let paint = Paint::fill(BLUE).with_alpha(0.1);
+            for path in fillers {
+                c.draw_path(path, &paint);
+            }
+            // Clips always have a single mask, however large.
+            if let Some(path) = last {
+                c.with_save(|c| {
+                    c.clip_path(path);
+                    c.draw_rect(Rect::from_ltrb(0.0, 0.0, 2500.0, 60.0), &paint);
+                });
             }
             c.draw_path(&small, &Paint::fill(Color::BLACK));
         })
@@ -450,3 +463,24 @@ const CPU_GPU: Tolerance = Tolerance {
     channel: 2,
     outliers: 0,
 };
+
+/// Nothing that a picture consists of may live on the GPU only.
+#[test]
+fn everything_can_be_drawn_again_after_losing_the_device() {
+    let picture = scenes::find("card").unwrap().picture(Affine::IDENTITY);
+    let (width, height) = (scenes::WIDTH, scenes::HEIGHT);
+    let mut first = Gpu::new();
+    let before = first.render(&picture, width, height, Color::WHITE);
+    let target = Offscreen::new(&first.context.device, width, height).unwrap();
+    assert!(!first.context.is_lost());
+    first.context.device.destroy();
+    let _ = first.context.device.poll(wgpu::PollType::Poll);
+    assert!(first.context.is_lost());
+    // The host may notice only later. Until then, nothing may panic.
+    let _ = first
+        .renderer
+        .render(&picture, target.view(), Some(Color::WHITE));
+
+    let after = Gpu::new().render(&picture, width, height, Color::WHITE);
+    assert_images_match("lost", &before, &after, Tolerance::EXACT);
+}

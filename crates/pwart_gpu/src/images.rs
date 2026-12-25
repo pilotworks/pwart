@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use pwart_core::{Image, WeakImage};
+use pwart_core::{Image, Paint, Shader, WeakImage};
+use pwart_raster::{ShrinkFactors, shrunk_paint};
 
 use crate::{
     Error,
@@ -25,6 +26,63 @@ pub(crate) fn small_image_cache(max_page_size: u32, max_pages: u32) -> SlotCache
         max_page_size,
         max_pages,
     })
+}
+
+/// Smaller copies of images. See `shrunk_paint`.
+#[derive(Default)]
+pub(crate) struct ShrunkImages {
+    entries: HashMap<ShrunkKey, ShrunkEntry>,
+    frame: u64,
+}
+
+/// Image, source and factors.
+type ShrunkKey = (u64, [u32; 4], ShrinkFactors);
+
+struct ShrunkEntry {
+    original: WeakImage,
+    image: Image,
+    last_used: u64,
+}
+
+/// Making a copy of a large photo takes long enough to drop a frame, so copies are kept
+/// for a while: 10 seconds at 60 frames per second.
+const MAX_IDLE_FRAMES: u64 = 600;
+
+impl ShrunkImages {
+    pub fn begin_frame(&mut self) {
+        self.frame += 1;
+        let oldest = self.frame.saturating_sub(MAX_IDLE_FRAMES);
+        self.entries
+            .retain(|_, e| e.last_used >= oldest && e.original.is_alive());
+    }
+
+    /// The paint with a smaller image, which is made if necessary.
+    pub fn get(&mut self, paint: &Paint, factors: ShrinkFactors) -> Option<Paint> {
+        let Shader::Image {
+            image: original,
+            source,
+            ..
+        } = &paint.shader
+        else {
+            return None;
+        };
+        let edges = [source.left, source.top, source.right, source.bottom];
+        let key = (original.id(), edges.map(|v| v as u32), factors);
+        let known = self.entries.get_mut(&key);
+        let image = known.map(|entry| {
+            entry.last_used = self.frame;
+            entry.image.clone()
+        });
+        let shrunk = shrunk_paint(paint, factors, image)?;
+        if let Shader::Image { image, .. } = &shrunk.shader {
+            self.entries.entry(key).or_insert_with(|| ShrunkEntry {
+                original: original.downgrade(),
+                image: image.clone(),
+                last_used: self.frame,
+            });
+        }
+        Some(shrunk)
+    }
 }
 
 /// Textures for larger images, uploaded on first use and kept while the image
@@ -75,14 +133,15 @@ impl ImageCache {
         self.entries.retain(|_, entry| entry.image.is_alive());
     }
 
+    /// Uploads the image unless that was done before. Returns the number of bytes.
     pub fn ensure(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         image: &Image,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         if self.entries.contains_key(&image.id()) {
-            return Ok(());
+            return Ok(0);
         }
         let (width, height) = (image.width(), image.height());
         let max = device.limits().max_texture_dimension_2d;
@@ -105,7 +164,7 @@ impl ImageCache {
             bind_group: create_texture_bind_group(device, &self.layout, &texture),
         };
         self.entries.insert(image.id(), entry);
-        Ok(())
+        Ok(image.pixels().data().len() as u64)
     }
 
     /// The bind group of an image passed to `ensure` before.

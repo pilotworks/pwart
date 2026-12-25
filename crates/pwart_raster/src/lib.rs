@@ -12,6 +12,7 @@ mod flatten;
 mod glyph;
 mod mask;
 mod shade;
+mod shrink;
 mod stroke;
 
 use std::{mem, rc::Rc};
@@ -19,13 +20,16 @@ use std::{mem, rc::Rc};
 use blend::{blend, to_u8};
 use coverage::{Bounds, Space, box_coverage, rrect_coverage, shadow_coverage};
 use filter::{Colors, Edge};
-pub use filter::{DeviceFilter, device_filters, kernel_radius, layer_region};
+pub use filter::{DeviceFilter, blur_block, device_filters, kernel_radius, layer_region};
 pub use flatten::{TOLERANCE, flatten};
 pub use glyph::{GlyphPlacement, image_alpha, place_glyphs};
-pub use mask::{PixelRect, path_bounds, path_mask, snap_position};
+pub use mask::{
+    PixelRect, WorkLimit, path_bounds, path_mask, path_mask_within, snap_position, stroke_reach,
+};
 use pwart_core::{
     Affine, BlendMode, Color, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader, Stroke, Style,
 };
+pub use shrink::{ShrinkFactors, shrink_factors, shrunk_paint};
 
 /// Draws `picture` on top of `clear`, or on transparent pixels when `None`.
 pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) -> Pixmap {
@@ -526,6 +530,11 @@ fn fill(surface: &mut Surface, shape: &Shape<'_>, transform: Affine, clip: &Clip
     };
     let [left, top, right, bottom] = shape.bounds(&space);
     let region = PixelRect::round_out(left, top, right, bottom).intersection(surface.region);
+    if region.is_empty() {
+        return;
+    }
+    let shrunk = shrink_factors(paint, transform).and_then(|f| shrunk_paint(paint, f, None));
+    let paint = shrunk.as_ref().unwrap_or(paint);
     for row in region.top..region.bottom {
         for column in region.left..region.right {
             let device = [f64::from(column) + 0.5, f64::from(row) + 0.5];

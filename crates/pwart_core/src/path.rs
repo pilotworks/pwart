@@ -44,6 +44,7 @@ struct Inner {
     elements: Vec<PathElement>,
     fill_rule: FillRule,
     is_finite: bool,
+    bounds: Rect,
 }
 
 impl Path {
@@ -69,6 +70,12 @@ impl Path {
     /// True when no coordinate is NaN or infinite.
     pub fn is_finite(&self) -> bool {
         self.inner.is_finite
+    }
+
+    /// Contains all points, including control points, so it can be larger than what
+    /// is drawn. Meaningless if the path is not finite.
+    pub fn bounds(&self) -> Rect {
+        self.inner.bounds
     }
 
     /// True when there is nothing but `MoveTo` and `Close`.
@@ -205,18 +212,28 @@ impl PathBuilder {
     pub fn finish(self, fill_rule: FillRule) -> Path {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
-        let is_finite = self.elements.iter().all(|element| match element {
-            PathElement::MoveTo(a) | PathElement::LineTo(a) => a.is_finite(),
-            PathElement::QuadTo(a, b) => a.is_finite() && b.is_finite(),
-            PathElement::CubicTo(a, b, c) => a.is_finite() && b.is_finite() && c.is_finite(),
-            PathElement::Close => true,
-        });
+        let mut is_finite = true;
+        let mut bounds: Option<Rect> = None;
+        let mut add = |p: Point| {
+            is_finite &= p.is_finite();
+            let point = Rect::from_ltrb(p.x, p.y, p.x, p.y);
+            bounds = Some(bounds.map_or(point, |b| b.union(point)));
+        };
+        for element in &self.elements {
+            match *element {
+                PathElement::MoveTo(a) | PathElement::LineTo(a) => add(a),
+                PathElement::QuadTo(a, b) => [a, b].into_iter().for_each(&mut add),
+                PathElement::CubicTo(a, b, c) => [a, b, c].into_iter().for_each(&mut add),
+                PathElement::Close => {}
+            }
+        }
         Path {
             inner: Arc::new(Inner {
                 id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
                 elements: self.elements,
                 fill_rule,
                 is_finite,
+                bounds: bounds.unwrap_or_default(),
             }),
         }
     }
@@ -263,6 +280,14 @@ mod tests {
         });
         let expected = [MoveTo(A), LineTo(B), Close, MoveTo(A), LineTo(C)];
         assert_eq!(path.elements(), expected);
+    }
+
+    #[test]
+    fn bounds_contain_control_points() {
+        let path = build(|b| {
+            b.move_to(B).quad_to(C, A);
+        });
+        assert_eq!(path.bounds(), Rect::from_ltrb(1.0, 2.0, 5.0, 6.0));
     }
 
     #[test]

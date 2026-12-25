@@ -89,7 +89,7 @@ pub enum Sampling { Nearest, Linear }                // default: Linear
 - Angles are in radians. Angle 0 of `ConicGradient` points right and increases clockwise. CSS starts at the top, so the browser subtracts π/2. It always covers exactly one turn, so there is no tile mode; for `repeating-conic-gradient` the browser repeats the stops.
 - Stop offsets are clamped to 0 to 1, and none may be smaller than the one before it, as in CSS. Stops sharing an offset make a hard edge.
 - `Shader::Image` tiles only the `source` part of the image, rounded out to whole pixels. `transform` maps image pixels to local space.
-- There are no mipmaps yet: an image shrunk to less than half its size skips pixels.
+- With `Sampling::Linear`, images that are shrunk to half their size or less are averaged first, so that no pixel gets lost. This only looks at `source`: nothing around it bleeds in, and tiles still fit together. `Nearest` does not do that.
 
 ## Strokes
 
@@ -248,6 +248,41 @@ let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 
 `clear` is an `Option<Color>`; `None` keeps the target's previous contents (for the CPU renderer: transparent pixels). `Renderer::render` submits the work without waiting for the GPU, and returns an error without drawing when the picture does not fit in the device's buffer limits. `Renderer::stats` tells how many draw calls the last frame took. If `target_format` is an sRGB format, `Renderer::new` returns an error, see [D4](decisions.md#d4-blend-in-srgb-space). Give the target the usage `COPY_SRC` if you can: blend modes that read the target then work directly on it. Without it, the whole picture takes a detour through a layer, and if `clear` is `None` as well, `render` returns `Error::TargetNotReadable`.
 
+### Scrolling and small changes
+
+```rust
+let mut cache = TileCache::new(); // one for each scroll area
+renderer.render_tiled(&mut cache, &TiledPicture {
+    picture: &page,                      // not moved: always in its own coordinates
+    area: Rect::from_ltrb(0.0, 80.0, 800.0, 600.0), // where it shows on the target
+    origin: Point::new(0.0, 80.0 - scroll_y),       // where its corner is
+    background: Color::WHITE,
+}, &target_view, None)?;
+```
+
+Finished parts are kept on tiles, so scrolling draws only what comes into view. After a change, record the picture again and pass it in: the cache finds out by itself which pixels are different. Keep glyph runs, images and paths instead of making new ones, because clones are recognized at once and copies have to be compared.
+
+- The result is the same as that of `render`, pixel by pixel, with two exceptions. Blend modes and backdrop filters see the picture and its `background`, but not what is on the target. And a backdrop filter that is partly out of view still reads what is there, while `render` treats the edge of the target as a mirror.
+- `origin` and `area` are rounded to whole pixels. Scrolling by fractions would need every tile again.
+- With a translucent `background`, or where the picture erases it, the target shows through.
+- Zooming, or any other change of the transforms, draws everything again.
+
+### Limits
+
+Anyone can put a path on a web page that takes seconds, or a thousand blurred layers. `Renderer::set_limits` says how much is allowed per frame; the default leaves room for everything that is not absurd.
+
+- `path_steps`: work for turning new paths into masks. What does not fit is left out and counted in `FrameStats::postponed`: draw another frame and it appears. A path that exceeds the limit on its own never does, and is counted in `refused`. The CPU renderer has no such limit.
+- `layer_bytes`: memory for layers and filters. When it runs out, layers are drawn in several parts, which takes longer but changes nothing. Layers that do not even fit alone are left out and counted in `refused`.
+- Not limited: how long the GPU takes.
+
+### Losing the device
+
+`GpuContext::is_lost` tells whether the GPU stopped working, for example after a driver update. Make a new `GpuContext` and a new `Renderer`, and go on with the same pictures and tile caches. Hosts with a device of their own have to register the callback of `wgpu` themselves, because there can be only one.
+
+### Measuring
+
+`Renderer::start_profiling` takes a clock and makes `times` and `take_gpu_time` work. `stats` always counts. See [performance](performance.md).
+
 ## Edge cases
 
 | Input | Behavior |
@@ -265,7 +300,8 @@ let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 | More than 100,000 dashes and gaps in a contour | Solid line |
 | Gradient with no stops / one stop | Draw nothing / solid color |
 | Gradient with zero length or radius | Solid color of the last stop |
-| Image larger than the device allows | `render` returns an error |
+| Image larger than the device allows | `render` returns an error, unless a smaller copy is enough |
+| `TiledPicture` with NaN in `area` or `origin` | Shows nothing, or treats it as 0 |
 | Path without segments, or with NaN or infinity | Draw nothing. Clip: the clip becomes empty |
 | `GlyphRun.size` that is not positive or not finite | Draw nothing |
 | Glyph with NaN or infinity in its offset, or unknown to the font | Skip that glyph |

@@ -4,7 +4,7 @@ A general-purpose, cross-platform 2D graphics library that runs on the GPU, writ
 
 It is meant for anything that draws in 2D: app UIs, editors, charts, 2D games, browsers. A custom browser is the first user and helps decide what gets built first, but the library knows nothing about HTML or CSS.
 
-> **Status: M7 is written.** `Canvas` draws text with color emoji, and fills or strokes rounded rects and arbitrary paths, with colors, gradients and images. It supports nested clips, layers with group opacity, all blend modes of CSS, box shadows, blurs and the other filters of CSS, and any affine transform, on the GPU and on the CPU. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
+> **Status: M8 is written, except for phones.** `Canvas` draws text with color emoji, and fills or strokes rounded rects and arbitrary paths, with colors, gradients and images. It supports nested clips, layers with group opacity, all blend modes of CSS, box shadows, blurs and the other filters of CSS, and any affine transform, on the GPU and on the CPU. Long pages scroll at 120 Hz on the development machine, because finished parts are kept as tiles. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
 
 ## Goals
 
@@ -57,6 +57,7 @@ The [roadmap](docs/roadmap.md#platform-support) says when each one gets verified
 | [Roadmap](docs/roadmap.md) | Milestones, what to write by hand, and completion criteria |
 | [Parity](docs/parity.md) | Feature coverage compared with Skia and the needs of CSS |
 | [Testing](docs/testing.md) | Image comparison, CPU/GPU cross-checks, fuzzing, benchmarks |
+| [Performance](docs/performance.md) | Measurements, what they led to, and what is still slow |
 | [Learning](docs/learning.md) | Background knowledge and reading for each milestone |
 
 [CLAUDE.md](CLAUDE.md) holds the working conventions of this repo for Claude Code.
@@ -69,7 +70,11 @@ Open a window (left and right arrows switch scenes, Esc quits):
 cargo run -p pwart_viewer
 ```
 
-The scenes `card` and `chart` show what it looks like when put together.
+The scenes `card` and `chart` show what it looks like when put together. A long page to scroll through:
+
+```bash
+cargo run --release -p pwart_viewer -- page
+```
 
 Show any text in the fonts of the system:
 

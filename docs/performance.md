@@ -1,0 +1,64 @@
+# Performance
+
+What was measured, what it led to, and what is still slow. Numbers without a date and a machine are worth nothing, so every table names both.
+
+## Measuring
+
+```bash
+cargo run --release -p pwart_bench                     # everything, about 30 seconds
+cargo run --release -p pwart_bench -- "long page"      # only names that contain this
+cargo run --release -p pwart_viewer -- --scroll-test 8 # scrolls in a real window
+```
+
+- `Renderer::start_profiling` measures the CPU time of each step. The host passes in a clock, because there is none that works on every platform. If the device has `TIMESTAMP_QUERY`, the GPU notes when each pass begins and ends.
+- `FrameStats` counts draw calls, passes, new masks and bytes sent to the GPU. These do not vary between runs.
+- The benchmark waits for each frame, so the GPU runs at a low clock rate. Real frames in a row are faster.
+- **Compare two versions by running them in turns.** Other programs easily double all times, and a comparison with numbers from an hour ago says nothing. A shader change that doubled the cost of text was only found this way.
+
+## Results for M8
+
+Apple M1 Pro (Metal, macOS 27.2), 25 December 2026, 3024 x 1964 pixels at a scale of 2. "Before" is commit `238582f` with only the measurements added, "after" is the commit that adds this file. Milliseconds per frame, median of 60 frames. Of two or three runs in turns, the fastest counts, because other programs were busy.
+
+| Picture | CPU before | CPU after | GPU before | GPU after |
+|---|--:|--:|--:|--:|
+| Page, 6 rows of cards | 1.16 | 0.72 | 13.00 | 4.15 |
+| Page with 1000 cards | 29.96 | 1.46 | 14.88 | 4.29 |
+| The same, scrolling | 29.34 | 1.45 | 13.99 | 4.78 |
+| **The same, scrolling on tiles** | | **0.05** | | **0.17** |
+| The same on tiles, recorded again with a blinking cursor | | 1.77 | | 0.94 |
+| The same on tiles, with everything changed | | 2.39 | | 4.66 |
+| 10,000 rects | 0.62 | 0.99 | 2.12 | 2.60 |
+| Screen full of text | 2.13 | 2.43 | 1.00 | 1.02 |
+| Large path that changes every frame | 3.93 | 4.61 | 1.11 | 2.23 |
+| 8 rounded clips inside of each other | 0.25 | 0.20 | 10.03 | 3.99 |
+| 32 rounded clips inside of each other | 0.27 | 0.23 | 35.91 | 12.24 |
+| Clip by a path | 0.18 | 0.12 | 1.36 | 1.35 |
+| Blur of the whole screen, sigma 4 px | 0.35 | 0.32 | 25.85 | 25.08 |
+| Blur of the whole screen, sigma 8 px | 0.34 | 0.35 | 49.63 | 10.91 |
+| Blur of the whole screen, sigma 32 px | 0.39 | 0.34 | 6.52 | 5.71 |
+| Blur of the whole screen, sigma 256 px | 0.38 | 0.34 | 10.22 | 5.62 |
+| 20 layers as large as the screen | 0.83 | 0.94 | 20.33 | 20.38 |
+| 50 overlapping rects with `Multiply` | 2.50 | 2.15 | 11.37 | 11.10 |
+
+A few rows got slower on the CPU: 10,000 visible rects now each get their bounds computed one more time.
+
+**Scrolling in a window** of 3024 x 1800 pixels at 120 Hz, the page with 1000 cards, 40 pixels per frame, three runs of 6 seconds: 119.2, 119.5 and 120.0 frames per second. 3, 4 and 0 of about 670 frames were late. The CPU took 0.26 ms for most frames and at most 5 ms, so the late ones may be due to other programs; this was not examined.
+
+**Strokes and hostile paths.** The most expensive glyph with a stroke wider than itself went from 96 to 10 ms, and the most expensive curve without dashes in 100 random pictures from 31 to 7.5 ms. The masks did not change by a single bit.
+
+## What made the difference
+
+1. **Skip before computing.** Planning looked at every glyph of a page to find out that it is not visible. Now the bounds of a whole run are enough, and they are remembered.
+2. **Shaders pay for what they could do.** Shadows computed all 16 strips even below the box that hides them. A loop over four corners with an array was slow, but writing the same formula out four times made *every* pixel slower, including those of text: the GPU runs fewer pixels at once when a shader needs more registers. Now there is one place that computes a corner.
+3. **Clips that cover a shape completely are left out** of its chain, so only shapes near an edge pay for them.
+4. **Smaller blurs on a smaller copy.** The limit was at 8 pixels and is now at 4. Below, the result would differ from the exact blur by more than 2 of 255.
+5. **Edges that cancel out.** Neighboring pieces of a stroke share an edge, once in each direction. Leaving out both changes nothing, and the time per row grows with the square of the number of edges.
+
+## Still slow
+
+- Blurs with a sigma between 3 and 4 device pixels take 25 ms for a whole 3024 x 1964 screen. Reading two pixels at once with a sampler could halve that.
+- 32 clips inside of each other. A mask would be faster, but no real page with that many is known, see [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader).
+- Shrinking a photo of 12 million pixels takes 43 to 100 ms, once, in the frame that shows it first. See [D23](decisions.md#d23-shrink-images-on-the-cpu-instead-of-using-mipmaps).
+- Layers as large as the screen cost about 1 ms each.
+- After a change, all commands are compared again, not just those that are visible: 1.8 ms for the page above.
+- Nothing has been measured on another GPU, on the web or on a phone.

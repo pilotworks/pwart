@@ -1,4 +1,4 @@
-use std::{error::Error, sync::Arc};
+use std::{error::Error, sync::Arc, time::Instant};
 
 use pwart::{
     Affine,
@@ -11,8 +11,8 @@ use pwart_testing::scenes;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalSize},
-    event::{ElementState, KeyEvent, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoop},
+    event::{ElementState, KeyEvent, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{Key, NamedKey},
     window::{Window, WindowId},
 };
@@ -49,7 +49,12 @@ impl ApplicationHandler for App {
         if self.state.is_some() {
             return;
         }
-        match WindowState::new(event_loop) {
+        let size = match self.content {
+            // As wide as the page is meant to be.
+            Content::Page(_) => LogicalSize::new(1512, 900),
+            _ => LogicalSize::new(scenes::WIDTH * 2, scenes::HEIGHT * 2),
+        };
+        match WindowState::new(event_loop, size) {
             Ok(state) => {
                 state.set_title(self.content.name());
                 self.state = Some(state);
@@ -67,8 +72,26 @@ impl ApplicationHandler for App {
             // A DPI change is followed by `Resized`, so it needs no handling here.
             WindowEvent::Resized(size) => state.resize(size),
             WindowEvent::RedrawRequested => {
-                if let Err(e) = state.draw(&self.content) {
-                    self.fail(event_loop, e);
+                if let Err(e) = state.draw(&mut self.content) {
+                    return self.fail(event_loop, e);
+                }
+                if let Content::Page(page) = &mut self.content
+                    && page.is_testing()
+                {
+                    if let Some(result) = page.frame_done() {
+                        println!("{result}");
+                        return event_loop.exit();
+                    }
+                    state.window.request_redraw();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Content::Page(page) = &mut self.content {
+                    page.scroll_by(match delta {
+                        MouseScrollDelta::PixelDelta(p) => -p.y as f32,
+                        MouseScrollDelta::LineDelta(_, y) => -80.0 * y,
+                    });
+                    state.window.request_redraw();
                 }
             }
             WindowEvent::KeyboardInput {
@@ -88,7 +111,7 @@ impl ApplicationHandler for App {
                 };
                 let current = match self.content {
                     Content::Scene(index) => index,
-                    Content::Text(_) => 0,
+                    Content::Text(_) | Content::Page(_) => 0,
                 };
                 self.content = Content::Scene((current + step) % scenes::ALL.len());
                 state.set_title(self.content.name());
@@ -96,6 +119,20 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(state), Content::Page(page)) = (&self.state, &mut self.content) else {
+            return event_loop.set_control_flow(ControlFlow::Wait);
+        };
+        if page.is_testing() {
+            return;
+        }
+        if Instant::now() >= page.next_blink() {
+            page.blink();
+            state.window.request_redraw();
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(page.next_blink()));
     }
 }
 
@@ -108,9 +145,8 @@ struct WindowState {
 }
 
 impl WindowState {
-    fn new(event_loop: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
-        let attributes = Window::default_attributes()
-            .with_inner_size(LogicalSize::new(scenes::WIDTH * 2, scenes::HEIGHT * 2));
+    fn new(event_loop: &ActiveEventLoop, size: LogicalSize<u32>) -> Result<Self, Box<dyn Error>> {
+        let attributes = Window::default_attributes().with_inner_size(size);
         let window = Arc::new(event_loop.create_window(attributes)?);
 
         let display = Box::new(event_loop.owned_display_handle());
@@ -171,7 +207,7 @@ impl WindowState {
         self.window.request_redraw();
     }
 
-    fn draw(&mut self, content: &Content) -> Result<(), Box<dyn Error>> {
+    fn draw(&mut self, content: &mut Content) -> Result<(), Box<dyn Error>> {
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
                 frame
@@ -193,13 +229,17 @@ impl WindowState {
             }
         };
         let view = frame.texture.create_view(&Default::default());
-        // Fit the scene to the window, keeping its proportions. The window size is
-        // in physical pixels, so this includes the DPI scale.
-        let scale = (self.config.width as f32 / scenes::WIDTH as f32)
-            .min(self.config.height as f32 / scenes::HEIGHT as f32);
-        let picture = content.picture(Affine::scale(scale, scale));
-        self.renderer
-            .render(&picture, &view, Some(scenes::BACKGROUND))?;
+        if let Content::Page(page) = content {
+            page.draw(&mut self.renderer, &view)?;
+        } else {
+            // Fit the scene to the window, keeping its proportions. The window size is
+            // in physical pixels, so this includes the DPI scale.
+            let scale = (self.config.width as f32 / scenes::WIDTH as f32)
+                .min(self.config.height as f32 / scenes::HEIGHT as f32);
+            let picture = content.picture(Affine::scale(scale, scale));
+            self.renderer
+                .render(&picture, &view, Some(scenes::BACKGROUND))?;
+        }
         self.window.pre_present_notify();
         self.gpu.queue.present(frame);
         Ok(())

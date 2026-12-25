@@ -38,8 +38,8 @@ pub enum TileMode {
 pub enum Sampling {
     /// Hard-edged pixels.
     Nearest,
-    /// Bilinear. There are no mipmaps yet, so shrinking an image to less than
-    /// half its size skips pixels.
+    /// Bilinear. Images that are shrunk to half their size or less are averaged first,
+    /// so no pixel gets lost.
     #[default]
     Linear,
 }

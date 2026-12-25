@@ -1,7 +1,9 @@
 //! Finds or makes the coverage masks of paths. Glyphs are paths, too.
 
+use std::collections::HashSet;
+
 use pwart_core::{Affine, Cap, Join, Path, Rect, Stroke};
-use pwart_raster::{PixelRect, path_bounds, path_mask, snap_position};
+use pwart_raster::{PixelRect, WorkLimit, path_bounds, path_mask_within, snap_position};
 
 use crate::{
     Error,
@@ -9,7 +11,7 @@ use crate::{
 };
 
 /// Masks up to this size are rasterized as a whole, even if partly hidden, so
-/// they can be reused after scrolling. Larger ones are cut to the visible part.
+/// they can be reused after scrolling. Larger ones are made in cells of this size.
 const MAX_FULL_SIZE: u32 = 1024;
 
 /// Where a mask is, in the atlas and on screen.
@@ -57,7 +59,22 @@ impl StrokeKey {
 
 pub(crate) struct MaskCache {
     pub slots: SlotCache<MaskKey>,
+    /// Steps that new masks may take in each frame.
+    pub work_per_frame: u64,
+    limit: WorkLimit,
+    /// Masks that take more than a whole frame may.
+    too_expensive: HashSet<MaskKey>,
+    /// Masks that were left out in this frame, but can be made in a later one.
+    pub postponed: usize,
+    /// Masks that were left out because they are too expensive.
+    pub refused: usize,
 }
+
+/// Costs about 0.2 seconds on the development machine.
+pub(crate) const DEFAULT_WORK: u64 = 32_000_000;
+
+/// Forgetting them only costs time.
+const MAX_REMEMBERED: usize = 10_000;
 
 impl MaskCache {
     pub fn new(max_page_size: u32, max_pages: u32) -> Self {
@@ -70,20 +87,156 @@ impl MaskCache {
                 max_page_size,
                 max_pages,
             }),
+            work_per_frame: DEFAULT_WORK,
+            limit: WorkLimit::new(DEFAULT_WORK),
+            too_expensive: HashSet::new(),
+            postponed: 0,
+            refused: 0,
         }
     }
 
-    /// Finds or makes the mask of a path, filled or with a stroke. `None` when it is not visible.
+    /// Call at the beginning of a frame, which may consist of several pictures.
+    pub fn begin_frame(&mut self) {
+        self.limit = WorkLimit::new(self.work_per_frame);
+        self.postponed = 0;
+        self.refused = 0;
+    }
+
+    /// Finds or makes the masks of a path, filled or with a stroke. Together they
+    /// cover everything that is visible, without overlapping. Large paths consist of
+    /// several, so that those from before scrolling can be used again. Those that
+    /// would take too much work are left out.
     ///
-    /// `visible` is in device pixels and must be on the target.
+    /// `visible` is in device pixels.
     pub fn place(
         &mut self,
         path: &Path,
         stroke: Option<&Stroke>,
         transform: Affine,
         visible: Rect,
+        mut found: impl FnMut(PlacedMask),
+    ) -> Result<(), Error> {
+        let Some(outline) = Outline::new(path, stroke, transform, visible) else {
+            return Ok(());
+        };
+        let Outline { full, shown, .. } = outline;
+        if outline.is_small() {
+            self.rasterize(&outline, full)?.map(found);
+            return Ok(());
+        }
+        // Cells are counted from the origin of the path. Each one is always made in the
+        // same way, no matter which part of the path is visible.
+        let size = MAX_FULL_SIZE as i32;
+        let cells = |from: i32, to: i32| from.div_euclid(size)..=(to - 1).div_euclid(size);
+        for y in cells(shown.top, shown.bottom) {
+            for x in cells(shown.left, shown.right) {
+                let (left, top) = (x * size, y * size);
+                let end = |start: i32| start.saturating_add(size);
+                let cell = PixelRect::new(left, top, end(left), end(top));
+                if let Some(mask) = self.rasterize(&outline, cell.intersection(full))? {
+                    found(mask);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Like `place`, but always a single mask. That of a large path is cut to the
+    /// visible part. `None` if there is none.
+    pub fn place_whole(
+        &mut self,
+        path: &Path,
+        transform: Affine,
+        visible: Rect,
     ) -> Result<Option<PlacedMask>, Error> {
-        // Split the translation, so that whole pixels do not affect the mask.
+        let Some(outline) = Outline::new(path, None, transform, visible) else {
+            return Ok(None);
+        };
+        let is_small = outline.is_small();
+        let region = if is_small {
+            outline.full
+        } else {
+            outline.shown
+        };
+        self.rasterize(&outline, region)
+    }
+
+    fn rasterize(
+        &mut self,
+        outline: &Outline<'_>,
+        region: PixelRect,
+    ) -> Result<Option<PlacedMask>, Error> {
+        let Outline {
+            path,
+            stroke,
+            relative,
+            whole: (dx, dy),
+            ..
+        } = *outline;
+        let Affine { a, b, c, d, e, f } = relative;
+        let key = MaskKey {
+            path_id: path.id(),
+            stroke: stroke.map(StrokeKey::new),
+            transform: [a, b, c, d, e, f].map(f32::to_bits),
+            region,
+        };
+        let slot = match self.slots.get(&key) {
+            Some(slot) => slot,
+            None if self.too_expensive.contains(&key) => {
+                self.refused += 1;
+                return Ok(None);
+            }
+            None => {
+                let had_everything = self.limit.left() >= self.work_per_frame;
+                let mask = path_mask_within(path, stroke, relative, region, &self.limit);
+                let Some(mask) = mask else {
+                    if had_everything {
+                        if self.too_expensive.len() >= MAX_REMEMBERED {
+                            self.too_expensive.clear();
+                        }
+                        self.too_expensive.insert(key);
+                        self.refused += 1;
+                        // Others should not suffer.
+                        self.limit = WorkLimit::new(self.work_per_frame / 2);
+                    } else {
+                        self.postponed += 1;
+                    }
+                    return Ok(None);
+                };
+                let (width, height) = (region.width(), region.height());
+                self.slots.get_or_insert(key, width, height, || mask)?
+            }
+        };
+        let device = PixelRect::new(
+            shift(region.left, dx),
+            shift(region.top, dy),
+            shift(region.right, dx),
+            shift(region.bottom, dy),
+        );
+        Ok(Some(PlacedMask { device, slot }))
+    }
+}
+
+/// A path and where it is. Rects are relative to `whole`.
+struct Outline<'a> {
+    path: &'a Path,
+    stroke: Option<&'a Stroke>,
+    /// Without the whole pixels of the translation, which do not affect the mask.
+    relative: Affine,
+    whole: (f64, f64),
+    full: PixelRect,
+    /// The visible part of `full`.
+    shown: PixelRect,
+}
+
+impl<'a> Outline<'a> {
+    /// `None` when nothing is visible.
+    fn new(
+        path: &'a Path,
+        stroke: Option<&'a Stroke>,
+        transform: Affine,
+        visible: Rect,
+    ) -> Option<Self> {
         let transform = snap_position(transform);
         let (dx, fraction_x) = split(transform.e);
         let (dy, fraction_y) = split(transform.f);
@@ -100,31 +253,18 @@ impl MaskCache {
         );
         let full = path_bounds(path, stroke, relative);
         let shown = full.intersection(visible);
-        if shown.is_empty() {
-            return Ok(None);
-        }
-        let is_small = full.width() <= MAX_FULL_SIZE && full.height() <= MAX_FULL_SIZE;
-        let region = if is_small { full } else { shown };
+        (!shown.is_empty()).then_some(Self {
+            path,
+            stroke,
+            relative,
+            whole: (dx, dy),
+            full,
+            shown,
+        })
+    }
 
-        let Affine { a, b, c, d, e, f } = relative;
-        let key = MaskKey {
-            path_id: path.id(),
-            stroke: stroke.map(StrokeKey::new),
-            transform: [a, b, c, d, e, f].map(f32::to_bits),
-            region,
-        };
-        let slot = self
-            .slots
-            .get_or_insert(key, region.width(), region.height(), || {
-                path_mask(path, stroke, relative, region)
-            })?;
-        let device = PixelRect::new(
-            shift(region.left, dx),
-            shift(region.top, dy),
-            shift(region.right, dx),
-            shift(region.bottom, dy),
-        );
-        Ok(Some(PlacedMask { device, slot }))
+    fn is_small(&self) -> bool {
+        self.full.width() <= MAX_FULL_SIZE && self.full.height() <= MAX_FULL_SIZE
     }
 }
 
@@ -156,13 +296,21 @@ mod tests {
         builder.finish(FillRule::NonZero)
     }
 
+    fn place(cache: &mut MaskCache, path: &Path, transform: Affine) -> Vec<PlacedMask> {
+        let mut found = Vec::new();
+        cache
+            .place(path, None, transform, SCREEN, |mask| found.push(mask))
+            .unwrap();
+        found
+    }
+
     #[test]
     fn whole_pixel_moves_reuse_the_mask() {
         let mut cache = MaskCache::new(8192, 16);
         let path = triangle(50.0);
         let mut place = |x, y| {
-            let placed = cache.place(&path, None, Affine::translate(x, y), SCREEN);
-            (placed.unwrap().unwrap(), cache.slots.misses)
+            let placed = place(&mut cache, &path, Affine::translate(x, y));
+            (placed[0], cache.slots.misses)
         };
         let (first, _) = place(10.25, 20.5);
         let (scrolled, count) = place(10.25, -5.5);
@@ -174,10 +322,30 @@ mod tests {
     }
 
     #[test]
-    fn large_paths_are_cut_to_the_visible_part() {
+    fn large_paths_are_made_in_cells() {
+        let mut cache = MaskCache::new(8192, 16);
+        let path = triangle(5000.0);
+        let at = |y| Affine::translate(-300.0, y);
+        let devices: Vec<_> = place(&mut cache, &path, at(-600.0))
+            .iter()
+            .map(|mask| mask.device)
+            .collect();
+        let expected = [
+            PixelRect::new(-300, -600, 724, 424),
+            PixelRect::new(724, -600, 1748, 424),
+            PixelRect::new(-300, 424, 724, 1448),
+            PixelRect::new(724, 424, 1748, 1448),
+        ];
+        assert_eq!(devices, expected);
+        place(&mut cache, &path, at(-900.0));
+        assert_eq!(cache.slots.misses, 4, "nothing new came into view");
+    }
+
+    #[test]
+    fn large_clips_are_cut_to_the_visible_part() {
         let mut cache = MaskCache::new(8192, 16);
         let path = triangle(1e6);
-        let placed = cache.place(&path, None, Affine::translate(-300.0, 0.0), SCREEN);
+        let placed = cache.place_whole(&path, Affine::translate(-300.0, 0.0), SCREEN);
         assert_eq!(
             placed.unwrap().unwrap().device,
             PixelRect::new(0, 0, 800, 600)
@@ -185,11 +353,41 @@ mod tests {
     }
 
     #[test]
+    fn work_is_limited_per_frame() {
+        let mut cache = MaskCache::new(8192, 16);
+        let cost = |size: f32| {
+            let limit = WorkLimit::new(1 << 40);
+            let region = PixelRect::new(0, 0, size as i32, size as i32);
+            path_mask_within(&triangle(size), None, Affine::IDENTITY, region, &limit);
+            (1 << 40) - limit.left()
+        };
+        // Enough for two small ones, but not for three.
+        cache.work_per_frame = cost(100.0) * 5 / 2;
+        assert!(cost(600.0) > cache.work_per_frame);
+        let small = [100.0; 3].map(triangle);
+        let mut frame = |paths: &[Path]| {
+            cache.begin_frame();
+            let count = |path| place(&mut cache, path, Affine::IDENTITY).len();
+            let drawn: usize = paths.iter().map(count).sum();
+            (drawn, cache.postponed, cache.refused)
+        };
+        assert_eq!(frame(&small), (2, 1, 0));
+        assert_eq!(frame(&small), (3, 0, 0), "the last one had to wait");
+        // This one can never be drawn, but does not get in the way.
+        let mixed = [triangle(600.0), triangle(100.0), triangle(100.0)];
+        assert_eq!(frame(&mixed), (1, 1, 1));
+        assert_eq!(frame(&mixed), (2, 0, 1));
+        assert_eq!(frame(&mixed), (2, 0, 1));
+    }
+
+    #[test]
     fn invisible_paths_take_no_space() {
         let mut cache = MaskCache::new(8192, 16);
         for (x, y) in [(900.0, 0.0), (-60.0, 0.0), (0.0, 1e30), (-1e30, 0.0)] {
-            let placed = cache.place(&triangle(50.0), None, Affine::translate(x, y), SCREEN);
-            assert_eq!(placed.unwrap(), None);
+            let transform = Affine::translate(x, y);
+            assert_eq!(place(&mut cache, &triangle(50.0), transform), []);
+            let whole = cache.place_whole(&triangle(50.0), transform, SCREEN);
+            assert_eq!(whole.unwrap(), None);
         }
         assert_eq!(cache.slots.page_count(), 0);
     }
@@ -214,7 +412,7 @@ mod tests {
             for stroke in &strokes {
                 let transform = Affine::translate(20.0, 20.0);
                 cache
-                    .place(&path, stroke.as_ref(), transform, SCREEN)
+                    .place(&path, stroke.as_ref(), transform, SCREEN, |_| {})
                     .unwrap();
             }
         }

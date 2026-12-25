@@ -91,9 +91,14 @@ fn fs_blur(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     }
     var weights = 1.0;
     let radius = i32(ceil(3.0 * params.sigma));
+    // From one weight to the next of `exp(-0.5 * (i / sigma)^2)`, without an `exp` for
+    // every sample.
+    let shrinks = exp(-1.0 / (params.sigma * params.sigma));
+    var factor = sqrt(shrinks);
+    var weight = 1.0;
     for (var i = 1; i <= radius; i++) {
-        let distance = f32(i) / params.sigma;
-        let weight = exp(-0.5 * distance * distance);
+        weight *= factor;
+        factor *= shrinks;
         let offset = i * params.step;
         sum += weight * (source_pixel(center - offset) + source_pixel(center + offset));
         // Samples that are transparent count, too. Leaving them out would make the
@@ -103,31 +108,34 @@ fn fs_blur(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     return sum / weights;
 }
 
-// Undoes `fs_downsample`, with linear interpolation.
+// Undoes `fs_downsample`, with a quadratic B-spline. Unlike linear interpolation, it
+// blurs equally much at every position between two pixels.
 @fragment
 fn fs_upsample(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     // `position` is the center of a pixel. Centers are at half coordinates in the
     // small image as well.
     let p = position.xy / vec2<f32>(params.step) + params.shift - 0.5;
-    let base = floor(p);
-    let weight = p - base;
-    let index = vec2<i32>(base);
-    let upper = mix(source_pixel(index), source_pixel(index + vec2<i32>(1, 0)), weight.x);
-    let lower = mix(
-        source_pixel(index + vec2<i32>(0, 1)),
-        source_pixel(index + vec2<i32>(1, 1)),
-        weight.x,
-    );
-    return mix(upper, lower, weight.y);
+    let nearest = floor(p + 0.5);
+    let t = p - nearest;
+    let index = vec2<i32>(nearest);
+    let before = 0.5 * (0.5 - t) * (0.5 - t);
+    let after = 0.5 * (0.5 + t) * (0.5 + t);
+    let middle = 0.75 - t * t;
+    var sum = vec4<f32>(0.0);
+    for (var y = -1; y <= 1; y++) {
+        let row = before.x * source_pixel(index + vec2<i32>(-1, y))
+            + middle.x * source_pixel(index + vec2<i32>(0, y))
+            + after.x * source_pixel(index + vec2<i32>(1, y));
+        sum += row * select(select(after.y, middle.y, y == 0), before.y, y < 0);
+    }
+    return sum;
 }
 
 // The source on top of its shadow. Only the alpha of `second` matters.
 @fragment
 fn fs_shadow(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let p = position.xy + params.shift - 0.5;
-    let base = floor(p);
-    let weight = p - base;
-    let index = vec2<i32>(base);
+    let weight = params.shift;
+    let index = vec2<i32>(position.xy) + params.step;
     let upper = mix(second_pixel(index).a, second_pixel(index + vec2<i32>(1, 0)).a, weight.x);
     let lower = mix(
         second_pixel(index + vec2<i32>(0, 1)).a,

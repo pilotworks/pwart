@@ -1,6 +1,6 @@
 //! Turns a `Picture` into instanced draws. Pure CPU code, testable without a GPU.
 
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use bytemuck::{Pod, Zeroable};
 use pwart_core::{
@@ -9,14 +9,17 @@ use pwart_core::{
 };
 
 use pwart_raster::{
-    DeviceFilter, GlyphPlacement, device_filters, image_alpha, layer_region, place_glyphs,
+    DeviceFilter, GlyphPlacement, ShrinkFactors, device_filters, image_alpha, layer_region,
+    place_glyphs, shrink_factors,
 };
 
 use crate::{
     Error,
+    bounds::{Placement, RunBounds, op_bounds},
     filters::{Edge, FilterPass, device_rect, pixel_rect, plan_filters, trimmed},
-    images::{fits_atlas, small_image_cache},
-    masks::MaskCache,
+    images::{ShrunkImages, fits_atlas, small_image_cache},
+    layers::texture_size,
+    masks::{MaskCache, PlacedMask},
     slots::SlotCache,
 };
 
@@ -150,7 +153,7 @@ impl From<BlendMode> for BatchBlend {
 pub(crate) enum BatchTexture {
     /// Index into `Plan::images`.
     Image(u32),
-    /// Index into `Plan::layers`.
+    /// Id of a layer.
     Layer(u32),
     /// Index into `Plan::backdrops`.
     Backdrop(u32),
@@ -177,20 +180,33 @@ pub(crate) struct Batch {
     pub bounds: Rect,
 }
 
-/// Something to draw into: a layer, or in the end the target.
+/// Something to draw into: a layer, or in the end the target. A layer with too many
+/// others inside is drawn in several parts.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayerPlan {
+    /// Parts of the same layer share this. That of the last plan is the target.
+    pub id: u32,
     /// Whole device pixels. The texture begins at its top left corner.
     pub region: Rect,
     /// Indices into `Plan::batches`, in drawing order.
     pub batches: Vec<u32>,
-    /// Layers that are read while drawing this one, and not needed afterwards.
+    /// Ids of layers that are read while drawing this part, and not needed
+    /// afterwards.
     pub children: Vec<u32>,
     /// Indices into `Plan::filter_passes`, to be applied to the finished layer.
     pub filters: Range<usize>,
-    /// Starts with the color or the content the caller asked for, instead of
-    /// transparent.
-    pub starts_like_target: bool,
+    pub starts_with: Start,
+    pub is_last: bool,
+}
+
+/// What is in a layer before its first command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Start {
+    Transparent,
+    /// The color or the content the caller asked for.
+    Target,
+    /// What the parts before have drawn.
+    EarlierParts,
 }
 
 /// Everything needed to draw one picture. Reused between frames so that its
@@ -201,7 +217,11 @@ pub(crate) struct Plan {
     pub paints: Vec<GpuPaint>,
     pub stops: Vec<GpuStop>,
     pub rrects: Vec<GpuRRect>,
+    /// For each rrect of the picture, its index in `rrects`, or `NONE`.
+    rrect_ids: Vec<u32>,
     pub clips: Vec<GpuClip>,
+    /// For each clip, device rects in which it lets everything through.
+    clip_insides: Vec<[Rect; 2]>,
     pub masks: Vec<GpuMask>,
     pub shadows: Vec<GpuShadow>,
     pub filter_passes: Vec<FilterPass>,
@@ -219,6 +239,12 @@ pub(crate) struct Plan {
     /// Layers being drawn at the moment, from the outside in. The first one is the
     /// target.
     open: Vec<OpenLayer>,
+    /// Number of layers so far. Used for new ids.
+    pub layer_count: u32,
+    /// Textures that exist at this point of the frame, in bytes. An estimate.
+    live_bytes: u64,
+    /// Layers and filters that were left out, because they need too much memory.
+    pub refused: usize,
 }
 
 struct Saved {
@@ -235,19 +261,36 @@ struct LayerUse {
 }
 
 struct OpenLayer {
-    /// Whole device pixels.
+    id: u32,
+    /// Whole device pixels. Final once the first part is planned.
     region: Rect,
+    /// Pixels that can be seen in the end.
+    visible: Rect,
     batches: Vec<u32>,
     children: Vec<u32>,
+    /// Textures of all `children`.
+    child_bytes: u64,
+    /// Its own texture, once that is counted. Always zero for the target.
+    own_bytes: u64,
+    starts_with: Start,
 }
 
 impl OpenLayer {
-    fn new(region: Rect) -> Self {
+    fn new(id: u32, region: Rect, visible: Rect) -> Self {
         Self {
+            id,
             region,
+            visible,
             batches: Vec::new(),
             children: Vec::new(),
+            child_bytes: 0,
+            own_bytes: 0,
+            starts_with: Start::Transparent,
         }
+    }
+
+    fn has_parts(&self) -> bool {
+        self.starts_with == Start::EarlierParts
     }
 }
 
@@ -330,19 +373,36 @@ struct PaintUse {
     texture: Option<BatchTexture>,
 }
 
+/// Paints of a picture that are in use.
+struct PaintUses {
+    plain: Vec<Option<PaintUse>>,
+    /// The same paint may need its image in several sizes.
+    shrunk: HashMap<(u32, ShrinkFactors), PaintUse>,
+}
+
 /// Outlives single frames.
 pub(crate) struct Caches {
     pub masks: MaskCache,
     /// Small images by id.
     pub small_images: SlotCache<u64>,
+    pub shrunk: ShrunkImages,
+    pub runs: RunBounds,
+    /// For all layers of a frame together, in bytes.
+    pub max_layer_bytes: u64,
     max_texture_size: i32,
 }
+
+/// Enough for several blurred layers on a 5K screen.
+pub(crate) const DEFAULT_LAYER_BYTES: u64 = 1 << 30;
 
 impl Caches {
     pub fn new(max_page_size: u32, max_pages: u32) -> Self {
         Self {
             masks: MaskCache::new(max_page_size, max_pages),
             small_images: small_image_cache(max_page_size, max_pages),
+            shrunk: ShrunkImages::default(),
+            runs: RunBounds::default(),
+            max_layer_bytes: DEFAULT_LAYER_BYTES,
             max_texture_size: max_page_size as i32,
         }
     }
@@ -350,6 +410,7 @@ impl Caches {
     pub fn begin_frame(&mut self) {
         self.masks.slots.begin_frame();
         self.small_images.begin_frame();
+        self.shrunk.begin_frame();
     }
 }
 
@@ -373,6 +434,7 @@ impl Plan {
         self.stops.clear();
         self.rrects.clear();
         self.clips.clear();
+        self.clip_insides.clear();
         self.masks.clear();
         self.shadows.clear();
         self.filter_passes.clear();
@@ -384,19 +446,26 @@ impl Plan {
         self.layers.clear();
         self.saved.clear();
         self.open.clear();
-        self.open.push(OpenLayer::new(viewport));
-        let max_size = caches.max_texture_size;
+        self.layer_count = 0;
+        self.live_bytes = 0;
+        self.refused = 0;
+        self.open_layer(viewport, viewport);
+        self.open[0].starts_with = Start::Target;
+        let limits = LayerLimits {
+            max_size: caches.max_texture_size,
+            max_bytes: caches.max_layer_bytes,
+        };
 
-        // Ids of paints and rrects are the same as in the picture.
-        for paint in picture.paints() {
-            let paint = gpu_paint(paint, &mut self.stops);
-            self.paints.push(paint);
-        }
-        // Images are placed when a paint is first used, if ever.
-        let mut uses: Vec<Option<PaintUse>> = vec![None; picture.paints().len()];
-        self.rrects.extend(picture.rrects().iter().map(gpu_rrect));
+        // Paints and rrects go into the tables when they are first used, if ever.
+        let mut uses = PaintUses {
+            plain: vec![None; picture.paints().len()],
+            shrunk: HashMap::new(),
+        };
+        self.rrect_ids.clear();
+        self.rrect_ids.resize(picture.rrects().len(), NONE);
 
         let mut state = State::new(Affine::IDENTITY, viewport);
+        let mut placement = Placement::new(state.transform);
         let rrect = |id: RRectId| picture.rrects()[id.0 as usize].rect;
         let stroke = |id: Option<StrokeId>| id.map(|id| &picture.strokes()[id.0 as usize]);
         // Counts the open saves inside a layer that cannot be seen.
@@ -411,6 +480,15 @@ impl Plan {
                     Op::Restore => hidden_depth -= 1,
                     _ => {}
                 }
+                continue;
+            }
+            if placement.transform != state.transform {
+                placement = Placement::new(state.transform);
+            }
+            // Before anything else, because most of a long page is not visible.
+            if let Some(bounds) = op_bounds(op, picture, &placement, &mut caches.runs)
+                && !bounds.intersects(state.clip_bounds)
+            {
                 continue;
             }
             let (shape, paint) = match *op {
@@ -439,7 +517,7 @@ impl Plan {
                         blend: paint.blend,
                     });
                     self.saved.push(Saved { state, layer });
-                    self.open.push(OpenLayer::new(region));
+                    self.open_layer(region, state.clip_bounds);
                     // The clips so far apply to the finished layer, not to its content.
                     state = State::new(state.transform, region);
                     continue;
@@ -449,7 +527,7 @@ impl Plan {
                     if let Some(saved) = self.saved.pop() {
                         state = saved.state;
                         if let Some(layer) = saved.layer {
-                            self.put_down(&state, &layer, false, max_size, merge);
+                            self.put_down(&state, &layer, false, limits, merge);
                         }
                     }
                     continue;
@@ -459,10 +537,10 @@ impl Plan {
                     let filters = device_filters(filters, state.transform);
                     let shape = Shape {
                         rect: rrect(id),
-                        outer_id: id.0,
+                        outer_id: self.use_rrect(id, picture),
                         inner_id: NONE,
                     };
-                    self.filter_backdrop(&mut state, &shape, &filters, max_size, merge);
+                    self.filter_backdrop(&mut state, &shape, &filters, limits, merge);
                     continue;
                 }
                 Op::Concat(inner) => {
@@ -475,7 +553,7 @@ impl Plan {
                     continue;
                 }
                 Op::ClipRRect(id) => {
-                    self.clip(&mut state, rrect(id), Some(id));
+                    self.clip(&mut state, rrect(id), Some((id, picture)));
                     continue;
                 }
                 Op::ClipPath(id) => {
@@ -489,7 +567,7 @@ impl Plan {
                     paint,
                 } => {
                     let path = &picture.paths()[path.0 as usize];
-                    let mut paint = self.use_paint(paint.0, picture, &mut uses, caches)?;
+                    let mut paint = self.use_paint(paint.0, picture, &state, &mut uses, caches)?;
                     if let Some(layer) = folded.take() {
                         paint = self.fold_into(paint, layer);
                     }
@@ -510,7 +588,7 @@ impl Plan {
                     paint,
                 } => {
                     let run = &picture.glyph_runs()[run.0 as usize];
-                    let used = self.use_paint(paint.0, picture, &mut uses, caches)?;
+                    let used = self.use_paint(paint.0, picture, &state, &mut uses, caches)?;
                     let paint = &picture.paints()[paint.0 as usize];
                     let glyphs = PlacedRun {
                         run,
@@ -532,7 +610,7 @@ impl Plan {
                 Op::DrawRRect { rrect: id, paint } => {
                     let shape = Shape {
                         rect: rrect(id),
-                        outer_id: id.0,
+                        outer_id: self.use_rrect(id, picture),
                         inner_id: NONE,
                     };
                     (shape, paint)
@@ -544,8 +622,8 @@ impl Plan {
                 } => {
                     let shape = Shape {
                         rect: rrect(outer),
-                        outer_id: outer.0,
-                        inner_id: inner.0,
+                        outer_id: self.use_rrect(outer, picture),
+                        inner_id: self.use_rrect(inner, picture),
                     };
                     (shape, paint)
                 }
@@ -556,12 +634,13 @@ impl Plan {
                     is_inset,
                     paint,
                 } => {
-                    self.shadows.push(GpuShadow {
-                        caster_id: caster.0,
-                        box_id: shape.0,
+                    let shadow = GpuShadow {
+                        caster_id: self.use_rrect(caster, picture),
+                        box_id: self.use_rrect(shape, picture),
                         sigma_local: sigma,
                         is_inset: u32::from(is_inset),
-                    });
+                    };
+                    self.shadows.push(shadow);
                     // Farther away, less than half a step of an 8-bit color is left.
                     let reach = 3.0 * sigma;
                     let shape = Shape {
@@ -577,34 +656,30 @@ impl Plan {
                 }
                 _ => unimplemented!("{op:?}"),
             };
-            let mut paint = self.use_paint(paint.0, picture, &mut uses, caches)?;
+            let mut paint = self.use_paint(paint.0, picture, &state, &mut uses, caches)?;
             if let Some(layer) = folded.take() {
                 paint = self.fold_into(paint, layer);
             }
             self.draw(&mut state, &shape, paint, merge);
         }
-        let reads_target = self.open[0]
-            .batches
-            .iter()
-            .any(|i| self.batches[*i as usize].blend == BatchBlend::Backdrop);
+        let target = self.open[0].id;
+        let earlier = self.layers.iter().filter(|part| part.id == target);
+        let earlier = earlier.flat_map(|part| &part.batches);
+        let mut batches = earlier.chain(&self.open[0].batches);
+        let reads_target = batches.any(|i| self.batches[*i as usize].blend == BatchBlend::Backdrop);
         if reads_target && !is_readable {
-            self.open.insert(0, OpenLayer::new(viewport));
+            self.open_layer(viewport, viewport);
+            self.open.rotate_right(1);
             let state = State::new(Affine::IDENTITY, viewport);
             let layer = LayerUse {
                 filters: Vec::new(),
                 alpha: 1.0,
                 blend: BlendMode::SrcOver,
             };
-            self.put_down(&state, &layer, true, max_size, merge);
+            self.put_down(&state, &layer, true, limits, merge);
         }
-        let target = self.open.pop().expect("the target is always open");
-        self.layers.push(LayerPlan {
-            region: viewport,
-            filters: 0..0,
-            batches: target.batches,
-            children: target.children,
-            starts_like_target: !(reads_target && !is_readable),
-        });
+        self.end_part(0, 0..0, true);
+        self.open.clear();
         self.group_instances();
         Ok(())
     }
@@ -612,7 +687,64 @@ impl Plan {
     /// Whether the picture had to be drawn into a layer, because the target
     /// cannot be read.
     pub fn avoids_reading_target(&self) -> bool {
-        self.layers.last().is_some_and(|l| !l.starts_like_target)
+        self.layers
+            .last()
+            .is_some_and(|l| l.starts_with == Start::Transparent)
+    }
+
+    fn open_layer(&mut self, region: Rect, visible: Rect) {
+        self.open
+            .push(OpenLayer::new(self.layer_count, region, visible));
+        self.layer_count += 1;
+    }
+
+    /// Plans everything that was added to an open layer since the last part.
+    fn end_part(&mut self, depth: usize, filters: Range<usize>, is_last: bool) {
+        let layer = &mut self.open[depth];
+        self.live_bytes -= layer.child_bytes;
+        layer.child_bytes = 0;
+        self.layers.push(LayerPlan {
+            id: layer.id,
+            region: layer.region,
+            batches: std::mem::take(&mut layer.batches),
+            children: std::mem::take(&mut layer.children),
+            filters,
+            starts_with: layer.starts_with,
+            is_last,
+        });
+        layer.starts_with = Start::EarlierParts;
+    }
+
+    /// Makes sure that textures of `bytes` can exist in addition to those that are
+    /// needed at the moment. Returns false if that is impossible.
+    ///
+    /// All layers with the same parent wait until it is drawn. If they become too
+    /// many, the parent is drawn with those so far, and continued later.
+    fn make_room(&mut self, bytes: u64, limits: LayerLimits) -> bool {
+        while self.live_bytes + bytes > limits.max_bytes {
+            let layers = self.open.iter().enumerate();
+            let Some((depth, layer)) = layers.max_by_key(|(_, layer)| layer.child_bytes) else {
+                return false;
+            };
+            if layer.child_bytes == 0 {
+                return false;
+            }
+            // The target exists anyway.
+            if depth > 0 && !layer.has_parts() {
+                let (region, visible) = (pixel_rect(layer.region), pixel_rect(layer.visible));
+                let region = device_rect(trimmed(region, visible, limits.max_size));
+                self.open[depth].region = region;
+                let own = texture_bytes(region);
+                if own >= self.open[depth].child_bytes {
+                    // Would not help.
+                    return false;
+                }
+                self.open[depth].own_bytes = own;
+                self.live_bytes += own;
+            }
+            self.end_part(depth, 0..0, false);
+        }
+        true
     }
 
     /// Finishes the innermost open layer, and draws it into the one around it.
@@ -624,28 +756,31 @@ impl Plan {
         state: &State,
         paint: &LayerUse,
         replaces_target: bool,
-        max_size: i32,
+        limits: LayerLimits,
         merge: bool,
     ) {
-        let Some(layer) = self.open.pop() else {
+        let Some(mut layer) = self.open.pop() else {
             return;
         };
-        let mut region = layer.region;
+        let max_size = limits.max_size;
+        let visible = pixel_rect(state.clip_bounds);
         let fills_transparent = paint.filters.iter().any(DeviceFilter::fills_transparent);
         let is_used_part_enough = paint.blend.ignores_transparent_source() && !fills_transparent;
-        if is_used_part_enough && !replaces_target {
-            // Often much smaller than what the clips would allow.
-            let used = layer
-                .batches
-                .iter()
-                .map(|i| self.batches[*i as usize].bounds);
-            let Some(used) = used.reduce(Rect::union) else {
-                return;
-            };
-            region = region.intersection(used.round_out());
+        if !layer.has_parts() {
+            if is_used_part_enough && !replaces_target {
+                // Often much smaller than what the clips would allow.
+                let used = layer
+                    .batches
+                    .iter()
+                    .map(|i| self.batches[*i as usize].bounds);
+                let Some(used) = used.reduce(Rect::union) else {
+                    return self.abandon(layer);
+                };
+                layer.region = layer.region.intersection(used.round_out());
+            }
+            layer.region = device_rect(trimmed(pixel_rect(layer.region), visible, max_size));
         }
-        let visible = pixel_rect(state.clip_bounds);
-        region = device_rect(trimmed(pixel_rect(region), visible, max_size));
+        let region = layer.region;
         let first = self.filter_passes.len();
         let shown = if paint.filters.is_empty() {
             region
@@ -659,16 +794,33 @@ impl Plan {
                 max_size,
             ))
         };
-        let index = self.layers.len() as u32;
-        self.layers.push(LayerPlan {
-            region,
-            batches: layer.batches,
-            children: layer.children,
-            filters: first..self.filter_passes.len(),
-            starts_like_target: replaces_target,
-        });
+        let filters = first..self.filter_passes.len();
+        let own_bytes = if layer.has_parts() || layer.starts_with == Start::Target {
+            0
+        } else {
+            texture_bytes(region)
+        };
+        let filter_bytes = self.filter_bytes(filters.clone());
+        // Its children are still in use, so room has to be made elsewhere.
+        if !self.make_room(own_bytes + filter_bytes, limits) {
+            self.filter_passes.truncate(first);
+            self.refused += 1;
+            return self.abandon(layer);
+        }
+        let index = layer.id;
+        // What remains of it: the finished layer, or the result of the last filter.
+        let result_bytes = match self.filter_passes[filters.clone()].last() {
+            Some(pass) => pass_bytes(pass),
+            None => texture_bytes(region),
+        };
+        self.live_bytes -= layer.own_bytes;
+        self.open.push(layer);
+        self.end_part(self.open.len() - 1, filters, true);
+        self.open.pop();
         if let Some(parent) = self.open.last_mut() {
             parent.children.push(index);
+            parent.child_bytes += result_bytes;
+            self.live_bytes += result_bytes;
         }
 
         let texture = BatchTexture::Layer(index);
@@ -687,6 +839,29 @@ impl Plan {
         if let Some((transform_id, _)) = self.prepare(&mut state) {
             self.add_instance(&state, &shape, transform_id, shown, used, merge);
         }
+    }
+
+    /// Leaves out a layer. What was drawn for it already is released together with the
+    /// layers around it.
+    fn abandon(&mut self, layer: OpenLayer) {
+        let Some(parent) = self.open.last_mut() else {
+            return;
+        };
+        parent.child_bytes += layer.child_bytes;
+        let has_parts = layer.has_parts();
+        parent.children.extend(layer.children);
+        if has_parts {
+            parent.children.push(layer.id);
+            parent.child_bytes += layer.own_bytes;
+        }
+    }
+
+    /// Memory for running some filters, without their input. Passes give back their
+    /// textures early: at most three are in use at the same time.
+    fn filter_bytes(&self, passes: Range<usize>) -> u64 {
+        let mut bytes: Vec<u64> = self.filter_passes[passes].iter().map(pass_bytes).collect();
+        bytes.sort_unstable_by(|a, b| b.cmp(a));
+        bytes.iter().take(3).sum()
     }
 
     /// Paint that shows a texture whose pixels line up with those of the target.
@@ -718,7 +893,7 @@ impl Plan {
         state: &mut State,
         shape: &Shape,
         filters: &[DeviceFilter],
-        max_size: i32,
+        limits: LayerLimits,
         merge: bool,
     ) {
         let region = self.open.last().map_or(Rect::default(), |l| l.region);
@@ -740,9 +915,15 @@ impl Plan {
             pixels,
             pixels,
             Edge::Mirror,
-            max_size,
+            limits.max_size,
         );
         if first == self.filter_passes.len() {
+            return;
+        }
+        let bytes = texture_bytes(area) + self.filter_bytes(first..self.filter_passes.len());
+        if !self.make_room(bytes, limits) {
+            self.filter_passes.truncate(first);
+            self.refused += 1;
             return;
         }
         self.backdrops.push(BackdropPlan {
@@ -778,7 +959,7 @@ impl Plan {
         }
     }
 
-    fn clip(&mut self, state: &mut State, rect: Rect, rounded: Option<RRectId>) {
+    fn clip(&mut self, state: &mut State, rect: Rect, rounded: Option<(RRectId, &Picture)>) {
         let Some(inverse) = state.transform.inverse().filter(|_| !rect.is_empty()) else {
             return state.hide_all();
         };
@@ -787,19 +968,27 @@ impl Plan {
         // One pixel of margin for antialiasing.
         let bounds = state.transform.map_rect_bounds(rect.outset(dx, dy));
         state.clip_bounds = state.clip_bounds.intersection(bounds);
+        if state.clip_bounds.is_empty() {
+            return state.hide_all();
+        }
 
         if rounded.is_none() && state.transform.keeps_axis_alignment() {
             let device = state.transform.map_rect_bounds(rect);
             state.clip_device = state.clip_device.intersection(device);
             return;
         }
-        let shape_id = rounded.map_or_else(
-            || {
+        let shape_id = match rounded {
+            Some((id, picture)) => self.use_rrect(id, picture),
+            None => {
                 self.rrects.push(gpu_rrect(&RRect::uniform(rect, 0.0)));
                 (self.rrects.len() - 1) as u32
-            },
-            |id| id.0,
-        );
+            }
+        };
+        let radii = rounded.map_or_else(Default::default, |(id, picture)| {
+            picture.rrects()[id.0 as usize].radii
+        });
+        self.clip_insides
+            .push(uncut_areas(rect, radii, state.transform));
         self.clips.push(GpuClip {
             inverse: [inverse.a, inverse.b, inverse.c, inverse.d],
             translation: [state.transform.e, state.transform.f],
@@ -817,16 +1006,20 @@ impl Plan {
         path: &Path,
         cache: &mut MaskCache,
     ) -> Result<(), Error> {
-        let outline = OutlinePath {
-            path,
-            stroke: None,
-            to_device: state.transform,
+        let transform = state.transform;
+        let is_usable = !state.clip_bounds.is_empty() && transform.inverse().is_some();
+        let mask = if is_usable {
+            cache.place_whole(path, transform, state.clip_bounds)?
+        } else {
+            None
         };
-        let Some((shape_id, bounds)) = self.mask(state, outline, cache)? else {
+        let Some(mask) = mask else {
             state.hide_all();
             return Ok(());
         };
+        let (shape_id, bounds) = self.add_mask(mask);
         state.clip_bounds = state.clip_bounds.intersection(bounds);
+        self.clip_insides.push([Rect::default(); 2]);
         self.clips.push(GpuClip {
             shape_id,
             parent_id: state.clip_id,
@@ -836,25 +1029,8 @@ impl Plan {
         Ok(())
     }
 
-    /// Shape id and device bounds of a path. `None` when it is not visible.
-    fn mask(
-        &mut self,
-        state: &State,
-        outline: OutlinePath<'_>,
-        cache: &mut MaskCache,
-    ) -> Result<Option<(u32, Rect)>, Error> {
-        let OutlinePath {
-            path,
-            stroke,
-            to_device,
-        } = outline;
-        if state.clip_bounds.is_empty() || to_device.inverse().is_none() {
-            return Ok(None);
-        }
-        let Some(placed) = cache.place(path, stroke, to_device, state.clip_bounds)? else {
-            return Ok(None);
-        };
-        let (device, slot) = (placed.device, placed.slot);
+    /// Shape id and device bounds of a mask.
+    fn add_mask(&mut self, PlacedMask { device, slot }: PlacedMask) -> (u32, Rect) {
         self.masks.push(GpuMask {
             device: [
                 device.left,
@@ -866,35 +1042,70 @@ impl Plan {
             page: slot.page,
             padding: 0,
         });
-        let [left, top, right, bottom] =
-            [device.left, device.top, device.right, device.bottom].map(|v| v as f32);
         let id = (self.masks.len() - 1) as u32 | MASK_BIT;
-        Ok(Some((id, Rect::from_ltrb(left, top, right, bottom))))
+        (id, device_rect(device))
     }
 
-    /// Looks up a paint of the picture, placing its image if it has one.
+    /// Index into `rrects` for one that belongs to the picture.
+    fn use_rrect(&mut self, id: RRectId, picture: &Picture) -> u32 {
+        let index = &mut self.rrect_ids[id.0 as usize];
+        if *index == NONE {
+            *index = self.rrects.len() as u32;
+            self.rrects
+                .push(gpu_rrect(&picture.rrects()[id.0 as usize]));
+        }
+        *index
+    }
+
+    /// Looks up a paint of the picture, placing its image if it has one. How large the
+    /// image has to be depends on the transform.
     fn use_paint(
         &mut self,
         id: u32,
         picture: &Picture,
-        uses: &mut [Option<PaintUse>],
+        state: &State,
+        uses: &mut PaintUses,
         caches: &mut Caches,
     ) -> Result<PaintUse, Error> {
-        if let Some(found) = uses[id as usize] {
+        let paint = &picture.paints()[id as usize];
+        let factors = shrink_factors(paint, state.transform);
+        let known = match factors {
+            None => uses.plain[id as usize],
+            Some(factors) => uses.shrunk.get(&(id, factors)).copied(),
+        };
+        if let Some(found) = known {
             return Ok(found);
         }
-        let paint = &picture.paints()[id as usize];
+        let found = self.add_paint(paint, factors, caches)?;
+        match factors {
+            None => uses.plain[id as usize] = Some(found),
+            Some(factors) => {
+                uses.shrunk.insert((id, factors), found);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Adds a paint to the table, with a smaller copy of its image if necessary.
+    fn add_paint(
+        &mut self,
+        paint: &Paint,
+        factors: Option<ShrinkFactors>,
+        caches: &mut Caches,
+    ) -> Result<PaintUse, Error> {
+        let shrunk = factors.and_then(|factors| caches.shrunk.get(paint, factors));
+        let paint = shrunk.as_ref().unwrap_or(paint);
+        self.paints.push(gpu_paint(paint, &mut self.stops));
+        let id = (self.paints.len() - 1) as u32;
         let texture = match &paint.shader {
             Shader::Image { image, .. } => self.place_image(id, image, caches)?,
             _ => None,
         };
-        let found = PaintUse {
+        Ok(PaintUse {
             id,
             blend: paint.blend.into(),
             texture,
-        };
-        uses[id as usize] = Some(found);
-        Ok(found)
+        })
     }
 
     /// Puts a small image into the atlas. For others, returns the texture
@@ -932,19 +1143,27 @@ impl Plan {
         cache: &mut MaskCache,
         merge: bool,
     ) -> Result<(), Error> {
-        let Some((outer_id, bounds)) = self.mask(state, outline, cache)? else {
+        let OutlinePath {
+            path,
+            stroke,
+            to_device,
+        } = outline;
+        if state.clip_bounds.is_empty() || to_device.inverse().is_none() {
             return Ok(());
-        };
-        let Some((transform_id, _)) = self.prepare(state) else {
-            return Ok(());
-        };
-        let shape = Shape {
-            rect: Rect::default(),
-            outer_id,
-            inner_id: NONE,
-        };
-        self.add_instance(state, &shape, transform_id, bounds, paint, merge);
-        Ok(())
+        }
+        let visible = state.clip_bounds;
+        cache.place(path, stroke, to_device, visible, |mask| {
+            let Some((transform_id, _)) = self.prepare(state) else {
+                return;
+            };
+            let (outer_id, bounds) = self.add_mask(mask);
+            let shape = Shape {
+                rect: Rect::default(),
+                outer_id,
+                inner_id: NONE,
+            };
+            self.add_instance(state, &shape, transform_id, bounds, paint, merge);
+        })
     }
 
     fn draw_glyphs(
@@ -995,21 +1214,14 @@ impl Plan {
         if !bounds.intersects(state.clip_bounds.outset(1.0, 1.0)) {
             return Ok(());
         }
-        let blend = paint.blend;
         let paint = Paint {
             shader: Shader::image(image.clone()),
             alpha: image_alpha(paint),
-            blend,
+            blend: paint.blend,
             style: Style::Fill,
         };
-        let id = self.paints.len() as u32;
-        self.paints.push(gpu_paint(&paint, &mut self.stops));
-        let texture = self.place_image(id, image, caches)?;
-        let used = PaintUse {
-            id,
-            blend: blend.into(),
-            texture,
-        };
+        let factors = shrink_factors(&paint, to_device);
+        let used = self.add_paint(&paint, factors, caches)?;
         let shape = Shape {
             rect,
             outer_id: NONE,
@@ -1063,7 +1275,13 @@ impl Plan {
         if bounds.is_empty() {
             return;
         }
-        let instance = Self::instance(state, shape, transform_id, paint.id);
+        let mut instance = Self::instance(state, shape, transform_id, paint.id);
+        // Clips cost time for every pixel. Most content is not near their edges.
+        while let Some(inside) = self.clip_insides.get(instance.clip_id as usize)
+            && inside.iter().any(|rect| rect.union(bounds) == *rect)
+        {
+            instance.clip_id = self.clips[instance.clip_id as usize].parent_id;
+        }
         self.push_instance(instance, bounds, paint, merge);
     }
 
@@ -1149,6 +1367,27 @@ impl Plan {
     }
 }
 
+/// Limits of the device and of the caller.
+#[derive(Clone, Copy)]
+struct LayerLimits {
+    /// Width and height of a texture.
+    max_size: i32,
+    /// Of all textures for layers together.
+    max_bytes: u64,
+}
+
+/// Size of the texture for a layer.
+fn texture_bytes(region: Rect) -> u64 {
+    let (width, height) = texture_size(region.width() as u32, region.height() as u32, u32::MAX);
+    u64::from(width) * u64::from(height) * 4
+}
+
+/// Size of the texture for the result of a filter pass, which has 16 bits per channel.
+fn pass_bytes(pass: &FilterPass) -> u64 {
+    let (width, height) = texture_size(pass.size.0, pass.size.1, u32::MAX);
+    u64::from(width) * u64::from(height) * 8
+}
+
 /// Whether a layer consists of one shape that can just as well be drawn directly
 /// with the alpha and the blend mode of the layer. `ops` are those that follow
 /// the `SaveLayer`.
@@ -1173,6 +1412,29 @@ fn is_single_command(ops: &[Op], picture: &Picture, layer: &LayerPaint) -> bool 
         }
         _ => false,
     }
+}
+
+/// Two device rects that a rounded rect covers completely: one between its left and
+/// right corners, and one between the upper and the lower ones.
+fn uncut_areas(rect: Rect, radii: [pwart_core::Radius; 4], transform: Affine) -> [Rect; 2] {
+    if !transform.keeps_axis_alignment() {
+        return [Rect::default(); 2];
+    }
+    let x = radii.iter().fold(0.0, |max: f32, r| max.max(r.x));
+    let y = radii.iter().fold(0.0, |max: f32, r| max.max(r.y));
+    [(x, 0.0), (0.0, y)].map(|(x, y)| {
+        let part = rect.outset(-x, -y);
+        if part.is_empty() {
+            return Rect::default();
+        }
+        // Pixels at the edge are only covered in part.
+        let device = transform.map_rect_bounds(part).outset(-1.0, -1.0);
+        if device.is_empty() {
+            Rect::default()
+        } else {
+            device
+        }
+    })
 }
 
 fn prepare(transforms: &mut Vec<GpuTransform>, transform: Affine) -> Prepared {
@@ -1595,8 +1857,8 @@ mod tests {
         let [inner, outer, target] = &plan.layers[..] else {
             panic!("expected three layers");
         };
-        assert_eq!(outer.children, [0]);
-        assert_eq!(target.children, [1]);
+        assert_eq!(outer.children, [inner.id]);
+        assert_eq!(target.children, [outer.id]);
         // As small as the content, with a pixel of margin.
         assert_eq!(inner.region, Rect::from_ltrb(49.0, 9.0, 81.0, 31.0));
         assert_eq!(outer.region, Rect::from_ltrb(0.0, 9.0, 81.0, 31.0));
@@ -1690,8 +1952,9 @@ mod tests {
                 c.draw_rect(VIEWPORT.outset(99.0, 99.0), &OVER)
             });
         });
-        // Three standard deviations more than the clip, which has a margin of one.
-        assert_eq!(plan.layers[0].region, square(100.0).outset(16.0, 16.0));
+        // Three standard deviations more than the clip, which has a margin of one. And
+        // three blocks of two pixels, because this blur works on a smaller copy.
+        assert_eq!(plan.layers[0].region, square(100.0).outset(22.0, 22.0));
         assert_eq!(plan.instances[1].rect_local, [99.0, 9.0, 121.0, 31.0]);
     }
 
@@ -1731,7 +1994,7 @@ mod tests {
         assert!(!plain.avoids_reading_target() && plain.layers.len() == 1);
         let multiply = build(BlendMode::Multiply);
         assert!(multiply.avoids_reading_target());
-        assert!(multiply.layers[0].starts_like_target);
+        assert_eq!(multiply.layers[0].starts_with, Start::Target);
         assert_eq!(multiply.layers[0].region, VIEWPORT);
     }
 }

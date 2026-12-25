@@ -7,10 +7,10 @@
 
 use bytemuck::{Pod, Zeroable};
 use pwart_core::Rect;
-use pwart_raster::{DeviceFilter, PixelRect, kernel_radius};
+use pwart_raster::{DeviceFilter, PixelRect, blur_block, kernel_radius};
 
-/// Blurs up to this standard deviation are done at full size.
-const MAX_DIRECT_SIGMA: f32 = 8.0;
+/// How many pixels along each axis are averaged at once.
+const MAX_STEP: i32 = 8;
 
 /// One entry point of `filter.wgsl` each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,11 +129,13 @@ pub(crate) fn plan_filters(
 /// possible.
 pub(crate) fn trimmed(region: PixelRect, important: PixelRect, max: i32) -> PixelRect {
     let trim = |from: i32, to: i32, low: i32, high: i32| {
+        // Areas can span all of `i32` before they are cut.
+        let [from, to, low, high, max] = [from, to, low, high, max].map(i64::from);
         if to - from <= max {
-            return (from, to);
+            return (from as i32, to as i32);
         }
         let start = (low + (high - low) / 2 - max / 2).clamp(from, to - max);
-        (start, start + max)
+        (start as i32, (start + max) as i32)
     };
     let (left, right) = trim(region.left, region.right, important.left, important.right);
     let (top, bottom) = trim(region.top, region.bottom, important.top, important.bottom);
@@ -203,12 +205,16 @@ impl Chain<'_> {
                     };
                     self.blur(input, *sigma, everything)
                 };
+                // Whole pixels and the rest are kept apart. A sum would be rounded, and
+                // differently for every region.
+                let whole = offset.map(|v| (-v).floor());
                 let params = GpuFilter {
                     second_size: size(blurred.region),
-                    shift: [
-                        (region.left - blurred.region.left) as f32 - offset[0],
-                        (region.top - blurred.region.top) as f32 - offset[1],
+                    step: [
+                        region.left - blurred.region.left + whole[0] as i32,
+                        region.top - blurred.region.top + whole[1] as i32,
                     ],
+                    shift: [-offset[0] - whole[0], -offset[1] - whole[1]],
                     color: *color,
                     ..self.reading(input, region)
                 };
@@ -227,7 +233,7 @@ impl Chain<'_> {
     }
 
     fn blur(&mut self, input: Layer, sigma: [f32; 2], region: PixelRect) -> Layer {
-        let factors = sigma.map(shrink_factor);
+        let factors = sigma.map(blur_block);
         if factors == [1, 1] {
             return self.blur_at_this_size(input, sigma, region);
         }
@@ -239,23 +245,41 @@ impl Chain<'_> {
             Edge::Transparent => [0; 2],
             Edge::Mirror => small_sigma.map(|s| kernel_radius(f64::from(s)) as i32 + 1),
         };
-        let [width, height] = size(input.region);
+        //
+        // Blocks begin at multiples of their size, wherever the input begins. The
+        // result then does not depend on which part of a layer is being drawn.
+        let block = |v: i32, axis: usize| v.div_euclid(factors[axis]);
         let base = [
-            input.region.left - margin[0] * factors[0],
-            input.region.top - margin[1] * factors[1],
+            (block(input.region.left, 0) - margin[0]) * factors[0],
+            (block(input.region.top, 1) - margin[1]) * factors[1],
         ];
+        let count = |end: i32, axis: usize| {
+            block(end + factors[axis] - 1 - base[axis], axis) + margin[axis]
+        };
         let small = PixelRect::new(
             0,
             0,
-            (width + factors[0] - 1) / factors[0] + 2 * margin[0],
-            (height + factors[1] - 1) / factors[1] + 2 * margin[1],
+            count(input.region.right, 0),
+            count(input.region.bottom, 1),
         );
-        let params = GpuFilter {
+        let mut params = GpuFilter {
             source_offset: [base[0] - input.region.left, base[1] - input.region.top],
-            step: factors,
             ..self.reading(input, input.region)
         };
-        let shrunk = self.push(FilterKind::Downsample, input, None, small, params);
+        // An average of averages is still an average. A single large step would leave
+        // the GPU with few pixels that take very long each.
+        let mut left = factors;
+        let mut shrunk = input;
+        while left != [1, 1] {
+            params.step = left.map(|f| f.min(MAX_STEP));
+            left = [0, 1].map(|i| left[i] / params.step[i]);
+            let region = PixelRect::new(0, 0, small.right * left[0], small.bottom * left[1]);
+            shrunk = self.push(FilterKind::Downsample, shrunk, None, region, params);
+            params = GpuFilter {
+                source_size: size(region),
+                ..GpuFilter::zeroed()
+            };
+        }
 
         // From here on, everything is counted in small pixels. One more on each side
         // for interpolation.
@@ -343,16 +367,6 @@ impl Chain<'_> {
     }
 }
 
-/// How many pixels become one. A power of two, which leaves a standard deviation
-/// between about 4 and 8 for the small image.
-fn shrink_factor(sigma: f32) -> i32 {
-    let mut factor = 1;
-    while sigma / factor as f32 > MAX_DIRECT_SIGMA {
-        factor *= 2;
-    }
-    factor
-}
-
 /// Shrinking and enlarging blur the image as well. Variances add up, so what they
 /// contribute can be left out of the real blur.
 fn sigma_after_shrinking(sigma: f32, factor: i32) -> f32 {
@@ -362,8 +376,8 @@ fn sigma_after_shrinking(sigma: f32, factor: i32) -> f32 {
     let squared = (factor * factor) as f32;
     // Of `factor` pixels next to each other.
     let averaging = (squared - 1.0) / 12.0;
-    // Linear interpolation, averaged over all positions between two pixels.
-    let interpolation = squared / 6.0;
+    // The B-spline used for enlarging.
+    let interpolation = squared / 4.0;
     ((sigma * sigma - averaging - interpolation) / squared).sqrt()
 }
 
@@ -398,24 +412,25 @@ mod tests {
     #[test]
     fn only_large_blurs_work_on_a_smaller_copy() {
         use FilterKind::{Blur, Downsample, Upsample};
-        let (passes, region) = plan(&[DeviceFilter::Blur([8.0; 2])], Edge::Transparent);
+        let (passes, region) = plan(&[DeviceFilter::Blur([4.0; 2])], Edge::Transparent);
         assert_eq!(kinds(&passes), [Blur, Blur]);
-        assert_eq!(region, PixelRect::new(76, 76, 224, 174));
+        assert_eq!(region, PixelRect::new(88, 88, 212, 162));
 
         let (passes, _) = plan(&[DeviceFilter::Blur([30.0; 2])], Edge::Transparent);
         assert_eq!(kinds(&passes), [Downsample, Blur, Blur, Upsample]);
-        assert_eq!(passes[0].size, (25, 13));
+        // Blocks of 8 pixels, from 96 to 200 and from 96 to 152.
+        assert_eq!(passes[0].size, (13, 7));
     }
 
     /// The parts have to add up to the blur that was asked for.
     #[test]
     fn shrinking_keeps_the_variance() {
-        for sigma in [8.5, 16.0, 100.0, 256.0] {
-            let factor = shrink_factor(sigma);
+        for sigma in [4.1, 8.5, 16.0, 100.0, 256.0] {
+            let factor = blur_block(sigma);
             let small = sigma_after_shrinking(sigma, factor);
-            assert!((3.5..=8.0).contains(&small), "{sigma} became {small}");
+            assert!((1.9..=4.0).contains(&small), "{sigma} became {small}");
             let n = factor as f32;
-            let variance = small * small * n * n + (n * n - 1.0) / 12.0 + n * n / 6.0;
+            let variance = small * small * n * n + (n * n - 1.0) / 12.0 + n * n / 4.0;
             assert!((variance.sqrt() - sigma).abs() < 1e-2);
         }
     }
@@ -473,6 +488,13 @@ mod tests {
         for pass in &passes {
             assert!(pass.size.0 <= 256 && pass.size.1 <= 256, "{pass:?}");
         }
+    }
+
+    #[test]
+    fn enormous_areas_can_be_trimmed() {
+        let all = PixelRect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
+        let kept = trimmed(all, PixelRect::new(0, 0, 100, 100), 1000);
+        assert_eq!(kept, PixelRect::new(-450, -450, 550, 550));
     }
 
     #[test]

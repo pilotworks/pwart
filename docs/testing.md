@@ -1,6 +1,6 @@
 # Testing
 
-Unit tests, CPU vs GPU comparison and randomized tests exist. Random and hostile input is tested, but not yet with coverage-guided fuzzing. Reference images and benchmarks are still a plan.
+Unit tests, CPU vs GPU comparison and randomized tests exist. Random and hostile input is tested, but not yet with coverage-guided fuzzing. Benchmarks exist, see [performance](performance.md). Reference images are still a plan.
 
 ## Test layers
 
@@ -32,15 +32,18 @@ On the same GPU, two ways of rendering the same `Picture` (with or without batch
 
 ## Measured accuracy
 
-Measured for M7 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
+Measured for M8 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
 
 | Comparison | Result |
 |---|---|
-| CPU vs GPU, 56 scenes at 1x and 1.5x | at most 1 per channel; 2 for blend modes and large blurs, 4 in `blend_groups` and `filter_colors`, see below |
+| CPU vs GPU, 57 scenes at 1x and 1.5x | at most 1 per channel; 2 for blend modes and large blurs, 4 in `blend_groups` and `filter_colors`, see below |
 | CPU vs GPU, 100 random pictures, and once 1000 | at most 4 per channel; 45 pixels of 30 million were off by more than 2 |
 | Box shadows vs a blur at four times the resolution, 4 shapes and 3 sizes | at most 0.0101; CSS allows 0.05 |
 | Blurs vs the two-dimensional definition, 3 sizes | less than 0.008 |
 | With vs without batching, 100 random pictures | identical |
+| On tiles vs directly, all scenes | identical |
+| Tiles after random changes and scrolling vs new tiles, 144 frames, and once 720 | identical |
+| With little memory for layers vs plenty, 80 random pictures | identical |
 | CPU vs exact area, axis-aligned rects | rounding only |
 | CPU vs exact area, 3000 rotated rects | at most 0.08 per pixel; no bias (0.002 pixels on average) |
 | CPU vs 32x32 supersampling, rounded corners under 6 transforms | at most 0.1 per pixel; at most 0.01 on average |
@@ -76,6 +79,7 @@ Where a color jumps, such as hard gradient stops or nearest sampling, rounding d
 
 - Computed bounds always contain every pixel drawn.
 - Batching does not change the result.
+- Neither do tiles, whatever changed before, or the memory limit. A mistake in finding changes shows up as stale pixels that no fixed scene would catch.
 - The total coverage of a convex polygon fully inside the image is approximately its area.
 - Reversing a contour's direction does not change the fill.
 - Translating a path by whole pixels translates the mask by exactly the same amount.
@@ -94,6 +98,4 @@ Use `cargo-fuzz` for `PathBuilder` → fill/stroke, `Canvas` command sequences, 
 
 ## Benchmarks
 
-- Measure the CPU part (`criterion`) and the GPU part (timestamp queries, if the adapter supports them) separately.
-- Always use release builds and record the machine, GPU, resolution and commit.
-- Minimum scenes: 10,000 rects, a page of text, many nested clips, a path that changes every frame.
+`pwart_bench` measures the CPU and the GPU separately. How to use it, and how to compare two versions, is described in [performance](performance.md). Always use release builds and record the machine, GPU, resolution and commit.

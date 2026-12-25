@@ -1449,6 +1449,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pwart_bench"
+version = "0.1.0"
+dependencies = [
+ "pwart",
+ "pwart_testing",
+]
+
+[[package]]
 name = "pwart_core"
 version = "0.1.0"
 
