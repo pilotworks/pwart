@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Đi bộ quanh hồ Gươm</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; font: 16px/1.6 "Helvetica Neue", Arial, sans-serif; color: #1f2937; background: #f6f4ef }
+  a { color: #b4441c; text-decoration: none }
+  .top { display: flex; align-items: center; gap: 24px; padding: 16px 32px; background: white;
+         border-bottom: 1px solid #e5e0d5 }
+  .logo { font-weight: bold; font-size: 20px; color: #1f2937 }
+  .top .button { margin-left: auto }
+  .button { display: inline-block; padding: 8px 18px; border-radius: 999px; background: #b4441c;
+            color: white; font-weight: bold; font-size: 14px }
+  .button.plain { background: transparent; color: #b4441c; border: 1px solid #b4441c }
+  .hero { padding: 56px 32px; color: white; text-align: center;
+          background: linear-gradient(135deg, #7c2d12, #c2571f 60%, #e9a23b) }
+  .hero h1 { margin: 0 0 12px; font: bold 44px/1.15 Georgia, serif }
+  .hero p { max-width: 560px; margin: 0 auto 24px; font-size: 18px }
+  main { max-width: 860px; margin: 0 auto; padding: 32px }
+  h2 { font: bold 26px/1.3 Georgia, serif; margin: 32px 0 12px }
+  .cards { display: flex; gap: 20px; margin: 24px 0 }
+  .card { flex: 1; padding: 20px; border-radius: 12px; background: white;
+          border: 1px solid #e5e0d5; box-shadow: 0 1px 2px rgba(0,0,0,.05), 0 8px 24px rgba(80,40,10,.08) }
+  .card h3 { margin: 0 0 6px; font-size: 17px }
+  .card p { margin: 0; font-size: 14px; color: #6b7280 }
+  .tag { padding: 2px 8px; border-radius: 6px; background: #fde9d3; color: #8a3a12; font-size: 13px }
+  blockquote { margin: 24px 0; padding: 12px 20px; border-left: 4px solid #e9a23b;
+               background: #fffaf0; font: italic 18px/1.6 Georgia, serif }
+  pre { padding: 16px 20px; border-radius: 10px; background: #1f2937; color: #e5e7eb;
+        font: 13px/1.6 Menlo, monospace; overflow: hidden }
+  code { font: 14px Menlo, monospace; padding: 1px 5px; border-radius: 4px; background: #ece7db }
+  pre code { padding: 0; background: transparent; font: inherit }
+  .photo { display: flex; gap: 20px; align-items: center }
+  .photo img { border-radius: 12px }
+  .photo div { flex: 1 }
+  .faded { opacity: .55 }
+  footer { padding: 24px 32px; text-align: center; font-size: 13px; color: #8b8578;
+           border-top: 1px solid #e5e0d5 }
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="logo">Sổ tay Hà Nội</span>
+  <a href="#">Bài mới</a> <a href="#">Bản đồ</a> <a href="#">Ăn gì</a>
+  <a class="button" href="#">Đăng ký</a>
+</header>
+<section class="hero">
+  <h1>Đi bộ quanh hồ Gươm</h1>
+  <p>Một vòng hồ chỉ dài 1,7 km, nhưng đi chậm thì mất cả buổi sáng: cầu Thê Húc, tháp Bút, và cốc cà phê trứng ở tầng hai.</p>
+  <a class="button" href="#">Xem đường đi</a>
+</section>
+<main>
+  <h2>Nên đi lúc nào?</h2>
+  <p>Đẹp nhất là <strong>trước 7 giờ sáng</strong>, khi người dân ra tập thể dục và nắng còn <em>rất nhẹ</em>. Cuối tuần, các phố quanh hồ thành <a href="#">phố đi bộ</a> từ tối thứ sáu đến hết chủ nhật. Trạm xe buýt gần nhất là <code>Bờ Hồ</code> <span class="tag">tuyến 09A</span>.</p>
+  <div class="cards">
+    <div class="card"><h3>Cầu Thê Húc 🌉</h3><p>Cây cầu gỗ sơn đỏ dẫn vào đền Ngọc Sơn.</p></div>
+    <div class="card"><h3>Tháp Bút</h3><p>Trên thân tháp khắc ba chữ 寫青天, nghĩa là "viết lên trời xanh".</p></div>
+    <div class="card"><h3>Cà phê trứng</h3><p>Lên gác, gọi một cốc nóng và ngồi cạnh cửa sổ.</p></div>
+  </div>
+  <blockquote>Hà Nội không vội được đâu.</blockquote>
+  <h2>Lộ trình</h2>
+  <ol>
+    <li>Bắt đầu ở <b>đền Ngọc Sơn</b>, mở cửa lúc 7 giờ.</li>
+    <li>Đi theo chiều kim đồng hồ:
+      <ul><li>qua tháp Hòa Phong,</li><li>đến vườn hoa Lý Thái Tổ.</li></ul>
+    </li>
+    <li>Nghỉ chân ở phố Đinh Tiên Hoàng.</li>
+  </ol>
+  <div class="photo">
+    <img src="../../pwart_testing/references/gradient_conic.png" width="240" alt="Bản đồ">
+    <div>
+      <h3>Bản đồ màu</h3>
+      <p>Hình này là một file PNG nằm cạnh trang, được thu nhỏ còn 240 pixel.</p>
+      <p><a class="button plain" href="#">Tải về</a> <s>39.000đ</s> <u>miễn phí</u></p>
+    </div>
+  </div>
+  <h2>Cho lập trình viên</h2>
+<pre><code>fn main() {
+    let ho_guom = Lake::new(1_700.0);
+    println!("{} mét", ho_guom.length());
+}</code></pre>
+  <hr>
+  <p class="faded">Trang này được đọc, bố cục và vẽ hoàn toàn bằng Rust.</p>
+</main>
+<footer>© 2026 Sổ tay Hà Nội · Viết tay, không theo dõi bạn</footer>
+</body>
+</html>

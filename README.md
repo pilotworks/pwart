@@ -86,6 +86,12 @@ cargo run --release -p pwart_viewer -- page
 cargo run --release -p pwart_notes
 ```
 
+A page of HTML and CSS, laid out and drawn without a browser. `R` reads the file again:
+
+```bash
+cargo run --release -p pwart_page -- page.html
+```
+
 Show any text in the fonts of the system:
 
 ```bash

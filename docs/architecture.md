@@ -18,6 +18,7 @@ This document describes the target design. See [parity](parity.md) for what actu
 | `pwart_testing` | Scenes and their reference images, a long page, fonts, random pictures, image comparison, a backend that checks commands, not published | `core`, `text`, `hal` |
 | `pwart_fuzz` | Looks for input that causes trouble, not published | all libraries, `testing` |
 | `pwart_notes` | A small program for notes, to use the API like any other host, not published | `pwart`, `host` |
+| `pwart_page` | Shows an HTML file: parser, styles, layout, painting, not published | `pwart`, `host`, `testing` |
 | `pwart_host` | Windows and system fonts for the programs here, not published | `pwart` |
 | `pwart_web` | The scenes and the long page in a browser, not published | `pwart`, `testing` |
 | `pwart_bench` | Measures frames on the CPU and the GPU, not published | `pwart`, `testing` |

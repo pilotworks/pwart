@@ -81,7 +81,7 @@ A `font-rs`-style accumulation buffer sums signed areas, so it does not handle `
 
 > **First real use.** After M4 there are boxes, images and text, enough for a real application. Do two things here: run the viewer on Linux, Windows and the web, and connect the browser's layout to render a static HTML page. Real needs then decide the order of the following milestones. Also try a small non-browser scene, such as a chart, to check that the API is not shaped by the browser alone.
 >
-> **Done so far:** `pwart_notes`, an editor for notes with scrolling, selections, input methods and frosted glass. It showed that hosts need to convert between text and positions (`position_of`, `index_at`), and that choosing fallback fonts is the hardest part of a host. A page from the browser has not been drawn yet.
+> **Done so far:** `pwart_notes`, an editor for notes with scrolling, selections, input methods and frosted glass. It showed that hosts need to convert between text and positions (`position_of`, `index_at`), and that choosing fallback fonts is the hardest part of a host. A page of HTML followed later, see [A first page](#a-first-page).
 
 ## M5. Layers and blending
 
@@ -167,7 +167,25 @@ Done:
 
 Open:
 
-- A C ABI, then bindings for languages such as Swift, Kotlin and JavaScript. The Rust API has been reviewed for this, see [stability](api.md#stability). A page from the browser should be drawn first, as it may show what is still missing.
+- A C ABI, then bindings for languages such as Swift, Kotlin and JavaScript. The Rust API has been reviewed for this, see [stability](api.md#stability). Now that a page has been drawn, nothing stands in the way.
+
+## A first page
+
+`pwart_page` is the first step towards the browser: HTML and CSS, layout, and drawing with the public API of pwart. It is a test of the library, not a part of it. When it grows, it moves to a repository of its own.
+
+- **HTML:** repairs missing tags as browsers do. Entities, images as PNG files next to the page.
+- **CSS:** the cascade with selectors for tags, classes, ids, attributes, children and `:nth-child`. Colors, fonts, borders, corners, shadows, linear gradients, opacity.
+- **Layout:** blocks with overlapping margins, lines of text with inline elements and inline blocks, lists, flexbox.
+- **Missing:** scripts, links that work, the network, tables, `position`, `float`, grid, `@media`, variables, `calc`, percentages for heights, right-to-left text, forms.
+
+It was compared with Chrome on macOS, with two pages at a scale of 2. All lines break at the same words. In the example, 1.0% of the pixels differ by more than 1/8, and 1.2% in a page without a style sheet. Nearly all of them are at the edges of letters. The numbers in the tests for layout are those of Chrome as well.
+
+What it showed about pwart:
+
+- The API was sufficient: every box of CSS is one or two commands.
+- `FontFace::has_char` is false for letters that a font can put together, such as "ồ" in Menlo. Programs that only ask that switch to another font in the middle of a word.
+- Text is a bit thinner than in Chrome, which makes dark letters bolder on macOS. pwart has no setting for that.
+- There is no way to make a bold or slanted font from a normal one. Browsers do that if a family lacks one.
 
 ## Deliberately postponed
 

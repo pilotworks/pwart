@@ -1,0 +1,38 @@
+/* What elements look like without any style sheet, as in Chrome. */
+html, body, address, article, aside, blockquote, center, dd, div, dl, dt, fieldset, figcaption,
+figure, footer, form, h1, h2, h3, h4, h5, h6, header, hr, main, nav, ol, p, pre, section, ul,
+table, tr { display: block }
+head, link, meta, script, style, title, template, input, select, textarea, svg, video, audio,
+iframe, [hidden] { display: none }
+li { display: list-item }
+button, td, th { display: inline-block }
+
+body { margin: 8px }
+h1 { font-size: 2em; margin: 0.67em 0 }
+h2 { font-size: 1.5em; margin: 0.83em 0 }
+h3 { font-size: 1.17em; margin: 1em 0 }
+h4 { margin: 1.33em 0 }
+h5 { font-size: 0.83em; margin: 1.67em 0 }
+h6 { font-size: 0.67em; margin: 2.33em 0 }
+h1, h2, h3, h4, h5, h6, b, strong, th { font-weight: bold }
+p, blockquote, dl, figure, ol, pre, ul { margin: 1em 0 }
+blockquote, figure { margin-left: 40px; margin-right: 40px }
+dd { margin-left: 40px }
+ol, ul { padding-left: 40px }
+li ul, li ol { margin-top: 0; margin-bottom: 0 }
+ol { list-style: decimal }
+ul { list-style: disc }
+li ul { list-style: circle }
+em, i, cite, dfn, var, address { font-style: italic }
+code, kbd, pre, samp { font-family: monospace; font-size: 13px }
+pre { white-space: pre }
+small { font-size: 0.83em }
+a[href] { color: #0000ee; text-decoration: underline }
+u, ins { text-decoration: underline }
+s, del { text-decoration: line-through }
+mark { background: yellow; color: black }
+hr { border: 1px solid; border-color: #9a9a9a #eeeeee #eeeeee #9a9a9a; margin: 0.5em 0 }
+center { text-align: center }
+button { padding: 1px 6px; border: 1px solid #767676; border-radius: 3px; background: #efefef;
+  color: black; font: 13.333px Arial; text-align: center }
+td, th { padding: 1px }

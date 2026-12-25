@@ -1567,6 +1567,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pwart_page"
+version = "0.1.0"
+dependencies = [
+ "pwart",
+ "pwart_host",
+ "pwart_testing",
+ "winit",
+]
+
+[[package]]
 name = "pwart_raster"
 version = "0.1.0"
 dependencies = [

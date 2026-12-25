@@ -128,6 +128,10 @@ Chromium on an Apple M1 Pro, 25 December 2026, 1958 x 1470 pixels, the commit th
 
 How smooth it looks has not been measured: the browser window was hidden, and hidden windows get only one frame per second.
 
+## Layout of a page
+
+Apple M1 Pro, 25 December 2026, release build, the commit that adds this section. Styles, boxes, layout and recording of `pwart_page` after a change of the window size, the median of 20 sizes: 0.34 ms for the example page, and 10.6 ms for one that is 50 times as long. The first time takes about 60 ms for each, mostly for finding and reading fonts.
+
 ## Still slow
 
 - 32 clips inside of each other. A mask would be faster, but no real page with that many is known, see [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader).

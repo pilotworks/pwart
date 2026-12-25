@@ -134,8 +134,12 @@ impl FontFace {
         &self.font
     }
 
-    /// Whether the font can show a character at all. Use it to choose a
-    /// fallback font.
+    /// Whether the font has a glyph for a character. Use it to choose a fallback font.
+    ///
+    /// Without one, shaping may still put the character together from its parts, such as
+    /// "ồ" from "ô" and an accent. [`ShapedText::has_missing_glyphs`] tells whether it did.
+    ///
+    /// [`ShapedText::has_missing_glyphs`]: crate::ShapedText::has_missing_glyphs
     pub fn has_char(&self, c: char) -> bool {
         let glyph = self.parsed.charmap().map_unicode(c);
         glyph.is_some_and(|glyph| glyph.to_u32() != 0)

@@ -4,4 +4,4 @@
 mod fonts;
 pub mod surface;
 
-pub use fonts::SystemFonts;
+pub use fonts::{FontFamily, FontStyle, SystemFonts};
