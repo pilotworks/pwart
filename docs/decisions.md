@@ -74,7 +74,9 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 
 **Why:** changing the color, transform or clip does not break a batch.
 
-**Cost:** requires storage buffers, so it does not run on WebGL2. Acceptable, since the target is native applications.
+**Cost:** requires storage buffers readable from shaders, so it does not run on WebGL2 or on old mobile GPUs. The web is supported through WebGPU instead. Where no suitable GPU exists, a host can fall back to the CPU renderer, which is slow but needs no GPU.
+
+**Revisit when:** a platform that matters lacks storage buffers. The tables could then move into textures without changing the API.
 
 ## D10. Write our own geometry types instead of using `kurbo` or `glam`
 

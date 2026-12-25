@@ -1,6 +1,8 @@
 # pwart
 
-A GPU-accelerated 2D graphics library written in Rust, following Skia's architecture: Canvas API, paths, paints, text, layers and filters. Its first use is rendering web pages for a custom browser.
+A general-purpose, cross-platform 2D graphics library that runs on the GPU, written in Rust. It follows Skia's architecture: Canvas API, paths, paints, text, layers and filters.
+
+It is meant for anything that draws in 2D: app UIs, editors, charts, 2D games, browsers. A custom browser is the first user and helps decide what gets built first, but the library knows nothing about HTML or CSS.
 
 > **Status: working on M0.** Only the project scaffold, the viewer and GPU pixel readback exist; there is no Canvas API yet. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
 
@@ -8,15 +10,16 @@ A GPU-accelerated 2D graphics library written in Rust, following Skia's architec
 
 - Learn in depth: write the rasterizer, stroker, batching, atlas and shaders instead of calling existing libraries.
 - Correct first, fast second. A CPU renderer serves as the reference for checking GPU output.
-- Cover what web pages need: boxes, borders, text, images, gradients, shadows, clips, opacity, SVG paths.
-- Embed into Rust applications through a small API that does not depend on a windowing library.
+- One API and the same output on desktop, web and mobile, within a small tolerance between GPUs.
+- Cover general 2D drawing: shapes, paths, text, images, gradients, shadows, clips, layers, filters.
+- Embed into Rust applications through a small API that does not depend on a windowing library. Bindings for other languages come once the API is stable.
 
 ## Non-goals
 
 - API compatibility with Skia, or matching it pixel for pixel.
-- HTML, CSS, layout and line breaking. The browser does that and sends drawing commands down.
+- HTML, CSS, layout and line breaking. The host application does that and sends drawing commands down.
 - PDF or SVG export, image and video decoding. The host provides decoded pixels.
-- General 3D rendering.
+- 3D rendering. A host can draw 3D with `wgpu` on the same device and use pwart for the 2D on top.
 
 ## Architecture at a glance
 
@@ -30,6 +33,19 @@ Canvas ──records──> Picture (immutable display list)
               │
    resolve clips/transforms → split passes → batch → wgpu → Metal/Vulkan/D3D12
 ```
+
+## Platforms
+
+| Platform | Graphics API | Status |
+|---|---|---|
+| macOS | Metal | Development platform |
+| Linux | Vulkan | Untested |
+| Windows | D3D12, Vulkan | Untested |
+| Web | WebGPU | The library compiles for `wasm32`; never run |
+| iOS | Metal | Untested |
+| Android | Vulkan | Untested |
+
+The [roadmap](docs/roadmap.md#platform-support) says when each one gets verified. WebGL2 is not supported, see [D9](docs/decisions.md#d9-data-in-tables-instances-hold-only-indices).
 
 ## Documentation
 
@@ -61,7 +77,7 @@ cargo run -p pwart_viewer -- rect --png out.png
 
 The `triangle` and `rect` scenes show nothing until the two shaders of [M0](docs/roadmap.md#m0-scaffold-and-first-pixels) are written.
 
-Requirements: stable Rust. Development happens on macOS (Metal) first; Linux and Windows go through the same `wgpu` backend but are untested.
+Requirements: stable Rust and a GPU supported by `wgpu`.
 
 ## License
 

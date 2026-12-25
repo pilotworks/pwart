@@ -6,6 +6,23 @@ Milestones are ordered by dependency and carry no dates. A milestone is done whe
 
 **Current:** M0. The scaffold is done; the two shaders under Write by hand remain.
 
+## Platform support
+
+pwart targets every platform `wgpu` reaches with a WebGPU-class GPU. Platforms are verified in steps, so that portability problems surface early without slowing down the core work:
+
+| When | Platforms | What is verified |
+|---|---|---|
+| M0 | macOS | Tests and viewer |
+| M1 | Linux, Windows, Web | CI builds all three; tests run on Linux and Windows, on a software adapter if needed |
+| After M4 | Linux, Windows, Web | The viewer runs on real hardware, in a real browser for Web |
+| M8 | iOS, Android | The viewer runs on a device, with measurements |
+
+Rules that keep every platform possible from the start:
+
+- Stay within the default WebGPU limits. Anything beyond them is optional and has a fallback.
+- Never block on the GPU while rendering. The web cannot wait; only readback for tests and export may block.
+- The library never reads files, looks up system fonts or creates windows on its own. The host passes the data in.
+
 ## M0. Scaffold and first pixels
 
 - Cargo workspace with the crates from [architecture](architecture.md); CI runs build, test, clippy and fmt.
@@ -28,12 +45,14 @@ cargo test -p pwart_gpu --test m0 -- --include-ignored
 - Geometry, color, `Canvas`, `Picture`, `save`/`restore`/`concat`.
 - CPU renderer for rects; a tool for comparing CPU and GPU images.
 - Instanced draws with transform and paint tables.
+- CI for Linux, Windows and `wasm32`.
 
 **Write by hand:** `Affine`, bounds after a transform, the batching algorithm.
 
 **Done when:**
 - 10,000 rects with the same blend mode fit in one draw call.
 - Randomized test: rendering with and without batching gives identical images.
+- CI is green on every platform listed for M1 under [Platform support](#platform-support).
 
 ## M2. CSS boxes
 
@@ -61,13 +80,13 @@ A `font-rs`-style accumulation buffer sums signed areas, so it does not handle `
 
 - Font reading, shaping, outlines, a glyph cache with subpixel positions.
 - Color emoji, at least as bitmaps.
-- Choose a library for finding system fonts and record it in [decisions](decisions.md).
+- Choose a library for finding system fonts and record it in [decisions](decisions.md). It stays optional and outside the core: the web has no system font access, so hosts must be able to pass font bytes in.
 
 **Write by hand:** the glyph cache, the atlas page eviction policy.
 
 **Done when:** `Tiếng Việt: ẫ ợ ỹ` renders correctly in both precomposed (NFC) and decomposed (NFD) form; scrolling a page of text does not rasterize existing glyphs again.
 
-> **Browser integration point.** After M4 there are boxes, images and text. Connect to layout and render a static HTML page right here, so real needs decide the order of the following milestones.
+> **First real use.** After M4 there are boxes, images and text, enough for a real application. Do two things here: run the viewer on Linux, Windows and the web, and connect the browser's layout to render a static HTML page. Real needs then decide the order of the following milestones. Also try a small non-browser scene, such as a chart, to check that the API is not shaped by the browser alone.
 
 ## M5. Layers and blending
 
@@ -97,15 +116,16 @@ A `font-rs`-style accumulation buffer sums signed areas, so it does not handle `
 
 **Done when:** blurs are centered with no half-pixel shift; layer edges do not darken.
 
-## M8. Performance for the browser
+## M8. Performance and mobile
 
 - Measure first: CPU time per step, GPU timestamps, draw call count, upload volume.
 - Tile cache, damage tracking, scrolling without redrawing old content.
 - Recovery after device loss.
+- iOS and Android. Mobile GPUs render in tiles, so switching render targets and reading the backdrop cost much more than on desktop.
 
 **Write by hand:** the tile cache and its invalidation.
 
-**Done when:** scrolling a long page on the development machine holds the display's refresh rate, backed by measurements; a blinking cursor redraws only its own area.
+**Done when:** scrolling a long page on the development machine holds the display's refresh rate, backed by measurements; a blinking cursor redraws only its own area; the viewer runs on an iOS and an Android device, with measurements.
 
 ## M9. Paths in compute shaders
 
@@ -126,9 +146,10 @@ Pick by interest, in no particular order:
 - User-written shaders, similar to SkSL.
 - Variable fonts, COLRv1 color fonts.
 - A backend that calls Metal directly.
+- A C ABI, then bindings for languages such as Swift, Kotlin and JavaScript. Wait until the Rust API is stable, because every change would break all bindings.
 
 ## Deliberately postponed
 
 - **LCD text:** see [D7](decisions.md#d7-grayscale-aa-no-lcd-subpixel-rendering).
 - **Multithreaded rendering:** waiting for the measurements in M8.
-- **WebAssembly, mobile:** not part of the current needs.
+- **WebGL2 and other GPUs without storage buffers:** see [D9](decisions.md#d9-data-in-tables-instances-hold-only-indices).

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-pwart is a GPU 2D graphics library written in Rust, following Skia's architecture, built for a custom browser.
+pwart is a general-purpose, cross-platform 2D graphics library on the GPU, written in Rust and following Skia's architecture. A custom browser is its first user, but nothing browser-specific belongs in the library.
 
 **Status: working on M0.** The scaffold is in place; `triangle.wgsl` and `rect.wgsl` are the repo owner's exercises, do not write them for the owner. Update this line when M0 is done.
 
@@ -40,6 +40,7 @@ Violating any of these is a bug, even when the tests are green:
 7. **Units are always explicit:** local, device or atlas. Never mix them in one variable; add a `_local`, `_device` or `_atlas` suffix where confusion is likely.
 8. **Bad input must not panic.** NaN, infinity, empty rects, singular matrices: handle them as described in `docs/api.md`.
 9. **Never create a pipeline in the middle of a frame.** Create them when the renderer is initialized.
+10. **Every platform stays possible.** Follow the rules under Platform support in `docs/roadmap.md`: default WebGPU limits, no blocking while rendering, no file, font or window access in the library.
 
 ## Code conventions
 

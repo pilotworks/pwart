@@ -156,6 +156,8 @@ string + font ──shaping──> glyph ids + positions ──> outline ──>
 
 ## Browser integration
 
+The browser is one host among others. This section shows how the first one uses pwart; nothing here is special-cased in the library.
+
 ```text
 DOM + CSS → layout → paint → one Picture per scroll container → pwart
 ```
