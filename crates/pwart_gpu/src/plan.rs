@@ -3,33 +3,93 @@
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use pwart_core::{Affine, BlendMode, Op, Picture, Rect};
+use pwart_core::{
+    Affine, BlendMode, Image, Op, Paint, PaintId, Picture, RRect, RRectId, Rect, Sampling, Shader,
+    TileMode,
+};
 
 /// How many batches a command may look back through. Keeps planning linear.
 const MAX_LOOKBACK: usize = 32;
 
-/// Mirrors `struct Transform` in `shape.wgsl`.
+/// Stands for "no rrect" or "no clip" in the ids below.
+const NONE: u32 = u32::MAX;
+
+// The structs below mirror `shape.wgsl`.
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuTransform {
     pub matrix: [f32; 4],
+    pub inverse: [f32; 4],
     pub translation: [f32; 2],
     pub units_per_pixel: [f32; 2],
 }
 
-/// Mirrors the vertex inputs in `shape.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct GpuRRect {
+    pub rect: [f32; 4],
+    pub radii_x: [f32; 4],
+    pub radii_y: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct GpuClip {
+    pub inverse: [f32; 4],
+    pub translation: [f32; 2],
+    pub units_per_pixel: [f32; 2],
+    pub rrect_id: u32,
+    pub parent_id: u32,
+    /// WGSL rounds the size up to a multiple of 16.
+    pub padding: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub(crate) struct GpuPaint {
+    pub color: [f32; 4],
+    pub matrix: [f32; 4],
+    pub origin: [f32; 2],
+    pub kind: u32,
+    pub sampling: u32,
+    pub source: [i32; 4],
+    pub tile: [u32; 2],
+    pub first_stop: u32,
+    pub stop_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct GpuStop {
+    pub color: [f32; 4],
+    pub offset: f32,
+    pub padding: [f32; 3],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct Instance {
     pub rect_local: [f32; 4],
+    /// Intersection of all axis-aligned clips, in device pixels.
+    pub clip_device: [f32; 4],
     pub transform_id: u32,
     pub paint_id: u32,
+    /// Innermost of the other clips, or `NONE`.
+    pub clip_id: u32,
+    /// `NONE` for plain rects.
+    pub outer_id: u32,
+    /// The hole, or `NONE`.
+    pub inner_id: u32,
 }
 
 /// Instances drawn with a single draw call.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Batch {
     pub blend: BlendMode,
+    /// A paint using the image this batch needs. Batches without one accept
+    /// commands with any image.
+    pub image: Option<PaintId>,
     pub instances: Range<u32>,
     /// Union of the bounds of all its instances, in device pixels.
     bounds: Rect,
@@ -40,13 +100,23 @@ pub(crate) struct Batch {
 #[derive(Default)]
 pub(crate) struct Plan {
     pub transforms: Vec<GpuTransform>,
-    pub paints: Vec<[f32; 4]>,
+    pub paints: Vec<GpuPaint>,
+    pub stops: Vec<GpuStop>,
+    pub rrects: Vec<GpuRRect>,
+    pub clips: Vec<GpuClip>,
     /// Grouped by batch.
     pub instances: Vec<Instance>,
     pub batches: Vec<Batch>,
-    /// Instances in drawing order, with the index of their batch.
-    ordered: Vec<(Instance, u32)>,
+    /// In drawing order.
+    ordered: Vec<Placed>,
     saved: Vec<State>,
+}
+
+struct Placed {
+    instance: Instance,
+    batch: u32,
+    #[cfg(test)]
+    bounds: Rect,
 }
 
 #[derive(Clone, Copy)]
@@ -54,6 +124,10 @@ struct State {
     transform: Affine,
     /// Set by the first command that uses `transform`.
     prepared: Option<Prepared>,
+    clip_device: Rect,
+    clip_id: u32,
+    /// Contains every pixel the clips let through.
+    clip_bounds: Rect,
 }
 
 #[derive(Clone, Copy)]
@@ -66,80 +140,204 @@ enum Prepared {
     },
 }
 
+/// What to draw, before transform and clip are applied.
+struct Shape {
+    rect: Rect,
+    outer_id: u32,
+    inner_id: u32,
+}
+
 impl Plan {
     /// With `merge` off, every command becomes its own batch.
     pub fn build(&mut self, picture: &Picture, viewport: Rect, merge: bool) {
         self.transforms.clear();
         self.paints.clear();
+        self.stops.clear();
+        self.rrects.clear();
+        self.clips.clear();
         self.instances.clear();
         self.batches.clear();
         self.ordered.clear();
         self.saved.clear();
 
-        let paints = picture.paints();
-        self.paints
-            .extend(paints.iter().map(|p| p.premultiplied_color()));
+        // Ids of paints and rrects are the same as in the picture.
+        for paint in picture.paints() {
+            let paint = gpu_paint(paint, &mut self.stops);
+            self.paints.push(paint);
+        }
+        self.rrects.extend(picture.rrects().iter().map(gpu_rrect));
 
         let mut state = State {
             transform: Affine::IDENTITY,
             prepared: None,
+            clip_device: viewport,
+            clip_id: NONE,
+            clip_bounds: viewport,
         };
+        let rrect = |id: RRectId| picture.rrects()[id.0 as usize].rect;
         for op in picture.ops() {
-            match *op {
-                Op::Save => self.saved.push(state),
+            let (shape, paint) = match *op {
+                Op::Save => {
+                    self.saved.push(state);
+                    continue;
+                }
                 Op::Restore => {
                     if let Some(previous) = self.saved.pop() {
                         state = previous;
                     }
+                    continue;
                 }
                 Op::Concat(inner) => {
-                    state = State {
-                        transform: inner.then(state.transform),
-                        prepared: None,
-                    };
+                    state.transform = inner.then(state.transform);
+                    state.prepared = None;
+                    continue;
+                }
+                Op::ClipRect(rect) => {
+                    self.clip(&mut state, rect, None);
+                    continue;
+                }
+                Op::ClipRRect(id) => {
+                    self.clip(&mut state, rrect(id), Some(id));
+                    continue;
                 }
                 Op::DrawRect { rect, paint } => {
-                    let prepared = *state
-                        .prepared
-                        .get_or_insert_with(|| prepare(&mut self.transforms, state.transform));
-                    let Prepared::Ready {
-                        id,
-                        units_per_pixel: [dx, dy],
-                    } = prepared
-                    else {
-                        continue;
+                    let shape = Shape {
+                        rect,
+                        outer_id: NONE,
+                        inner_id: NONE,
                     };
-                    // Must match how far the vertex shader grows the quad.
-                    let bounds = state.transform.map_rect_bounds(rect.outset(dx, dy));
-                    if !bounds.is_finite() || !bounds.intersects(viewport) {
-                        continue;
-                    }
-                    let instance = Instance {
-                        rect_local: [rect.left, rect.top, rect.right, rect.bottom],
-                        transform_id: id,
-                        paint_id: paint.0,
+                    (shape, paint)
+                }
+                Op::DrawRRect { rrect: id, paint } => {
+                    let shape = Shape {
+                        rect: rrect(id),
+                        outer_id: id.0,
+                        inner_id: NONE,
                     };
-                    let blend = paints[paint.0 as usize].blend;
-                    let batch = self.assign_batch(blend, bounds, merge);
-                    self.ordered.push((instance, batch));
+                    (shape, paint)
+                }
+                Op::DrawDRRect {
+                    outer,
+                    inner,
+                    paint,
+                } => {
+                    let shape = Shape {
+                        rect: rrect(outer),
+                        outer_id: outer.0,
+                        inner_id: inner.0,
+                    };
+                    (shape, paint)
                 }
                 _ => unimplemented!("{op:?}"),
-            }
+            };
+            self.draw(&mut state, &shape, paint, picture.paints(), merge);
         }
         self.group_instances();
+    }
+
+    fn clip(&mut self, state: &mut State, rect: Rect, rounded: Option<RRectId>) {
+        let Some(inverse) = state.transform.inverse().filter(|_| !rect.is_empty()) else {
+            state.clip_device = Rect::default();
+            state.clip_bounds = Rect::default();
+            return;
+        };
+        let units_per_pixel = inverse.row_lengths();
+        let [dx, dy] = units_per_pixel;
+        // One pixel of margin for antialiasing.
+        let bounds = state.transform.map_rect_bounds(rect.outset(dx, dy));
+        state.clip_bounds = state.clip_bounds.intersection(bounds);
+
+        if rounded.is_none() && state.transform.keeps_axis_alignment() {
+            let device = state.transform.map_rect_bounds(rect);
+            state.clip_device = state.clip_device.intersection(device);
+            return;
+        }
+        let rrect_id = rounded.map_or_else(
+            || {
+                self.rrects.push(gpu_rrect(&RRect::uniform(rect, 0.0)));
+                (self.rrects.len() - 1) as u32
+            },
+            |id| id.0,
+        );
+        self.clips.push(GpuClip {
+            inverse: [inverse.a, inverse.b, inverse.c, inverse.d],
+            translation: [state.transform.e, state.transform.f],
+            units_per_pixel,
+            rrect_id,
+            parent_id: state.clip_id,
+            padding: [0; 2],
+        });
+        state.clip_id = (self.clips.len() - 1) as u32;
+    }
+
+    fn draw(
+        &mut self,
+        state: &mut State,
+        shape: &Shape,
+        paint: PaintId,
+        paints: &[Paint],
+        merge: bool,
+    ) {
+        let prepared = *state
+            .prepared
+            .get_or_insert_with(|| prepare(&mut self.transforms, state.transform));
+        let Prepared::Ready {
+            id: transform_id,
+            units_per_pixel: [dx, dy],
+        } = prepared
+        else {
+            return;
+        };
+        let rect = shape.rect;
+        // Must match how far the vertex shader grows the quad.
+        let bounds = state.transform.map_rect_bounds(rect.outset(dx, dy));
+        if !bounds.is_finite() {
+            return;
+        }
+        let bounds = bounds.intersection(state.clip_bounds);
+        if bounds.is_empty() {
+            return;
+        }
+        let clip = state.clip_device;
+        let instance = Instance {
+            rect_local: [rect.left, rect.top, rect.right, rect.bottom],
+            clip_device: [clip.left, clip.top, clip.right, clip.bottom],
+            transform_id,
+            paint_id: paint.0,
+            clip_id: state.clip_id,
+            outer_id: shape.outer_id,
+            inner_id: shape.inner_id,
+        };
+        let batch = self.assign_batch(paint, paints, bounds, merge);
+        self.ordered.push(Placed {
+            instance,
+            batch,
+            #[cfg(test)]
+            bounds,
+        });
     }
 
     /// Finds the batch for a command and counts it in.
     ///
     /// The command may only join an older batch if it touches nothing in the
     /// batches it would jump over, so the picture looks as if drawn in order.
-    fn assign_batch(&mut self, blend: BlendMode, bounds: Rect, merge: bool) -> u32 {
+    fn assign_batch(&mut self, paint: PaintId, paints: &[Paint], bounds: Rect, merge: bool) -> u32 {
+        let blend = paints[paint.0 as usize].blend;
+        let image = image_of(paints, paint).map(Image::id);
         if merge {
             let recent = self.batches.iter_mut().enumerate().rev();
             for (index, batch) in recent.take(MAX_LOOKBACK) {
-                if batch.blend == blend {
+                let batch_image = batch.image.and_then(|id| image_of(paints, id));
+                let images_fit = match (batch_image, image) {
+                    (Some(a), Some(b)) => a.id() == b,
+                    _ => true,
+                };
+                if batch.blend == blend && images_fit {
                     batch.bounds = batch.bounds.union(bounds);
                     batch.instances.end += 1;
+                    if batch.image.is_none() && image.is_some() {
+                        batch.image = Some(paint);
+                    }
                     return index as u32;
                 }
                 if batch.bounds.intersects(bounds) {
@@ -149,6 +347,7 @@ impl Plan {
         }
         self.batches.push(Batch {
             blend,
+            image: image.map(|_| paint),
             instances: 0..1,
             bounds,
         });
@@ -167,22 +366,31 @@ impl Plan {
         }
         self.instances
             .resize(self.ordered.len(), Instance::zeroed());
-        for &(instance, batch) in &self.ordered {
-            let range = &mut self.batches[batch as usize].instances;
-            self.instances[range.end as usize] = instance;
+        for placed in &self.ordered {
+            let range = &mut self.batches[placed.batch as usize].instances;
+            self.instances[range.end as usize] = placed.instance;
             range.end += 1;
         }
     }
 }
 
+/// The image a paint reads from, if any.
+pub(crate) fn image_of(paints: &[Paint], id: PaintId) -> Option<&Image> {
+    match &paints[id.0 as usize].shader {
+        Shader::Image { image, .. } => Some(image),
+        _ => None,
+    }
+}
+
 fn prepare(transforms: &mut Vec<GpuTransform>, transform: Affine) -> Prepared {
-    let Some(units_per_pixel) = transform.local_units_per_pixel() else {
+    let Some(inverse) = transform.inverse() else {
         return Prepared::Unusable;
     };
-    let Affine { a, b, c, d, e, f } = transform;
+    let units_per_pixel = inverse.row_lengths();
     transforms.push(GpuTransform {
-        matrix: [a, b, c, d],
-        translation: [e, f],
+        matrix: [transform.a, transform.b, transform.c, transform.d],
+        inverse: [inverse.a, inverse.b, inverse.c, inverse.d],
+        translation: [transform.e, transform.f],
         units_per_pixel,
     });
     Prepared::Ready {
@@ -191,11 +399,132 @@ fn prepare(transforms: &mut Vec<GpuTransform>, transform: Affine) -> Prepared {
     }
 }
 
+fn gpu_rrect(rrect: &RRect) -> GpuRRect {
+    let rect = rrect.rect;
+    GpuRRect {
+        rect: [rect.left, rect.top, rect.right, rect.bottom],
+        radii_x: rrect.radii.map(|r| r.x),
+        radii_y: rrect.radii.map(|r| r.y),
+    }
+}
+
+/// Translates a paint, appending the stops of a gradient to `gpu_stops`.
+///
+/// Every gradient is reduced to a matrix into its own space, where it is always
+/// the same: linear runs along x from 0 to 1, radial is the unit circle, conic
+/// starts on the x axis.
+fn gpu_paint(paint: &Paint, gpu_stops: &mut Vec<GpuStop>) -> GpuPaint {
+    let base = GpuPaint {
+        color: [paint.alpha; 4],
+        ..Default::default()
+    };
+    let (gradient, stops) = match &paint.shader {
+        Shader::Solid(color) => {
+            return GpuPaint {
+                color: color.premultiplied().map(|v| v * paint.alpha),
+                ..base
+            };
+        }
+        Shader::Image {
+            source,
+            transform,
+            tile_x,
+            tile_y,
+            sampling,
+            ..
+        } => {
+            // The picture guarantees a usable transform.
+            let inverse = transform.inverse().unwrap_or_default();
+            return GpuPaint {
+                matrix: [inverse.a, inverse.b, inverse.c, inverse.d],
+                origin: [transform.e, transform.f],
+                kind: 4,
+                sampling: match sampling {
+                    Sampling::Nearest => 0,
+                    Sampling::Linear => 1,
+                },
+                source: [source.left, source.top, source.width(), source.height()]
+                    .map(|v| v as i32),
+                tile: [gpu_tile(*tile_x), gpu_tile(*tile_y)],
+                ..base
+            };
+        }
+        Shader::LinearGradient {
+            start,
+            end,
+            stops,
+            tile,
+        } => {
+            let dx = f64::from(end.x) - f64::from(start.x);
+            let dy = f64::from(end.y) - f64::from(start.y);
+            let squared = dx * dx + dy * dy;
+            let gradient = GpuPaint {
+                matrix: [(dx / squared) as f32, 0.0, (dy / squared) as f32, 0.0],
+                origin: [start.x, start.y],
+                kind: 1,
+                tile: [gpu_tile(*tile), 0],
+                ..base
+            };
+            (gradient, stops)
+        }
+        Shader::RadialGradient {
+            center,
+            radius,
+            stops,
+            tile,
+        } => {
+            let gradient = GpuPaint {
+                matrix: [1.0 / radius.x, 0.0, 0.0, 1.0 / radius.y],
+                origin: [center.x, center.y],
+                kind: 2,
+                tile: [gpu_tile(*tile), 0],
+                ..base
+            };
+            (gradient, stops)
+        }
+        Shader::ConicGradient {
+            center,
+            start_angle,
+            stops,
+        } => {
+            let Affine { a, b, c, d, .. } = Affine::rotate(-start_angle);
+            let gradient = GpuPaint {
+                matrix: [a, b, c, d],
+                origin: [center.x, center.y],
+                kind: 3,
+                ..base
+            };
+            (gradient, stops)
+        }
+        other => unimplemented!("{other:?}"),
+    };
+    let first_stop = gpu_stops.len() as u32;
+    gpu_stops.extend(stops.iter().map(|stop| GpuStop {
+        color: stop.color.premultiplied(),
+        offset: stop.offset,
+        padding: [0.0; 3],
+    }));
+    GpuPaint {
+        first_stop,
+        stop_count: stops.len() as u32,
+        ..gradient
+    }
+}
+
+fn gpu_tile(tile: TileMode) -> u32 {
+    match tile {
+        TileMode::Clamp => 0,
+        TileMode::Repeat => 1,
+        TileMode::Mirror => 2,
+        TileMode::Decal => 3,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::mem::offset_of;
 
-    use pwart_core::{Canvas, Color, Paint};
+    use pwart_core::{AlphaType, Canvas, Color};
     use pwart_testing::{random_picture, scenes};
 
     use super::*;
@@ -226,12 +555,22 @@ mod tests {
 
     #[test]
     fn layouts_match_wgsl() {
-        assert_eq!(offset_of!(GpuTransform, translation), 16);
-        assert_eq!(offset_of!(GpuTransform, units_per_pixel), 24);
-        assert_eq!(size_of::<GpuTransform>(), 32);
-        assert_eq!(offset_of!(Instance, transform_id), 16);
-        assert_eq!(offset_of!(Instance, paint_id), 20);
-        assert_eq!(size_of::<Instance>(), 24);
+        assert_eq!(offset_of!(GpuTransform, translation), 32);
+        assert_eq!(size_of::<GpuTransform>(), 48);
+        assert_eq!(size_of::<GpuRRect>(), 48);
+        assert_eq!(offset_of!(GpuClip, rrect_id), 32);
+        assert_eq!(size_of::<GpuClip>(), 48);
+        assert_eq!(offset_of!(GpuPaint, kind), 40);
+        assert_eq!(offset_of!(GpuPaint, source), 48);
+        assert_eq!(offset_of!(GpuPaint, tile), 64);
+        assert_eq!(offset_of!(GpuPaint, first_stop), 72);
+        assert_eq!(size_of::<GpuPaint>(), 80);
+        assert_eq!(offset_of!(GpuStop, offset), 16);
+        assert_eq!(size_of::<GpuStop>(), 32);
+        assert_eq!(offset_of!(Instance, clip_device), 16);
+        assert_eq!(offset_of!(Instance, transform_id), 32);
+        assert_eq!(offset_of!(Instance, inner_id), 48);
+        assert_eq!(size_of::<Instance>(), 52);
     }
 
     #[test]
@@ -323,25 +662,90 @@ mod tests {
             let merged = plan(&picture);
             merged_any |= merged.batches.len() < merged.ordered.len();
 
-            let bounds = |i: &Instance| {
-                let t = merged.transforms[i.transform_id as usize];
-                let [a, b, c, d] = t.matrix;
-                let [e, f] = t.translation;
-                let [left, top, right, bottom] = i.rect_local;
-                let [dx, dy] = t.units_per_pixel;
-                Affine::new(a, b, c, d, e, f)
-                    .map_rect_bounds(Rect::from_ltrb(left, top, right, bottom).outset(dx, dy))
-            };
-            let ordered = &merged.ordered;
-            for (i, (first, first_batch)) in ordered.iter().enumerate() {
-                for (second, second_batch) in &ordered[i + 1..] {
+            for (i, first) in merged.ordered.iter().enumerate() {
+                for second in &merged.ordered[i + 1..] {
                     assert!(
-                        first_batch <= second_batch || !bounds(first).intersects(bounds(second)),
-                        "seed {seed}: {first:?} is drawn after {second:?}"
+                        first.batch <= second.batch || !first.bounds.intersects(second.bounds),
+                        "seed {seed}: {:?} is drawn after {:?}",
+                        first.instance,
+                        second.instance
                     );
                 }
             }
         }
         assert!(merged_any);
+    }
+
+    fn image_paint() -> Paint {
+        let image = Image::from_rgba8(1, 1, vec![255; 4], AlphaType::Premultiplied).unwrap();
+        Paint::new(Shader::image(image))
+    }
+
+    #[test]
+    fn shapes_and_colors_do_not_split_batches() {
+        let plan = record(|c| {
+            c.draw_rect(square(0.0), &OVER);
+            c.draw_rrect(&RRect::uniform(square(5.0), 4.0), &OVER);
+            c.concat(Affine::rotate(0.1));
+            c.clip_rrect(&RRect::uniform(square(5.0), 4.0));
+            c.draw_rect(square(10.0), &image_paint());
+        });
+        assert_eq!(batch_sizes(&plan), [3]);
+        assert!(plan.batches[0].image.is_some());
+    }
+
+    #[test]
+    fn different_images_split_batches() {
+        let (a, b) = (image_paint(), image_paint());
+        let plan = record(|c| {
+            c.draw_rect(square(0.0), &a);
+            c.draw_rect(square(0.0), &b);
+            c.draw_rect(square(100.0), &a);
+            c.draw_rect(square(0.0), &a);
+        });
+        // The third jumps over the second batch. The fourth would hide it.
+        assert_eq!(batch_sizes(&plan), [2, 1, 1]);
+    }
+
+    #[test]
+    fn aligned_clips_merge_into_one_rect() {
+        let plan = record(|c| {
+            c.clip_rect(Rect::from_ltrb(10.0, 10.0, 90.0, 90.0));
+            c.concat(Affine::translate(5.0, 0.0));
+            c.clip_rect(Rect::from_ltrb(0.0, 20.0, 50.0, 200.0));
+            c.draw_rect(square(0.0), &OVER);
+        });
+        assert_eq!(plan.instances[0].clip_device, [10.0, 20.0, 55.0, 90.0]);
+        assert_eq!(plan.instances[0].clip_id, NONE);
+        assert!(plan.clips.is_empty());
+    }
+
+    #[test]
+    fn other_clips_form_a_chain_that_restore_unwinds() {
+        let rounded = RRect::uniform(Rect::from_ltrb(0.0, 0.0, 90.0, 90.0), 9.0);
+        let plan = record(|c| {
+            c.clip_rrect(&rounded);
+            c.with_save(|c| {
+                c.concat(Affine::rotate(0.1));
+                c.clip_rect(rounded.rect);
+                c.draw_rect(square(0.0), &OVER);
+            });
+            c.draw_rect(square(0.0), &OVER);
+        });
+        let ids: Vec<u32> = plan.instances.iter().map(|i| i.clip_id).collect();
+        assert_eq!(ids, [1, 0]);
+        assert_eq!(plan.clips[1].parent_id, 0);
+        assert_eq!(plan.clips[0].parent_id, NONE);
+    }
+
+    #[test]
+    fn commands_outside_the_clip_are_dropped() {
+        let plan = record(|c| {
+            c.clip_rrect(&RRect::uniform(square(0.0), 5.0));
+            c.draw_rect(square(100.0), &OVER);
+            c.clip_rect(square(200.0));
+            c.draw_rect(VIEWPORT, &OVER);
+        });
+        assert!(plan.instances.is_empty());
     }
 }

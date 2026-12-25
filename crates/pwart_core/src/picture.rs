@@ -1,12 +1,16 @@
 use std::sync::Arc;
 
-use crate::{Affine, Paint, Rect};
+use crate::{Affine, Paint, RRect, Rect};
 
 /// Index into [`Picture::paints`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PaintId(pub u32);
 
-/// One recorded command.
+/// Index into [`Picture::rrects`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RRectId(pub u32);
+
+/// One recorded command. Shapes that are drawn are finite and not empty.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Op {
@@ -14,9 +18,21 @@ pub enum Op {
     Restore,
     /// Applied inside the current transform.
     Concat(Affine),
-    /// The rect is finite and not empty.
+    /// Limits drawing to the inside of a rect. An empty rect hides everything.
+    ClipRect(Rect),
+    ClipRRect(RRectId),
     DrawRect {
         rect: Rect,
+        paint: PaintId,
+    },
+    DrawRRect {
+        rrect: RRectId,
+        paint: PaintId,
+    },
+    /// The area inside `outer` but not inside `inner`.
+    DrawDRRect {
+        outer: RRectId,
+        inner: RRectId,
         paint: PaintId,
     },
 }
@@ -28,20 +44,17 @@ pub struct Picture {
 }
 
 #[derive(Debug)]
-struct Inner {
-    cull_rect: Rect,
-    ops: Vec<Op>,
-    paints: Vec<Paint>,
+pub(crate) struct Inner {
+    pub cull_rect: Rect,
+    pub ops: Vec<Op>,
+    pub paints: Vec<Paint>,
+    pub rrects: Vec<RRect>,
 }
 
 impl Picture {
-    pub(crate) fn new(cull_rect: Rect, ops: Vec<Op>, paints: Vec<Paint>) -> Self {
+    pub(crate) fn new(inner: Inner) -> Self {
         Self {
-            inner: Arc::new(Inner {
-                cull_rect,
-                ops,
-                paints,
-            }),
+            inner: Arc::new(inner),
         }
     }
 
@@ -55,8 +68,15 @@ impl Picture {
         &self.inner.ops
     }
 
+    /// Gradients have at least two sorted stops, images a source of whole pixels
+    /// inside the image, and alpha is in `0..=1`.
     pub fn paints(&self) -> &[Paint] {
         &self.inner.paints
+    }
+
+    /// Finite, not empty, and with radii that fit.
+    pub fn rrects(&self) -> &[RRect] {
+        &self.inner.rrects
     }
 }
 

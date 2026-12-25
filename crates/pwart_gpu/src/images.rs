@@ -1,0 +1,132 @@
+use std::collections::HashMap;
+
+use pwart_core::{Image, WeakImage};
+
+use crate::Error;
+
+/// Textures for images, uploaded on first use and kept while the image lives.
+pub(crate) struct ImageCache {
+    layout: wgpu::BindGroupLayout,
+    /// Bound when a batch uses no image.
+    placeholder: wgpu::BindGroup,
+    entries: HashMap<u64, Entry>,
+}
+
+struct Entry {
+    image: WeakImage,
+    /// Keeps the texture alive.
+    bind_group: wgpu::BindGroup,
+}
+
+impl ImageCache {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("image"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    // The shader only uses `textureLoad`.
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let texture = create_texture(device, 1, 1);
+        Self {
+            placeholder: create_bind_group(device, &layout, &texture),
+            layout,
+            entries: HashMap::new(),
+        }
+    }
+
+    pub fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.layout
+    }
+
+    /// Frees the textures of images that no longer exist.
+    pub fn evict_dropped(&mut self) {
+        self.entries.retain(|_, entry| entry.image.is_alive());
+    }
+
+    pub fn ensure(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: &Image,
+    ) -> Result<(), Error> {
+        if self.entries.contains_key(&image.id()) {
+            return Ok(());
+        }
+        let (width, height) = (image.width(), image.height());
+        let max = device.limits().max_texture_dimension_2d;
+        if width > max || height > max {
+            return Err(Error::InvalidSize { width, height, max });
+        }
+        let texture = create_texture(device, width, height);
+        queue.write_texture(
+            texture.as_image_copy(),
+            image.pixels().data(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
+        let entry = Entry {
+            image: image.downgrade(),
+            bind_group: create_bind_group(device, &self.layout, &texture),
+        };
+        self.entries.insert(image.id(), entry);
+        Ok(())
+    }
+
+    /// The bind group of an image passed to `ensure` before.
+    pub fn bind_group(&self, image: Option<&Image>) -> &wgpu::BindGroup {
+        image
+            .and_then(|image| self.entries.get(&image.id()))
+            .map_or(&self.placeholder, |entry| &entry.bind_group)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+fn create_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("image"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn create_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    texture: &wgpu::Texture,
+) -> wgpu::BindGroup {
+    let view = texture.create_view(&Default::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("image"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    })
+}

@@ -62,31 +62,36 @@ Optimizations such as culling, batching and caching all need to see many command
 Each basic shape is one instance of a quad. Instances stay small and point into tables held in storage buffers:
 
 ```text
-instance:   bounds, corner radii, border width, transform_id, clip_id, paint_id, shape kind
-transforms: [Affine + local units per device pixel]
-clips:      [rrect + affine from device to the clip's local space]
-paints:     [color | gradient | image]
+instance:   rect, device clip rect, ids of: transform, paint, clip, outer rrect, inner rrect
+transforms: [Affine + its inverse + local units per device pixel]
+paints:     [color | gradient | image, reduced to a matrix into a canonical space]
+stops:      [color + offset]
+rrects:     [rect + 4 elliptical radii], used by shapes and by clips
+clips:      [rrect id + device-to-local transform + id of the parent clip]
 ```
 
-As a result, changing the transform, the color or an rrect clip does **not** break a batch. A batch breaks only when the pipeline, blend state, texture or render target changes.
+As a result, changing the transform, the color, the gradient, the shape or the clip does **not** break a batch. A batch breaks only when the blend state, the image or the render target changes. Shapes without an image fit into any batch.
+
+A gradient always looks the same in its canonical space: linear runs along x from 0 to 1, radial is the unit circle, conic starts on the x axis. The matrix takes care of the rest.
 
 ## Pipelines
 
 Keep the number of pipelines small and fixed:
 
-| Pipeline | Draws |
-|---|---|
-| `shape` | Rects, rrects, borders and box shadows, using SDFs |
-| `mask` | Glyphs and paths: quads that read coverage from the atlas |
-| `image` | Color images and emoji |
-| `composite` | Layer compositing and advanced blend modes |
-| `blur` | Gaussian blur along two axes |
+| Pipeline | Draws | Exists |
+|---|---|---|
+| `shape` | Rects, rrects and borders, filled with a color, a gradient or an image; later box shadows | yes |
+| `mask` | Glyphs and paths: quads that read coverage from the atlas | M3 |
+| `composite` | Layer compositing and advanced blend modes | M5 |
+| `blur` | Gaussian blur along two axes | M7 |
 
-Each pipeline has a few variants by blend state. All of them are created when the renderer is initialized, to avoid stutter from compiling shaders mid-run.
+Each pipeline has a few variants by blend state. All of them are created when the renderer is initialized, to avoid stutter from compiling shaders mid-run. Why `shape` handles all paints is in [D11](decisions.md#d11-one-shader-for-every-shape-and-paint).
 
 ## Antialiasing
 
-- **SDF shapes:** the fragment shader computes the distance to the edge in device pixels, then `coverage = clamp(0.5 - distance, 0, 1)`. The quad is expanded by one pixel so the edge is not cut off. When the transform has a non-uniform scale or skew, the distance must be divided by the length of the SDF's gradient; using the local distance directly makes edges too blurry or too hard. That length is computed once per transform on the CPU (`Affine::local_units_per_pixel`).
+- **SDF shapes:** the fragment shader computes the distance to the edge in device pixels, then `coverage = clamp(0.5 - distance, 0, 1)`. The quad is expanded by one pixel so the edge is not cut off. When the transform has a non-uniform scale or skew, the distance must be divided by the length of the SDF's gradient; using the local distance directly makes edges too blurry or too hard. That length is computed once per transform on the CPU (`Affine::row_lengths` of the inverse).
+- **Rounded corners** use `|p / radius| - 1`, which is zero on the ellipse, divided by the length of its gradient in device space. This is the exact distance for circles and a close estimate near the edge of any other ellipse. The result is combined with the rect formula below by taking the smaller coverage.
+- The fragment shader gets its local position by mapping the pixel center back through the inverse transform. Interpolating it across the quad loses precision when the shape is huge, as page backgrounds are.
 - **Plain rects** do better than a single distance: for each axis, take how much of a one-pixel interval lies between the two parallel edges, then multiply both axes. This is the exact area when the rect is axis-aligned, so a line 0.2 pixels wide gets 20% coverage instead of up to 60%. Under rotation it is an approximation, see [testing](testing.md#measured-accuracy).
 - **Paths and glyphs:** the CPU computes the exact covered area for each pixel.
 
@@ -111,13 +116,18 @@ Later, opaque shapes could be drawn front to back with a depth buffer to reduce 
 
 ## Clips
 
-The clip stack supports intersection only. When resolving, pick the cheapest option:
+The clip stack supports intersection only. When resolving:
 
-1. Rects that are axis-aligned in device space: merge them into one rect. If its edges fall on pixels, use the scissor or trim the quad.
-2. A single rrect or rotated rect: evaluate its SDF in the fragment shader through `clip_id`.
-3. Several rrects that cannot be merged, or arbitrary paths: rasterize a mask into the atlas and multiply the coverage.
+1. Rects that are axis-aligned in device space are merged into one device rect, stored in the instance.
+2. Every other rect or rrect becomes an entry in the `clips` table that points to the clip around it. The fragment shader walks this chain and multiplies the coverages. Any depth works, and changing clips does not break a batch.
+3. Arbitrary paths (M3): rasterize a mask into the atlas and multiply the coverage.
 
-Nested rrects are very common on the web, so the rect merging in step 1 deserves care.
+The bounds of all clips are intersected on the CPU as well. They cull commands that cannot be visible and keep batch bounds tight. See [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader) for the trade-off.
+
+## Images
+
+- `Image` stores premultiplied pixels and has a unique id. Its texture is uploaded when a visible command first uses it, and freed on the first frame after the last `Image` handle is gone.
+- Texels are read with `textureLoad` and filtered in the shader, see [D13](decisions.md#d13-filter-images-in-the-shader-instead-of-with-a-sampler).
 
 ## Paths
 

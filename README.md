@@ -4,7 +4,7 @@ A general-purpose, cross-platform 2D graphics library that runs on the GPU, writ
 
 It is meant for anything that draws in 2D: app UIs, editors, charts, 2D games, browsers. A custom browser is the first user and helps decide what gets built first, but the library knows nothing about HTML or CSS.
 
-> **Status: M1 is written.** `Canvas` and `Picture` can draw antialiased rects under any affine transform, on the GPU and on the CPU. Rounded corners, images, paths and text do not exist yet. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
+> **Status: M2 is written.** `Canvas` draws rounded rects, borders, gradients and images, with nested clips, under any affine transform, on the GPU and on the CPU. Paths, text, layers and shadows do not exist yet. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
 
 ## Goals
 
@@ -72,7 +72,7 @@ cargo run -p pwart_viewer
 Render a scene to a PNG without a window:
 
 ```bash
-cargo run -p pwart_viewer -- blend_plus --png out.png
+cargo run -p pwart_viewer -- card --png out.png
 ```
 
 Add `--cpu` to use the CPU reference renderer. An unknown scene name prints the list of scenes.

@@ -2,7 +2,9 @@
 
 use pwart_core::{Affine, Canvas, Color, Paint, Picture, Pixmap, Rect};
 use pwart_gpu::{Error, FrameStats, GpuContext, Offscreen, Renderer, RendererOptions, wgpu};
-use pwart_testing::{Tolerance, assert_images_match, difference, random_picture, scenes};
+use pwart_testing::{
+    Tolerance, assert_images_match, difference, random_picture, scenes, strange_picture,
+};
 
 const BLUE: Color = Color::new(0.0, 0.0, 1.0, 1.0);
 
@@ -123,10 +125,10 @@ fn ten_thousand_rects_take_one_draw_call() {
 
 #[test]
 fn oversized_pictures_are_an_error_and_the_renderer_survives() {
-    // Storage bindings are limited to 128 MiB by default: 4 Mi transforms.
+    // Storage bindings are limited to 128 MiB by default, and a transform takes 48 bytes.
     let mut gpu = Gpu::new();
     let limit = gpu.context.device.limits().max_storage_buffer_binding_size;
-    let count = limit / 32 + 1;
+    let count = limit / 48 + 1;
     let paint = Paint::fill(BLUE);
     let unit = Rect::from_ltrb(0.0, 0.0, 1.0, 1.0);
     let huge = record(|c| {
@@ -173,6 +175,14 @@ fn random_pictures_match_the_cpu() {
         assert_images_match(&format!("random-{seed}"), &expected, &actual, CPU_GPU);
     }
     println!("largest channel difference: {largest}");
+}
+
+#[test]
+fn strange_input_never_panics() {
+    let mut gpu = Gpu::new();
+    for seed in 0..300 {
+        gpu.render(&strange_picture(seed), 4, 4, Color::WHITE);
+    }
 }
 
 /// Measured below; see docs/testing.md.

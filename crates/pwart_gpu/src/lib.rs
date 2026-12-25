@@ -3,6 +3,7 @@
 mod buffer;
 mod context;
 mod error;
+mod images;
 mod offscreen;
 mod plan;
 mod renderer;

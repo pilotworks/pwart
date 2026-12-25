@@ -86,26 +86,40 @@ impl Affine {
             .fold(start, |r, p| r.union(Rect::from_ltrb(p.x, p.y, p.x, p.y)))
     }
 
-    /// How far local x and local y change per device pixel, moving
-    /// perpendicular to the local axis' edges: the length of each row of the
-    /// inverse matrix.
-    ///
-    /// Dividing a local distance to a vertical or horizontal edge by this gives
-    /// the distance in device pixels, whatever the scale or skew.
-    ///
-    /// `None` when the transform cannot be drawn with: not finite or singular.
-    pub fn local_units_per_pixel(self) -> Option<[f32; 2]> {
-        let det = self.determinant().abs();
+    /// True when axis-aligned rects stay axis-aligned: any mix of scaling,
+    /// mirroring, moving and quarter turns.
+    pub fn keeps_axis_alignment(self) -> bool {
+        (self.b == 0.0 && self.c == 0.0) || (self.a == 0.0 && self.d == 0.0)
+    }
+
+    /// `None` when nothing can be drawn with this transform: it is singular, not
+    /// finite, or so extreme that its inverse does not fit in `f32`.
+    pub fn inverse(self) -> Option<Self> {
+        let det = self.determinant();
         if !self.is_finite() || det == 0.0 {
             return None;
         }
-        let x = f64::from(self.c).hypot(f64::from(self.d)) / det;
-        let y = f64::from(self.a).hypot(f64::from(self.b)) / det;
-        let units = [x as f32, y as f32];
-        units
-            .iter()
-            .all(|v| v.is_finite() && *v > 0.0)
-            .then_some(units)
+        let [a, b, c, d, e, f] = [self.a, self.b, self.c, self.d, self.e, self.f].map(f64::from);
+        let inverse = Self {
+            a: (d / det) as f32,
+            b: (-b / det) as f32,
+            c: (-c / det) as f32,
+            d: (a / det) as f32,
+            e: ((c * f - d * e) / det) as f32,
+            f: ((b * e - a * f) / det) as f32,
+        };
+        let [x, y] = inverse.row_lengths();
+        (inverse.is_finite() && x.is_normal() && y.is_normal()).then_some(inverse)
+    }
+
+    /// Lengths of `(a, c)` and `(b, d)`.
+    ///
+    /// For the inverse of a drawing transform, this is how far local x and local
+    /// y change per device pixel, moving perpendicular to a vertical or
+    /// horizontal local edge. Dividing a local distance to such an edge by it
+    /// gives the distance in device pixels, whatever the scale or skew.
+    pub fn row_lengths(self) -> [f32; 2] {
+        [self.a.hypot(self.c), self.b.hypot(self.d)]
     }
 }
 
@@ -156,21 +170,37 @@ mod tests {
     }
 
     #[test]
-    fn units_per_pixel_inverts_scale_and_ignores_rotation() {
+    fn inverse_undoes_the_transform() {
+        let t = Affine::new(1.5, 0.3, -0.7, 2.0, 4.0, -9.0);
+        let p = Point::new(3.0, -5.0);
+        assert_near(t.inverse().unwrap().map_point(t.map_point(p)), p);
+    }
+
+    #[test]
+    fn inverse_row_lengths_are_local_units_per_pixel() {
         let t = Affine::scale(4.0, 0.5).then(Affine::rotate(0.7));
-        let [x, y] = t.local_units_per_pixel().unwrap();
+        let [x, y] = t.inverse().unwrap().row_lengths();
         assert!((x - 0.25).abs() < 1e-5 && (y - 2.0).abs() < 1e-5);
     }
 
     #[test]
-    fn unusable_transforms_have_no_units_per_pixel() {
+    fn unusable_transforms_have_no_inverse() {
         for t in [
             Affine::scale(0.0, 1.0),
             Affine::new(1.0, 2.0, 2.0, 4.0, 0.0, 0.0),
             Affine::translate(f32::NAN, 0.0),
             Affine::scale(f32::INFINITY, 1.0),
+            Affine::scale(1e-39, 1e-39),
         ] {
-            assert_eq!(t.local_units_per_pixel(), None, "{t:?}");
+            assert_eq!(t.inverse(), None, "{t:?}");
         }
+    }
+
+    #[test]
+    fn axis_alignment_survives_quarter_turns_only() {
+        assert!(Affine::scale(-2.0, 3.0).keeps_axis_alignment());
+        assert!(Affine::new(0.0, 1.0, -1.0, 0.0, 5.0, 5.0).keeps_axis_alignment());
+        assert!(!Affine::rotate(0.1).keeps_axis_alignment());
+        assert!(!Affine::skew(0.1, 0.0).keeps_axis_alignment());
     }
 }

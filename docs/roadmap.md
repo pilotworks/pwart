@@ -4,7 +4,7 @@ Milestones are ordered by dependency and carry no dates. A milestone is done whe
 
 **Write by hand** items are the core algorithms, written in this repo instead of taken from a library. Reading for each milestone is in [learning](learning.md).
 
-**Current:** M1 is written and passes on macOS. Its last criterion is open: CI has never run, because the repo has no remote yet. M2 is next.
+**Current:** M1 and M2 are written and pass on macOS. The last criterion of M1 is open: CI has never run, because the repo has no remote yet. M3 is next.
 
 ## Platform support
 
@@ -51,7 +51,7 @@ Rules that keep every platform possible from the start:
 
 - Rrects with separate radii per corner, `draw_drrect`, borders.
 - Linear, radial and conic gradients. Images and tile modes.
-- Rect clips and a single rrect clip.
+- Rect and rrect clips, nested to any depth.
 
 **Write by hand:** the rrect SDF and its AA, radius normalization, gradients.
 
@@ -61,7 +61,7 @@ Rules that keep every platform possible from the start:
 
 - `Path`, `PathBuilder`, quad and cubic flattening.
 - `NonZero` and `EvenOdd` fill with area coverage.
-- Mask atlas, path clips, nested rrect clips.
+- Mask atlas, path clips.
 
 **Write by hand:** flattening, coverage accumulation, the atlas packer.
 
@@ -113,6 +113,8 @@ A `font-rs`-style accumulation buffer sums signed areas, so it does not handle `
 
 - Measure first: CPU time per step, GPU timestamps, draw call count, upload volume.
 - Tile cache, damage tracking, scrolling without redrawing old content.
+- Mipmaps, so images shrunk to less than half their size stop skipping pixels.
+- Compare long clip chains with masks, see [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader).
 - Recovery after device loss.
 - iOS and Android. Mobile GPUs render in tiles, so switching render targets and reading the backdrop cost much more than on desktop.
 

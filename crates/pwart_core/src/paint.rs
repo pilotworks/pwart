@@ -1,10 +1,181 @@
-use crate::{Color, color::unit};
+use std::sync::Arc;
 
-/// Where the color of each pixel comes from. Gradients and images arrive in M2.
+use crate::{Affine, Color, Image, Point, Radius, Rect, color::unit};
+
+/// Gradients shorter than this have no usable direction or size.
+const MIN_GRADIENT_SIZE: f32 = 1e-6;
+
+/// One color of a gradient.
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stop {
+    /// Position along the gradient, `0..=1`.
+    pub offset: f32,
+    pub color: Color,
+}
+
+impl Stop {
+    pub const fn new(offset: f32, color: Color) -> Self {
+        Self { offset, color }
+    }
+}
+
+/// What a gradient or an image looks like outside its own area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TileMode {
+    /// The edge color continues forever.
+    #[default]
+    Clamp,
+    Repeat,
+    /// Repeats, flipping every other copy.
+    Mirror,
+    /// Transparent.
+    Decal,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sampling {
+    /// Hard-edged pixels.
+    Nearest,
+    /// Bilinear. There are no mipmaps yet, so shrinking an image to less than
+    /// half its size skips pixels.
+    #[default]
+    Linear,
+}
+
+/// Where the color of each pixel comes from.
+///
+/// Coordinates are in the local space of the draw call. Gradients interpolate
+/// premultiplied colors, as CSS does.
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Shader {
     Solid(Color),
+    LinearGradient {
+        start: Point,
+        end: Point,
+        stops: Arc<[Stop]>,
+        tile: TileMode,
+    },
+    RadialGradient {
+        center: Point,
+        radius: Radius,
+        stops: Arc<[Stop]>,
+        tile: TileMode,
+    },
+    /// Goes once around `center`, clockwise. Angles are in radians and 0 points
+    /// right.
+    ConicGradient {
+        center: Point,
+        start_angle: f32,
+        stops: Arc<[Stop]>,
+    },
+    Image {
+        image: Image,
+        /// The part of the image to use, in pixels. Rounded out to whole pixels
+        /// and limited to the image. Tiling repeats this part only.
+        source: Rect,
+        /// Maps image pixels to local space.
+        transform: Affine,
+        tile_x: TileMode,
+        tile_y: TileMode,
+        sampling: Sampling,
+    },
+}
+
+impl Shader {
+    /// The whole image at its natural size, with its corner at the origin.
+    pub fn image(image: Image) -> Self {
+        let source = Rect::from_ltrb(0.0, 0.0, image.width() as f32, image.height() as f32);
+        Self::Image {
+            image,
+            source,
+            transform: Affine::IDENTITY,
+            tile_x: TileMode::Clamp,
+            tile_y: TileMode::Clamp,
+            sampling: Sampling::default(),
+        }
+    }
+
+    /// Resolves the edge cases, so renderers only see shaders that have at least
+    /// two sorted stops, a usable size and a source inside the image.
+    ///
+    /// `None` means there is nothing to draw.
+    fn canonical(&self) -> Option<Self> {
+        let mut shader = self.clone();
+        let (is_finite, is_degenerate, stops) = match &mut shader {
+            Self::Solid(_) => return Some(shader),
+            Self::LinearGradient {
+                start, end, stops, ..
+            } => (
+                start.is_finite() && end.is_finite(),
+                (end.x - start.x).hypot(end.y - start.y) < MIN_GRADIENT_SIZE,
+                stops,
+            ),
+            Self::RadialGradient {
+                center,
+                radius,
+                stops,
+                ..
+            } => (
+                center.is_finite() && radius.x.is_finite() && radius.y.is_finite(),
+                radius.x < MIN_GRADIENT_SIZE || radius.y < MIN_GRADIENT_SIZE,
+                stops,
+            ),
+            Self::ConicGradient {
+                center,
+                start_angle,
+                stops,
+            } => (center.is_finite() && start_angle.is_finite(), false, stops),
+            Self::Image {
+                image,
+                source,
+                transform,
+                ..
+            } => {
+                let bounds = Rect::from_ltrb(0.0, 0.0, image.width() as f32, image.height() as f32);
+                if !source.is_finite() || source.is_empty() {
+                    return None;
+                }
+                *source = Rect::from_ltrb(
+                    source.left.floor(),
+                    source.top.floor(),
+                    source.right.ceil(),
+                    source.bottom.ceil(),
+                )
+                .intersection(bounds);
+                let is_usable = !source.is_empty() && transform.inverse().is_some();
+                return is_usable.then_some(shader);
+            }
+        };
+        let last = stops.last()?.color;
+        if !is_finite {
+            return None;
+        }
+        if is_degenerate || stops.len() == 1 {
+            return Some(Self::Solid(last));
+        }
+        if !is_sorted(stops) {
+            *stops = sorted(stops);
+        }
+        Some(shader)
+    }
+}
+
+fn is_sorted(stops: &[Stop]) -> bool {
+    let in_range = stops.iter().all(|s| (0.0..=1.0).contains(&s.offset));
+    in_range && stops.is_sorted_by(|a, b| a.offset <= b.offset)
+}
+
+/// Fixes offsets the way CSS does: none may be smaller than the one before it.
+fn sorted(stops: &[Stop]) -> Arc<[Stop]> {
+    let mut previous = 0.0;
+    stops
+        .iter()
+        .map(|stop| {
+            previous = unit(stop.offset).max(previous);
+            Stop::new(previous, stop.color)
+        })
+        .collect()
 }
 
 /// How a color is combined with what is already there. More modes arrive in M5.
@@ -17,7 +188,7 @@ pub enum BlendMode {
     Plus,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Paint {
     pub shader: Shader,
     /// Multiplied into the shader output.
@@ -27,8 +198,12 @@ pub struct Paint {
 
 impl Paint {
     pub const fn fill(color: Color) -> Self {
+        Self::new(Shader::Solid(color))
+    }
+
+    pub const fn new(shader: Shader) -> Self {
         Self {
-            shader: Shader::Solid(color),
+            shader,
             alpha: 1.0,
             blend: BlendMode::SrcOver,
         }
@@ -44,10 +219,72 @@ impl Paint {
         self
     }
 
-    /// Solid color with `alpha` applied, premultiplied.
-    pub fn premultiplied_color(&self) -> [f32; 4] {
-        let Shader::Solid(color) = self.shader;
-        let alpha = unit(self.alpha);
-        color.premultiplied().map(|v| v * alpha)
+    /// Resolves edge cases. `None` means there is nothing to draw.
+    pub(crate) fn canonical(&self) -> Option<Self> {
+        Some(Self {
+            shader: self.shader.canonical()?,
+            alpha: unit(self.alpha),
+            blend: self.blend,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AlphaType;
+
+    fn linear(end: Point, stops: &[(f32, Color)]) -> Shader {
+        Shader::LinearGradient {
+            start: Point::new(0.0, 0.0),
+            end,
+            stops: stops.iter().map(|(o, c)| Stop::new(*o, *c)).collect(),
+            tile: TileMode::Clamp,
+        }
+    }
+
+    const RIGHT: Point = Point::new(10.0, 0.0);
+    const TWO: [(f32, Color); 2] = [(0.0, Color::BLACK), (1.0, Color::WHITE)];
+
+    #[test]
+    fn gradients_without_a_choice_of_color_become_solid() {
+        let white = Some(Shader::Solid(Color::WHITE));
+        assert_eq!(linear(RIGHT, &[]).canonical(), None);
+        assert_eq!(linear(RIGHT, &[(0.3, Color::WHITE)]).canonical(), white);
+        assert_eq!(linear(Point::new(0.0, 0.0), &TWO).canonical(), white);
+    }
+
+    #[test]
+    fn gradients_with_bad_geometry_draw_nothing() {
+        assert_eq!(linear(Point::new(f32::NAN, 0.0), &TWO).canonical(), None);
+    }
+
+    #[test]
+    fn stops_are_clamped_and_never_go_back() {
+        let c = Color::BLACK;
+        let offsets = [(-1.0, c), (0.6, c), (0.2, c), (f32::NAN, c), (7.0, c)];
+        let Some(Shader::LinearGradient { stops, .. }) = linear(RIGHT, &offsets).canonical() else {
+            panic!("expected a gradient");
+        };
+        let offsets: Vec<f32> = stops.iter().map(|s| s.offset).collect();
+        assert_eq!(offsets, [0.0, 0.6, 0.6, 0.6, 1.0]);
+    }
+
+    #[test]
+    fn image_source_is_rounded_out_and_limited() {
+        let image = Image::from_rgba8(4, 4, vec![0; 64], AlphaType::Premultiplied).unwrap();
+        let with_source = |rect| {
+            let mut shader = Shader::image(image.clone());
+            if let Shader::Image { source, .. } = &mut shader {
+                *source = rect;
+            }
+            shader.canonical()
+        };
+        let Some(Shader::Image { source, .. }) = with_source(Rect::from_ltrb(1.5, -3.0, 2.5, 99.0))
+        else {
+            panic!("expected an image");
+        };
+        assert_eq!(source, Rect::from_ltrb(1.0, 0.0, 3.0, 4.0));
+        assert_eq!(with_source(Rect::from_ltrb(5.0, 0.0, 9.0, 4.0)), None);
     }
 }

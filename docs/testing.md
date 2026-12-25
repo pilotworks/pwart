@@ -32,17 +32,20 @@ On the same GPU, two ways of rendering the same `Picture` (with or without batch
 
 ## Measured accuracy
 
-Measured for M1 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
+Measured for M2 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
 
 | Comparison | Result |
 |---|---|
-| CPU vs GPU, 9 scenes at 1x and 1.5x | at most 1 per channel |
-| CPU vs GPU, 100 random pictures | at most 2 per channel |
+| CPU vs GPU, 23 scenes at 1x and 1.5x | at most 1 per channel |
+| CPU vs GPU, 100 random pictures | at most 1 per channel (2 in M1, with other pictures) |
 | With vs without batching, 100 random pictures | identical |
 | CPU vs exact area, axis-aligned rects | rounding only |
 | CPU vs exact area, 3000 rotated rects | at most 0.08 per pixel; no bias (0.002 pixels on average) |
+| CPU vs 32x32 supersampling, rounded corners under 6 transforms | at most 0.1 per pixel; at most 0.01 on average |
 
 The CPU and the GPU round to 8 bits after every blend, not always in the same direction, so stacks of translucent shapes can drift apart by more than 1.
+
+Where a color jumps, such as hard gradient stops or nearest sampling, rounding decides which side a pixel falls on. Two renderers may then disagree completely about that pixel. Random pictures avoid such jumps, and scenes place them away from pixel centers.
 
 ## Reference images
 

@@ -57,8 +57,13 @@ impl Renderer {
         let viewport = [size.width as f32, size.height as f32];
         let bounds = Rect::from_ltrb(0.0, 0.0, viewport[0], viewport[1]);
         self.plan.build(picture, bounds, self.merge_batches);
-        self.shape
-            .upload(&self.device, &self.queue, &self.plan, viewport)?;
+        self.shape.upload(
+            &self.device,
+            &self.queue,
+            &self.plan,
+            picture.paints(),
+            viewport,
+        )?;
 
         let load = match clear {
             Some(color) => {
@@ -86,7 +91,7 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            self.shape.draw(&mut pass, &self.plan);
+            self.shape.draw(&mut pass, &self.plan, picture);
         }
         self.queue.submit([encoder.finish()]);
         Ok(())
@@ -102,6 +107,7 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
+    use pwart_core::{AlphaType, Canvas, Image, Paint, Shader};
     use pwart_testing::{Tolerance, assert_images_match, random_picture};
 
     use super::*;
@@ -135,5 +141,29 @@ mod tests {
             assert_images_match(&name, &separate, &merged, Tolerance::EXACT);
         }
         assert!(saved_draw_calls > 0, "nothing was ever merged");
+    }
+
+    #[test]
+    fn textures_live_as_long_as_their_image() {
+        let gpu = GpuContext::headless().unwrap();
+        let options = RendererOptions {
+            target_format: Offscreen::FORMAT,
+        };
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, options).unwrap();
+        let target = Offscreen::new(&gpu.device, 8, 8).unwrap();
+        let area = Rect::from_ltrb(0.0, 0.0, 8.0, 8.0);
+
+        let image = Image::from_rgba8(1, 1, vec![255; 4], AlphaType::Premultiplied).unwrap();
+        let mut canvas = Canvas::new(area);
+        canvas.draw_rect(area, &Paint::new(Shader::image(image)));
+        let picture = canvas.finish();
+        for _ in 0..2 {
+            renderer.render(&picture, target.view(), None).unwrap();
+            assert_eq!(renderer.shape.cached_images(), 1);
+        }
+        drop(picture);
+        let empty = Canvas::new(area).finish();
+        renderer.render(&empty, target.view(), None).unwrap();
+        assert_eq!(renderer.shape.cached_images(), 0);
     }
 }

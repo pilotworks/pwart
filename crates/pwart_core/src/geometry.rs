@@ -8,6 +8,10 @@ impl Point {
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
 }
 
 /// Axis-aligned rectangle. Y points down.
@@ -38,6 +42,14 @@ impl Rect {
         !(self.left < self.right && self.top < self.bottom)
     }
 
+    pub fn width(self) -> f32 {
+        self.right - self.left
+    }
+
+    pub fn height(self) -> f32 {
+        self.bottom - self.top
+    }
+
     pub fn is_finite(self) -> bool {
         [self.left, self.top, self.right, self.bottom]
             .iter()
@@ -50,6 +62,16 @@ impl Rect {
             && other.left < self.right
             && self.top < other.bottom
             && other.top < self.bottom
+    }
+
+    /// The common area. Empty when the rects do not intersect.
+    pub fn intersection(self, other: Self) -> Self {
+        Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        }
     }
 
     /// Smallest rect containing both.

@@ -83,3 +83,29 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 **Why:** this has to be understood to write flattening and stroking, and the amount of code is small. `kurbo` may appear in `dev-dependencies` for cross-checking.
 
 **Revisit when:** the time spent fixing geometry bugs outweighs what is learned.
+
+## D11. One shader for every shape and paint
+
+**Why:** solid colors, gradients and images on rects, rrects and borders can all share a draw call, which matters more for typical pages than the cost of a few branches. It also keeps the number of pipelines fixed.
+
+**Cost:** every pixel runs through branches it does not need, and a longer shader is harder to optimize for the compiler.
+
+**Revisit when:** M8 measures fill rate as the bottleneck. The most likely split is a fast path for opaque, solid, unclipped rects.
+
+## D12. Nested clips form a chain in the shader
+
+**Considered:** supporting one rrect clip and rasterizing deeper nesting into a mask. That needs the mask atlas from M3, uploads whenever anything moves, and breaks batches when atlas pages change.
+
+**Why the chain:** it handles any depth exactly, with no texture and no extra pass.
+
+**Cost:** the cost per pixel grows with the depth, for every pixel under the clips. Pages rarely nest more than two or three rounded clips.
+
+**Revisit when:** M8 finds real pages with long chains.
+
+## D13. Filter images in the shader instead of with a sampler
+
+**Why:** tile modes can differ per axis and apply to any part of an image, without neighbors bleeding in. A sampler cannot do that for a part of a texture. Hardware also interpolates with low precision that differs between GPUs, while this matches the CPU renderer to within one unit.
+
+**Cost:** four texture reads per pixel instead of one, and no mipmaps for free.
+
+**Revisit when:** mipmaps are added in M8, or image-heavy pages are slow. A sampler could then handle the common case: a whole image with `Clamp`.

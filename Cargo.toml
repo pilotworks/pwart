@@ -24,3 +24,8 @@ winit = "0.30.13"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
+
+# The CPU renderer is far too slow without any optimization. Debug assertions
+# and overflow checks stay on.
+[profile.dev]
+opt-level = 1

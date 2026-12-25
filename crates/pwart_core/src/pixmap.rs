@@ -18,7 +18,9 @@ impl Pixmap {
 
     /// `None` when `data` does not hold exactly `width * height` pixels.
     pub fn from_premultiplied(width: u32, height: u32, data: Vec<u8>) -> Option<Self> {
-        (data.len() == byte_len(width, height)).then_some(Self {
+        // In u128, because huge sizes from untrusted input must not overflow.
+        let expected = u128::from(width) * u128::from(height) * 4;
+        (data.len() as u128 == expected).then_some(Self {
             width,
             height,
             data,

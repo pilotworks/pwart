@@ -1,6 +1,6 @@
 # API
 
-> **Design draft.** Implemented so far: `Point`, `Rect`, `Affine`, `Color`, `Pixmap`, `Picture`, both renderers, and on `Canvas` everything under State except `save_layer`, plus `draw_rect`. `Paint` has `shader` (only `Solid`), `alpha` and `blend` (only `SrcOver` and `Plus`). The other snippets below have not been compiled. Signatures may change during implementation; when they do, update this document in the same commit.
+> **Design draft, partly implemented.** Working as described: Geometry, Color, Image, Rendering, and on `Canvas` everything except `save_layer`, `clip_path`, `draw_path`, `draw_glyphs`, `draw_box_shadow` and `draw_picture`. `Paint` has no `style` and no `anti_alias` yet, and `blend` only offers `SrcOver` and `Plus`. Path and Text do not exist, and their snippets have not been compiled. Signatures may change during implementation; when they do, update this document in the same commit.
 
 ## Example
 
@@ -73,14 +73,21 @@ pub enum Shader {
     Solid(Color),
     LinearGradient { start: Point, end: Point, stops: Arc<[Stop]>, tile: TileMode },
     RadialGradient { center: Point, radius: Radius, stops: Arc<[Stop]>, tile: TileMode },
-    ConicGradient { center: Point, start_angle: f32, stops: Arc<[Stop]>, tile: TileMode },
-    Image { image: Image, transform: Affine, tile_x: TileMode, tile_y: TileMode, sampling: Sampling },
+    ConicGradient { center: Point, start_angle: f32, stops: Arc<[Stop]> },
+    Image { image: Image, source: Rect, transform: Affine, tile_x: TileMode, tile_y: TileMode, sampling: Sampling },
 }
+
+pub struct Stop { pub offset: f32, pub color: Color }
+pub enum TileMode { Clamp, Repeat, Mirror, Decal }   // Decal: transparent outside
+pub enum Sampling { Nearest, Linear }                // default: Linear
 ```
 
 - Gradients interpolate **premultiplied** colors, as in CSS. Otherwise, fading from an opaque color to `transparent` picks up a gray tint.
 - Shader coordinates are in local space at the time of drawing.
-- Angles are in radians. Angle 0 of `ConicGradient` points right and increases clockwise. CSS starts at the top, so the browser subtracts π/2.
+- Angles are in radians. Angle 0 of `ConicGradient` points right and increases clockwise. CSS starts at the top, so the browser subtracts π/2. It always covers exactly one turn, so there is no tile mode; for `repeating-conic-gradient` the browser repeats the stops.
+- Stop offsets are clamped to 0 to 1, and none may be smaller than the one before it, as in CSS. Stops sharing an offset make a hard edge.
+- `Shader::Image` tiles only the `source` part of the image, rounded out to whole pixels. `transform` maps image pixels to local space.
+- There are no mipmaps yet: an image shrunk to less than half its size skips pixels.
 
 ## Path
 
@@ -129,7 +136,9 @@ pub struct BoxShadow { pub offset: Point, pub blur_sigma: f32, pub spread: f32, 
 - The `cull_rect` passed to `Canvas::new` is a hint about the recorded area, not a clip.
 - `concat` applies the new transform **inside** the current one, like Skia and the HTML canvas.
 - `restore` restores both the transform and the clip; for `save_layer` it also composites the layer.
-- `draw_drrect` draws the area between two rrects, used for a `border` with the same color on all four sides.
+- Axis-aligned clip rects are intersected as geometry, so clipping twice along the same edge fades it only once. The coverage of all other clips is multiplied.
+- `draw_drrect` draws the coverage of `outer` minus that of `inner`, used for a `border` with the same color on all four sides. Nothing is left where the edges coincide, so a side may have zero width. An empty `inner` leaves no hole.
+- `draw_image` stretches `src`, in image pixels, over `dst`. Pixels outside `src` never bleed in. The shader of `paint` is ignored; its alpha and blend mode are used.
 - `blur_sigma` is the standard deviation. CSS `blur-radius` is twice the sigma, so the browser halves it.
 - `BoxShadow` does not draw the part under `shape` (or outside `shape` when `inset`), as in CSS.
 
@@ -156,7 +165,7 @@ pub struct GlyphRun {
 let image = Image::from_rgba8(width, height, pixels, AlphaType::Unpremultiplied)?;
 ```
 
-`Image` is immutable; upload happens on first render. Returns an error if the length of `pixels` does not match the size.
+`Image` is immutable; upload happens on first render. Returns an error if the length of `pixels` does not match the size, or if the image is empty. The renderer keeps the texture for as long as the image exists.
 
 ## Rendering
 
@@ -175,14 +184,16 @@ let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 
 | Input | Behavior |
 |---|---|
-| NaN or infinity in geometry | Skip the command |
+| NaN or infinity in geometry | Skip the command. Clip: the clip becomes empty |
 | NaN or infinity in a transform | Draw nothing until the matching `restore` |
-| Singular transform (determinant 0) | Draw nothing |
+| Singular transform (determinant 0) | Draw nothing. Clip: the clip becomes empty |
 | Rect with `left >= right` or `top >= bottom` | Fill: draw nothing. Clip: the clip becomes empty |
-| Negative radius | Treated as 0 |
+| Radius that is not positive in x or y | Square corner |
 | `alpha` outside 0 to 1 | Clamped to that range, NaN counts as 0 |
 | `Stroke.width <= 0` | Draw nothing. No implicit hairline as in Skia |
 | Gradient with no stops / one stop | Draw nothing / solid color |
+| Gradient with zero length or radius | Solid color of the last stop |
+| Image larger than the device allows | `render` returns an error |
 | Extra `restore` | Ignored, with a `debug_assert!` |
 | `save` without `restore` | Closed automatically by `finish` |
 

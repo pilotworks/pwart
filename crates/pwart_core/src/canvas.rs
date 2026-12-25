@@ -1,11 +1,14 @@
-use crate::{Affine, Op, Paint, PaintId, Picture, Rect};
+use crate::{
+    Affine, Image, Op, Paint, PaintId, Picture, RRect, RRectId, Rect, Sampling, Shader, TileMode,
+    picture::Inner,
+};
 
 /// Records drawing commands into a [`Picture`]. Never draws anything itself.
 #[derive(Debug)]
 pub struct Canvas {
-    cull_rect: Rect,
-    ops: Vec<Op>,
-    paints: Vec<Paint>,
+    recording: Inner,
+    /// The paint of the last command as it was passed in, to spot repeats.
+    last_paint: Option<Paint>,
     /// Number of `save` calls without a `restore` yet.
     depth: usize,
 }
@@ -13,9 +16,13 @@ pub struct Canvas {
 impl Canvas {
     pub fn new(cull_rect: Rect) -> Self {
         Self {
-            cull_rect,
-            ops: Vec::new(),
-            paints: Vec::new(),
+            recording: Inner {
+                cull_rect,
+                ops: Vec::new(),
+                paints: Vec::new(),
+                rrects: Vec::new(),
+            },
+            last_paint: None,
             depth: 0,
         }
     }
@@ -25,12 +32,12 @@ impl Canvas {
         while self.depth > 0 {
             self.restore();
         }
-        Picture::new(self.cull_rect, self.ops, self.paints)
+        Picture::new(self.recording)
     }
 
     pub fn save(&mut self) {
         self.depth += 1;
-        self.ops.push(Op::Save);
+        self.recording.ops.push(Op::Save);
     }
 
     /// Undoes every state change since the matching `save`.
@@ -38,7 +45,7 @@ impl Canvas {
         debug_assert!(self.depth > 0, "restore without a matching save");
         if self.depth > 0 {
             self.depth -= 1;
-            self.ops.push(Op::Restore);
+            self.recording.ops.push(Op::Restore);
         }
     }
 
@@ -56,23 +63,137 @@ impl Canvas {
     /// Applies `transform` inside the current one: it affects what is drawn
     /// next before all transforms that are already active.
     pub fn concat(&mut self, transform: Affine) {
-        self.ops.push(Op::Concat(transform));
+        self.recording.ops.push(Op::Concat(transform));
+    }
+
+    /// Limits everything drawn until the matching `restore` to `rect`.
+    ///
+    /// An empty rect, or one that is not finite, hides everything.
+    pub fn clip_rect(&mut self, rect: Rect) {
+        let is_usable = rect.is_finite() && !rect.is_empty();
+        let rect = if is_usable { rect } else { Rect::default() };
+        self.recording.ops.push(Op::ClipRect(rect));
+    }
+
+    /// Like [`clip_rect`](Self::clip_rect), with rounded corners.
+    pub fn clip_rrect(&mut self, rrect: &RRect) {
+        if rrect.is_rect() || !rrect.is_finite() || rrect.rect.is_empty() {
+            let is_usable = rrect.is_finite();
+            return self.clip_rect(if is_usable {
+                rrect.rect
+            } else {
+                Rect::default()
+            });
+        }
+        let id = self.add_rrect(rrect);
+        self.recording.ops.push(Op::ClipRRect(id));
     }
 
     pub fn draw_rect(&mut self, rect: Rect, paint: &Paint) {
         if rect.is_empty() || !rect.is_finite() {
             return;
         }
-        let paint = self.add_paint(paint);
-        self.ops.push(Op::DrawRect { rect, paint });
+        if let Some(paint) = self.add_paint(paint) {
+            self.recording.ops.push(Op::DrawRect { rect, paint });
+        }
     }
 
-    fn add_paint(&mut self, paint: &Paint) -> PaintId {
-        // Runs of the same paint are common; a full lookup is not worth it.
-        if self.paints.last() != Some(paint) {
-            self.paints.push(*paint);
+    pub fn draw_rrect(&mut self, rrect: &RRect, paint: &Paint) {
+        if rrect.rect.is_empty() || !rrect.is_finite() {
+            return;
         }
-        PaintId((self.paints.len() - 1) as u32)
+        if rrect.is_rect() {
+            return self.draw_rect(rrect.rect, paint);
+        }
+        if let Some(paint) = self.add_paint(paint) {
+            let rrect = self.add_rrect(rrect);
+            self.recording.ops.push(Op::DrawRRect { rrect, paint });
+        }
+    }
+
+    /// Draws the area inside `outer` but not inside `inner`, such as a border.
+    ///
+    /// An empty `inner` leaves no hole.
+    pub fn draw_drrect(&mut self, outer: &RRect, inner: &RRect, paint: &Paint) {
+        if outer.rect.is_empty() || !outer.is_finite() || !inner.is_finite() {
+            return;
+        }
+        if inner.rect.is_empty() {
+            return self.draw_rrect(outer, paint);
+        }
+        if let Some(paint) = self.add_paint(paint) {
+            let outer = self.add_rrect(outer);
+            let inner = self.add_rrect(inner);
+            self.recording.ops.push(Op::DrawDRRect {
+                outer,
+                inner,
+                paint,
+            });
+        }
+    }
+
+    /// Stretches the `src` part of an image, in pixels, over `dst`.
+    ///
+    /// Parts of `src` outside the image draw nothing. Pixels outside `src` never
+    /// bleed in. Uses the alpha and blend mode of `paint`, but not its shader.
+    pub fn draw_image(
+        &mut self,
+        image: &Image,
+        src: Rect,
+        dst: Rect,
+        sampling: Sampling,
+        paint: &Paint,
+    ) {
+        let is_usable = |r: Rect| r.is_finite() && !r.is_empty();
+        if !is_usable(src) || !is_usable(dst) {
+            return;
+        }
+        let transform = Affine::translate(-src.left, -src.top)
+            .then(Affine::scale(
+                dst.width() / src.width(),
+                dst.height() / src.height(),
+            ))
+            .then(Affine::translate(dst.left, dst.top));
+        let bounds = Rect::from_ltrb(0.0, 0.0, image.width() as f32, image.height() as f32);
+        let visible = src.intersection(bounds);
+        if visible.is_empty() {
+            return;
+        }
+        let dst = if visible == src {
+            dst
+        } else {
+            transform.map_rect_bounds(visible)
+        };
+        let shader = Shader::Image {
+            image: image.clone(),
+            source: visible,
+            transform,
+            tile_x: TileMode::Clamp,
+            tile_y: TileMode::Clamp,
+            sampling,
+        };
+        self.draw_rect(
+            dst,
+            &Paint {
+                shader,
+                ..paint.clone()
+            },
+        );
+    }
+
+    /// `None` when the paint draws nothing.
+    fn add_paint(&mut self, paint: &Paint) -> Option<PaintId> {
+        // Runs of the same paint are common; a full lookup is not worth it.
+        if self.last_paint.as_ref() != Some(paint) {
+            self.recording.paints.push(paint.canonical()?);
+            self.last_paint = Some(paint.clone());
+        }
+        Some(PaintId((self.recording.paints.len() - 1) as u32))
+    }
+
+    fn add_rrect(&mut self, rrect: &RRect) -> RRectId {
+        self.recording.rrects.push(rrect.normalized());
+        RRectId((self.recording.rrects.len() - 1) as u32)
     }
 }
 
@@ -133,5 +254,50 @@ mod tests {
         canvas.draw_rect(UNIT, &Paint::fill(Color::BLACK));
         canvas.draw_rect(UNIT, &Paint::fill(Color::WHITE));
         assert_eq!(canvas.finish().paints().len(), 2);
+    }
+
+    #[test]
+    fn square_rrects_are_recorded_as_rects() {
+        let mut canvas = Canvas::new(UNIT);
+        let square = RRect::uniform(UNIT, 0.0);
+        canvas.clip_rrect(&square);
+        canvas.draw_rrect(&square, &Paint::fill(Color::BLACK));
+        let picture = canvas.finish();
+        assert!(matches!(
+            picture.ops(),
+            [Op::ClipRect(_), Op::DrawRect { .. }]
+        ));
+        assert!(picture.rrects().is_empty());
+    }
+
+    #[test]
+    fn unusable_clips_hide_everything() {
+        let bad = Rect::from_ltrb(0.0, f32::NAN, 1.0, 1.0);
+        let inverted = Rect::from_ltrb(5.0, 0.0, 1.0, 1.0);
+        let mut canvas = Canvas::new(UNIT);
+        canvas.clip_rect(bad);
+        canvas.clip_rrect(&RRect::uniform(bad, 1.0));
+        canvas.clip_rrect(&RRect::uniform(inverted, 1.0));
+        for op in canvas.finish().ops() {
+            assert!(matches!(op, Op::ClipRect(r) if r.is_empty()), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn image_parts_outside_the_source_shrink_the_destination() {
+        let image = Image::from_rgba8(4, 4, vec![0; 64], crate::AlphaType::Premultiplied).unwrap();
+        let mut canvas = Canvas::new(UNIT);
+        canvas.draw_image(
+            &image,
+            Rect::from_ltrb(-4.0, 0.0, 4.0, 4.0),
+            Rect::from_ltrb(0.0, 0.0, 80.0, 40.0),
+            Sampling::Linear,
+            &Paint::fill(Color::BLACK),
+        );
+        let picture = canvas.finish();
+        let [Op::DrawRect { rect, .. }] = picture.ops() else {
+            panic!("expected one rect");
+        };
+        assert_eq!(*rect, Rect::from_ltrb(40.0, 0.0, 80.0, 40.0));
     }
 }
