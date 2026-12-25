@@ -32,11 +32,11 @@ On the same GPU, two ways of rendering the same `Picture` (with or without batch
 
 ## Measured accuracy
 
-Measured for M5 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
+Measured for M6 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
 
 | Comparison | Result |
 |---|---|
-| CPU vs GPU, 42 scenes at 1x and 1.5x | at most 1 per channel; 2 for blend modes, and 4 in `blend_groups`, see below |
+| CPU vs GPU, 49 scenes at 1x and 1.5x | at most 1 per channel; 2 for blend modes, and 4 in `blend_groups`, see below |
 | CPU vs GPU, 100 random pictures (in M3 once with 1500) | at most 2 per channel (1 before layers existed) |
 | With vs without batching, 100 random pictures | identical |
 | CPU vs exact area, axis-aligned rects | rounding only |
@@ -44,9 +44,12 @@ Measured for M5 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --w
 | CPU vs 32x32 supersampling, rounded corners under 6 transforms | at most 0.1 per pixel; at most 0.01 on average |
 | CPU vs 24x24 supersampling, 60 random paths | at most 0.032 per pixel, part of it from the sampling itself; at most 0.0004 on average |
 | Hostile input (NaN, infinities, huge values), 2000 pictures, and once 108,000 | no panics |
+| Hostile strokes and paths, once 2742 on their own | no panics; the slowest took 2.4 s, all but two less than 0.3 s |
 | Damaged fonts, 300, and once 60,000 | no panics |
 | Scrolling a page of text in 49 steps | no glyph rasterized again |
 | 24 blend modes vs `tiny-skia`, 4 vs the specification, 300 to 500 colors each | at most 2 per channel |
+| Round strokes vs their definition, 9 paths and 40 random curves | at most 0.05 per pixel, most of it from the 12x12 samples; no bias |
+| 200 random polylines vs `tiny-skia` | at most 53 of 255 in single pixels, because it samples coarsely; at most 0.16 of 255 on average |
 
 CPU and GPU share the rasterizer for path masks, so comparing them does not check the masks themselves. The supersampling tests do.
 
@@ -62,7 +65,8 @@ Where a color jumps, such as hard gradient stops or nearest sampling, rounding d
 ## Independent sources
 
 - Supersampling written inside the tests, for rounded corners and path fills. More precise than comparing with another rasterizer, which would have its own errors.
-- `tiny-skia` (dev-dependency) for blend modes, and for strokes in M6, where the right shape itself is up for interpretation. Its version 0.12 has a mistake in `Hue`, `Saturation`, `Color` and `Luminosity`: it does not cut off negative values. Those are checked against a literal transcription of the specification instead.
+- The definition of a round stroke: everything within half the width of the line. Checked by measuring distances, for curves with cusps, loops and turns tighter than the pen, and under transforms.
+- `tiny-skia` (dev-dependency) for blend modes, and for polylines with all joins, caps and dashes. Its version 0.12 has a mistake in `Hue`, `Saturation`, `Color` and `Luminosity`: it does not cut off negative values. Those are checked against a literal transcription of the specification instead.
 - Screenshots from a real browser for CSS features. For visual inspection only.
 
 ## Properties worth testing with random input

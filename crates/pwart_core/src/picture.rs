@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Affine, GlyphRun, LayerPaint, Paint, Path, Point, RRect, Rect};
+use crate::{Affine, GlyphRun, LayerPaint, Paint, Path, Point, RRect, Rect, Stroke};
 
 /// Index into [`Picture::paints`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +17,10 @@ pub struct PathId(pub u32);
 /// Index into [`Picture::glyph_runs`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlyphRunId(pub u32);
+
+/// Index into [`Picture::strokes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StrokeId(pub u32);
 
 /// One recorded command. Shapes that are drawn are finite and not empty.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,6 +55,8 @@ pub enum Op {
     },
     DrawPath {
         path: PathId,
+        /// `None` fills the path.
+        stroke: Option<StrokeId>,
         paint: PaintId,
     },
     /// Glyphs with an image are drawn as they are and only use the alpha and blend
@@ -58,6 +64,8 @@ pub enum Op {
     DrawGlyphs {
         run: GlyphRunId,
         origin: Point,
+        /// In local units, not in those of the font.
+        stroke: Option<StrokeId>,
         paint: PaintId,
     },
     /// The area inside `outer` but not inside `inner`.
@@ -82,6 +90,7 @@ pub(crate) struct Inner {
     pub rrects: Vec<RRect>,
     pub paths: Vec<Path>,
     pub glyph_runs: Vec<GlyphRun>,
+    pub strokes: Vec<Stroke>,
 }
 
 impl Picture {
@@ -103,9 +112,15 @@ impl Picture {
     }
 
     /// Gradients have at least two sorted stops, images a source of whole pixels
-    /// inside the image, and alpha is in `0..=1`.
+    /// inside the image, and alpha is in `0..=1`. The style is always `Fill`: strokes
+    /// are part of the commands.
     pub fn paints(&self) -> &[Paint] {
         &self.inner.paints
+    }
+
+    /// With a positive finite width, a miter limit of at least 1, and usable dashes.
+    pub fn strokes(&self) -> &[Stroke] {
+        &self.inner.strokes
     }
 
     /// Not empty, with a positive finite size. Single offsets may still be NaN.

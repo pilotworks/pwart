@@ -145,3 +145,13 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 **Cost:** soft edges inside a layer are rounded before blending. Modes that divide by small values, such as `ColorBurn`, `ColorDodge` and `Saturation`, magnify this to a few units.
 
 **Revisit when:** wide gamut or HDR is added in M10.
+
+## D18. Strokes are unions of pieces, not outlines
+
+**Considered:** offsetting the path to both sides and connecting the ends, as Skia and most others do. It produces fewer edges, but needs special cases for tight curves, cusps and joins on the inner side, and mistakes show up as spikes and holes.
+
+**Why pieces:** each one is simple and obviously right, and the rasterizer computes exact unions anyway.
+
+**Cost:** about three times as many edges to rasterize. The result is cached like any mask.
+
+**Revisit when:** strokes that change every frame show up in measurements, or when M9 moves paths to the GPU, where overlaps cost more.

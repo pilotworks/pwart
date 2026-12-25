@@ -1,6 +1,7 @@
 use crate::{
-    Affine, GlyphRun, GlyphRunId, Image, LayerPaint, Op, Paint, PaintId, Path, PathId, Picture,
-    Point, RRect, RRectId, Rect, Sampling, Shader, TileMode, picture::Inner,
+    Affine, FillRule, GlyphRun, GlyphRunId, Image, Join, LayerPaint, Op, Paint, PaintId, Path,
+    PathBuilder, PathId, Picture, Point, RRect, RRectId, Radius, Rect, Sampling, Shader, Stroke,
+    StrokeId, Style, TileMode, picture::Inner,
 };
 
 /// Records drawing commands into a [`Picture`]. Never draws anything itself.
@@ -23,6 +24,7 @@ impl Canvas {
                 rrects: Vec::new(),
                 paths: Vec::new(),
                 glyph_runs: Vec::new(),
+                strokes: Vec::new(),
             },
             last_paint: None,
             depth: 0,
@@ -142,6 +144,9 @@ impl Canvas {
         if rect.is_empty() || !rect.is_finite() {
             return;
         }
+        if let Style::Stroke(stroke) = &paint.style {
+            return self.stroke_rrect(&RRect::uniform(rect, 0.0), stroke, paint);
+        }
         if let Some(paint) = self.add_paint(paint) {
             self.recording.ops.push(Op::DrawRect { rect, paint });
         }
@@ -150,6 +155,9 @@ impl Canvas {
     pub fn draw_rrect(&mut self, rrect: &RRect, paint: &Paint) {
         if rrect.rect.is_empty() || !rrect.is_finite() {
             return;
+        }
+        if let Style::Stroke(stroke) = &paint.style {
+            return self.stroke_rrect(&rrect.normalized(), stroke, paint);
         }
         if rrect.is_rect() {
             return self.draw_rect(rrect.rect, paint);
@@ -160,14 +168,53 @@ impl Canvas {
         }
     }
 
-    /// Fills a path. Contours that are still open are closed with a line.
+    /// The result is a ring, which is much cheaper to draw than a path if it can
+    /// be described by two rounded rects.
+    fn stroke_rrect(&mut self, rrect: &RRect, stroke: &Stroke, paint: &Paint) {
+        let half = stroke.width / 2.0;
+        // The offset of an ellipse is not an ellipse, but that of a circle is a
+        // circle. Square corners stay square if they are allowed to be pointed.
+        let is_ring = rrect.radii.iter().all(|r| {
+            let is_square = r.x <= 0.0;
+            let stays_square = stroke.join == Join::Miter && stroke.miter_limit >= 1.5;
+            r.x == r.y && (!is_square || stays_square)
+        });
+        if !is_ring || stroke.dash.is_some() || stroke.canonical().is_none() {
+            return self.draw_path(&Path::from_rrect(rrect), paint);
+        }
+        let grown = |by: f32| {
+            let radii = rrect.radii.map(|r| {
+                let is_square = r.x <= 0.0;
+                Radius::circular(if is_square { 0.0 } else { (r.x + by).max(0.0) })
+            });
+            RRect::new(rrect.rect.outset(by, by), radii)
+        };
+        let paint = Paint {
+            style: Style::Fill,
+            ..paint.clone()
+        };
+        self.draw_drrect(&grown(half), &grown(-half), &paint);
+    }
+
+    /// Fills a path, or draws along it if the paint has a stroke. When filling,
+    /// contours that are still open are closed with a line.
+    ///
+    /// Contours without any length have no direction. Round and square caps still
+    /// draw a dot there, aligned with the axes.
     pub fn draw_path(&mut self, path: &Path, paint: &Paint) {
         if path.is_empty() || !path.is_finite() {
             return;
         }
+        let Some(stroke) = self.add_stroke(&paint.style) else {
+            return;
+        };
         if let Some(paint) = self.add_paint(paint) {
             let path = self.add_path(path);
-            self.recording.ops.push(Op::DrawPath { path, paint });
+            self.recording.ops.push(Op::DrawPath {
+                path,
+                stroke,
+                paint,
+            });
         }
     }
 
@@ -181,14 +228,20 @@ impl Canvas {
         if !is_usable || run.glyphs.is_empty() {
             return;
         }
+        let Some(stroke) = self.add_stroke(&paint.style) else {
+            return;
+        };
         if let Some(paint) = self.add_paint(paint) {
             if self.recording.glyph_runs.last() != Some(run) {
                 self.recording.glyph_runs.push(run.clone());
             }
             let run = GlyphRunId((self.recording.glyph_runs.len() - 1) as u32);
-            self.recording
-                .ops
-                .push(Op::DrawGlyphs { run, origin, paint });
+            self.recording.ops.push(Op::DrawGlyphs {
+                run,
+                origin,
+                stroke,
+                paint,
+            });
         }
     }
 
@@ -201,6 +254,11 @@ impl Canvas {
         }
         if inner.rect.is_empty() {
             return self.draw_rrect(outer, paint);
+        }
+        if let Style::Stroke(_) = paint.style {
+            let mut builder = PathBuilder::new();
+            builder.add_rrect(outer).add_rrect(inner);
+            return self.draw_path(&builder.finish(FillRule::EvenOdd), paint);
         }
         if let Some(paint) = self.add_paint(paint) {
             let outer = self.add_rrect(outer);
@@ -216,7 +274,8 @@ impl Canvas {
     /// Stretches the `src` part of an image, in pixels, over `dst`.
     ///
     /// Parts of `src` outside the image draw nothing. Pixels outside `src` never
-    /// bleed in. Uses the alpha and blend mode of `paint`, but not its shader.
+    /// bleed in. Uses the alpha and blend mode of `paint`, but not its shader
+    /// or style.
     pub fn draw_image(
         &mut self,
         image: &Image,
@@ -257,6 +316,7 @@ impl Canvas {
             dst,
             &Paint {
                 shader,
+                style: Style::Fill,
                 ..paint.clone()
             },
         );
@@ -270,6 +330,18 @@ impl Canvas {
             self.last_paint = Some(paint.clone());
         }
         Some(PaintId((self.recording.paints.len() - 1) as u32))
+    }
+
+    /// `None` when nothing is drawn, `Some(None)` for fills.
+    fn add_stroke(&mut self, style: &Style) -> Option<Option<StrokeId>> {
+        let Style::Stroke(stroke) = style else {
+            return Some(None);
+        };
+        let stroke = stroke.canonical()?;
+        if self.recording.strokes.last() != Some(&stroke) {
+            self.recording.strokes.push(stroke);
+        }
+        Some(Some(StrokeId((self.recording.strokes.len() - 1) as u32)))
     }
 
     fn add_path(&mut self, path: &Path) -> PathId {
@@ -387,5 +459,48 @@ mod tests {
             panic!("expected one rect");
         };
         assert_eq!(*rect, Rect::from_ltrb(40.0, 0.0, 80.0, 40.0));
+    }
+
+    #[test]
+    fn strokes_of_simple_boxes_become_rings() {
+        let rect = Rect::from_ltrb(10.0, 10.0, 50.0, 30.0);
+        let paint = |stroke| Paint::fill(Color::BLACK).with_stroke(stroke);
+        let ops = |rrect: RRect, stroke| {
+            let mut canvas = Canvas::new(UNIT);
+            canvas.draw_rrect(&rrect, &paint(stroke));
+            canvas.finish()
+        };
+        let sharp = RRect::uniform(rect, 0.0);
+        let round = RRect::uniform(rect, 6.0);
+        let picture = ops(round, Stroke::new(4.0));
+        assert!(matches!(picture.ops(), [Op::DrawDRRect { .. }]));
+        assert_eq!(
+            picture.rrects()[0],
+            RRect::uniform(rect.outset(2.0, 2.0), 8.0)
+        );
+        assert_eq!(
+            picture.rrects()[1],
+            RRect::uniform(rect.outset(-2.0, -2.0), 4.0)
+        );
+        // Wider than the box: no hole is left.
+        let picture = ops(sharp, Stroke::new(25.0));
+        assert!(matches!(picture.ops(), [Op::DrawRect { .. }]));
+        // These need the real thing.
+        let oval = RRect::new(rect, [Radius::new(9.0, 3.0); 4]);
+        for (rrect, stroke) in [
+            (sharp, Stroke::new(4.0).with_join(Join::Round)),
+            (round, Stroke::new(4.0).with_dash(&[3.0], 0.0)),
+            (oval, Stroke::new(4.0)),
+        ] {
+            let picture = ops(rrect, stroke);
+            assert!(matches!(
+                picture.ops(),
+                [Op::DrawPath {
+                    stroke: Some(_),
+                    ..
+                }]
+            ));
+        }
+        assert!(ops(sharp, Stroke::new(0.0)).ops().is_empty());
     }
 }

@@ -47,9 +47,7 @@ pub fn flatten(path: &Path, transform: Affine, mut line: impl FnMut(Vec2, Vec2))
             }
             PathElement::CubicTo(p1, p2, p3) => {
                 let (p0, p1, p2, p3) = (current, map(p1), map(p2), map(p3));
-                // At most `6 * bend / (8 * n * n)`, by the larger of both bends.
-                let largest = bend(p0, p1, p2).max(bend(p1, p2, p3));
-                let steps = step_count(largest * 0.75);
+                let steps = cubic_steps(p0, p1, p2, p3);
                 for i in 1..=steps {
                     let t = f64::from(i) / f64::from(steps);
                     let (a, b, c) = (lerp(p0, p1, t), lerp(p1, p2, t), lerp(p2, p3, t));
@@ -65,6 +63,22 @@ pub fn flatten(path: &Path, transform: Affine, mut line: impl FnMut(Vec2, Vec2))
         }
     }
     line(current, start);
+}
+
+/// Number of equal steps after which a transformed cubic is flat enough. The
+/// control points are in local space.
+pub(crate) fn curve_steps(curve: [Vec2; 4], transform: Affine) -> u32 {
+    let Affine { a, b, c, d, .. } = transform;
+    let [a, b, c, d] = [a, b, c, d].map(f64::from);
+    // Moving does not change how much a curve bends.
+    let [p0, p1, p2, p3] = curve.map(|[x, y]| [a * x + c * y, b * x + d * y]);
+    cubic_steps(p0, p1, p2, p3)
+}
+
+/// The error of `n` steps is at most `6 * bend / (8 * n * n)`, by the larger of
+/// both bends.
+fn cubic_steps(p0: Vec2, p1: Vec2, p2: Vec2, p3: Vec2) -> u32 {
+    step_count(bend(p0, p1, p2).max(bend(p1, p2, p3)) * 0.75)
 }
 
 /// Steps needed when a single one would be off by `error`.

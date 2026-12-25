@@ -13,6 +13,7 @@ mod path;
 mod picture;
 mod pixmap;
 mod rrect;
+mod stroke;
 
 pub use affine::Affine;
 pub use blend::BlendMode;
@@ -23,6 +24,7 @@ pub use geometry::{Point, Rect};
 pub use image::{AlphaType, Image, ImageError, WeakImage};
 pub use paint::{LayerPaint, Paint, Sampling, Shader, Stop, TileMode};
 pub use path::{FillRule, Path, PathBuilder, PathElement};
-pub use picture::{GlyphRunId, Op, PaintId, PathId, Picture, RRectId};
+pub use picture::{GlyphRunId, Op, PaintId, PathId, Picture, RRectId, StrokeId};
 pub use pixmap::Pixmap;
 pub use rrect::{RRect, Radius};
+pub use stroke::{Cap, Dash, Join, Stroke, Style};

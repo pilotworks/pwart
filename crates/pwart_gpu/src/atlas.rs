@@ -28,7 +28,7 @@ impl Atlas {
 
     /// Brings the texture up to date. Returns true when it was replaced, which
     /// invalidates every bind group using it.
-    pub fn sync<K: Copy + Eq + Hash>(
+    pub fn sync<K: Eq + Hash>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,

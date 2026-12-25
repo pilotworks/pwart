@@ -11,6 +11,7 @@ mod flatten;
 mod glyph;
 mod mask;
 mod shade;
+mod stroke;
 
 use std::{mem, rc::Rc};
 
@@ -18,9 +19,9 @@ use blend::{blend, to_u8};
 use coverage::{Bounds, Space, box_coverage, rrect_coverage};
 pub use flatten::{TOLERANCE, flatten};
 pub use glyph::{GlyphPlacement, image_alpha, place_glyphs};
-pub use mask::{PixelRect, fill_mask, path_bounds, snap_position};
+pub use mask::{PixelRect, path_bounds, path_mask, snap_position};
 use pwart_core::{
-    Affine, Color, LayerPaint, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader,
+    Affine, Color, LayerPaint, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader, Stroke, Style,
 };
 
 /// Draws `picture` on top of `clear`, or on transparent pixels when `None`.
@@ -34,9 +35,8 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
     let rrect = |id: pwart_core::RRectId| picture.rrects()[id.0 as usize];
     let square = |rect| RRect::uniform(rect, 0.0);
     let screen = PixelRect::round_out(0.0, 0.0, f64::from(width), f64::from(height));
-    let mask = |id: pwart_core::PathId, transform| {
-        Mask::new(&picture.paths()[id.0 as usize], transform, screen)
-    };
+    let path = |id: pwart_core::PathId| &picture.paths()[id.0 as usize];
+    let stroke = |id: Option<pwart_core::StrokeId>| id.map(|id| &picture.strokes()[id.0 as usize]);
     let everything = [0.0, 0.0, f64::from(width), f64::from(height)];
     let mut state = State {
         transform: Affine::IDENTITY,
@@ -93,26 +93,38 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
                 continue;
             }
             Op::ClipPath(id) => {
-                match mask(id, state.transform) {
+                match Mask::new(path(id), None, state.transform, screen) {
                     Some(mask) => state.clip.shapes.push(ClipShape::Mask(Rc::new(mask))),
                     None => state.clip.hide_all(),
                 }
                 continue;
             }
-            Op::DrawPath { path, paint } => {
-                if let Some(mask) = mask(path, state.transform) {
+            Op::DrawPath {
+                path: id,
+                stroke: pen,
+                paint,
+            } => {
+                let mask = Mask::new(path(id), stroke(pen), state.transform, screen);
+                if let Some(mask) = mask {
                     let paint = &picture.paints()[paint.0 as usize];
                     let shape = Shape::Mask(&mask);
                     fill(&mut pixmap, &shape, state.transform, &state.clip, paint);
                 }
                 continue;
             }
-            Op::DrawGlyphs { run, origin, paint } => {
+            Op::DrawGlyphs {
+                run,
+                origin,
+                stroke: pen,
+                paint,
+            } => {
                 let run = &picture.glyph_runs()[run.0 as usize];
+                // Glyphs are drawn in em units.
+                let pen = stroke(pen).map(|stroke| stroke.scaled(1.0 / run.size));
                 let paint = &picture.paints()[paint.0 as usize];
                 place_glyphs(run, origin, state.transform, |glyph| match glyph {
                     GlyphPlacement::Outline { path, transform } => {
-                        if let Some(mask) = Mask::new(&path, transform, screen) {
+                        if let Some(mask) = Mask::new(&path, pen.as_ref(), transform, screen) {
                             let shape = Shape::Mask(&mask);
                             fill(&mut pixmap, &shape, state.transform, &state.clip, paint);
                         }
@@ -128,6 +140,7 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
                             shader: Shader::image(image),
                             alpha: image_alpha(paint),
                             blend: paint.blend,
+                            style: Style::Fill,
                         };
                         fill(&mut pixmap, &shape, transform, &state.clip, &paint);
                     }
@@ -263,13 +276,18 @@ struct Mask {
 
 impl Mask {
     /// `None` when nothing is visible on screen.
-    fn new(path: &Path, transform: Affine, screen: PixelRect) -> Option<Self> {
+    fn new(
+        path: &Path,
+        stroke: Option<&Stroke>,
+        transform: Affine,
+        screen: PixelRect,
+    ) -> Option<Self> {
         transform.inverse()?;
         let transform = snap_position(transform);
-        let region = path_bounds(path, transform).intersection(screen);
+        let region = path_bounds(path, stroke, transform).intersection(screen);
         (!region.is_empty()).then(|| Self {
             region,
-            data: fill_mask(path, transform, region),
+            data: path_mask(path, stroke, transform, region),
         })
     }
 

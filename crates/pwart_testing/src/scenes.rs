@@ -3,8 +3,9 @@
 use std::sync::{Arc, OnceLock};
 
 use pwart_core::{
-    Affine, AlphaType, BlendMode, Canvas, Color, FillRule, Image, LayerPaint, Paint, Path,
-    PathBuilder, Picture, Point, RRect, Radius, Rect, Sampling, Shader, Stop, TileMode,
+    Affine, AlphaType, BlendMode, Canvas, Cap, Color, FillRule, Image, Join, LayerPaint, Paint,
+    Path, PathBuilder, Picture, Point, RRect, Radius, Rect, Sampling, Shader, Stop, Stroke,
+    TileMode,
 };
 
 pub const WIDTH: u32 = 400;
@@ -71,6 +72,13 @@ pub const ALL: &[Scene] = scenes![
     blend_porter_duff,
     blend_css,
     blend_groups,
+    stroke_joins,
+    stroke_curves,
+    stroke_dashes,
+    stroke_transformed,
+    stroke_boxes,
+    stroke_text,
+    chart,
     grid_10000,
 ];
 
@@ -1130,6 +1138,255 @@ fn blend_groups(c: &mut Canvas) {
             let layer = LayerPaint::new().with_blend(*mode).with_alpha(0.9);
             c.with_layer(None, &layer, |c| circles(c, 1.0));
         });
+    }
+}
+
+const JOINS: [Join; 3] = [Join::Miter, Join::Round, Join::Bevel];
+const CAPS: [Cap; 3] = [Cap::Butt, Cap::Round, Cap::Square];
+
+fn polyline(points: &[(f32, f32)]) -> Path {
+    let mut builder = PathBuilder::new();
+    for (x, y) in points {
+        builder.line_to(Point::new(*x, *y));
+    }
+    builder.finish(FillRule::NonZero)
+}
+
+/// Wide strokes, with the center line on top. Rows: joins and caps. The angles
+/// get sharper to the right, until the miter is cut off.
+fn stroke_joins(c: &mut Canvas) {
+    for (row, (join, cap)) in JOINS.into_iter().zip(CAPS).enumerate() {
+        let mut x = 45.0;
+        for half_width in [34.0, 24.0, 12.0, 6.0, 0.0] {
+            let y = 30.0 + 98.0 * row as f32;
+            let path = polyline(&[
+                (x - half_width, y + 50.0),
+                (x, y),
+                (x + half_width, y + 50.0),
+            ]);
+            let stroke = Stroke::new(17.0).with_join(join).with_cap(cap);
+            c.draw_path(
+                &path,
+                &Paint::fill(BLUE).with_alpha(0.8).with_stroke(stroke),
+            );
+            c.draw_path(&path, &Paint::fill(WHITE).with_stroke(Stroke::new(1.0)));
+            x += half_width + 44.0;
+        }
+        // Contours without length.
+        let stroke = Stroke::new(17.0).with_cap(cap);
+        let dot = polyline(&[(375.0, 55.0 + 98.0 * row as f32); 2]);
+        c.draw_path(&dot, &Paint::fill(RED).with_stroke(stroke));
+    }
+}
+
+/// Curves that are hard for strokers: a cusp, a loop, a turn much tighter than
+/// the pen, and a curve that goes back on itself.
+fn stroke_curves(c: &mut Canvas) {
+    let p = Point::new;
+    let curves = [
+        [p(0.0, 80.0), p(100.0, 0.0), p(0.0, 0.0), p(100.0, 80.0)],
+        [
+            p(10.0, 80.0),
+            p(160.0, -20.0),
+            p(-60.0, -20.0),
+            p(90.0, 80.0),
+        ],
+        [p(40.0, 10.0), p(48.0, 110.0), p(52.0, 110.0), p(60.0, 10.0)],
+        [p(10.0, 40.0), p(120.0, 40.0), p(120.0, 40.0), p(20.0, 40.0)],
+        [p(0.0, 60.0), p(40.0, -40.0), p(60.0, 140.0), p(100.0, 40.0)],
+    ];
+    for (i, [a, b, d, e]) in curves.into_iter().enumerate() {
+        let mut builder = PathBuilder::new();
+        builder.move_to(a).cubic_to(b, d, e);
+        let path = builder.finish(FillRule::NonZero);
+        for (row, width) in [2.0, 22.0].into_iter().enumerate() {
+            c.with_save(|c| {
+                let x = 12.0 + 78.0 * i as f32;
+                c.concat(
+                    Affine::scale(0.65, 1.0).then(Affine::translate(x, 30.0 + 140.0 * row as f32)),
+                );
+                let color = [BLUE, RED, GREEN][i % 3];
+                let paint = Paint::fill(color).with_alpha(0.6);
+                let stroke = Stroke::new(width).with_cap(CAPS[i % 3]);
+                c.draw_path(&path, &paint.with_stroke(stroke));
+            });
+        }
+    }
+}
+
+fn stroke_dashes(c: &mut Canvas) {
+    let patterns: [&[f32]; 6] = [
+        &[12.0, 6.0],
+        &[12.0],
+        &[20.0, 5.0, 5.0, 5.0],
+        &[0.0, 12.0],
+        &[1.0, 3.0],
+        &[30.0, 10.0, 5.0],
+    ];
+    for (i, lengths) in patterns.into_iter().enumerate() {
+        for (j, cap) in CAPS.into_iter().enumerate() {
+            let y = 14.0 + 21.0 * i as f32 + 7.0 * j as f32;
+            let stroke = Stroke::new(4.0).with_cap(cap).with_dash(lengths, 0.0);
+            let line = polyline(&[(10.0, y), (190.0, y)]);
+            c.draw_path(&line, &Paint::fill(BLUE).with_stroke(stroke));
+        }
+    }
+    // Around corners and curves, and across the start of closed contours.
+    let stroke = |offset| Stroke::new(8.0).with_dash(&[22.0, 12.0], offset);
+    let square = Rect::from_xywh(225.0, 20.0, 150.0, 100.0);
+    c.draw_rect(square, &Paint::fill(RED).with_stroke(stroke(11.0)));
+    let round = RRect::uniform(Rect::from_xywh(225.0, 160.0, 150.0, 110.0), 45.0);
+    let round_caps = Stroke::new(8.0)
+        .with_cap(Cap::Round)
+        .with_dash(&[0.0, 14.0], 0.0);
+    c.draw_rrect(&round, &Paint::fill(GREEN).with_stroke(round_caps));
+    c.concat(Affine::scale(85.0, 85.0).then(Affine::translate(100.0, 225.0)));
+    let thin = Stroke::new(4.0 / 85.0).with_dash(&[0.2, 0.08], 0.1);
+    let paint = Paint::fill(BLUE).with_stroke(thin.with_join(Join::Round));
+    c.draw_path(&star(FillRule::NonZero), &paint);
+}
+
+/// The pen is distorted together with the path.
+fn stroke_transformed(c: &mut Canvas) {
+    let transforms = [
+        Affine::IDENTITY,
+        Affine::scale(1.6, 0.4),
+        Affine::skew(0.9, 0.0),
+        Affine::scale(-0.4, 1.3).then(Affine::rotate(0.5)),
+        Affine::rotate(1.0),
+        Affine::scale(0.05, 1.2),
+    ];
+    for (i, transform) in transforms.into_iter().enumerate() {
+        let (column, row) = ((i % 3) as f32, (i / 3) as f32);
+        c.with_save(|c| {
+            c.concat(Affine::translate(70.3 + 130.0 * column, 80.6 + 140.0 * row));
+            c.concat(transform);
+            let stroke = Stroke::new(12.0)
+                .with_join(JOINS[i % 3])
+                .with_cap(Cap::Round);
+            c.draw_path(&heart(), &Paint::fill(BLUE).with_stroke(stroke));
+            let line = polyline(&[(-30.0, 35.0), (30.0, 35.0)]);
+            let stroke = Stroke::new(8.0).with_cap(Cap::Round);
+            c.draw_path(&line, &Paint::fill(RED).with_stroke(stroke));
+        });
+    }
+}
+
+/// Boxes that can be drawn as rings, and some that cannot. Columns get wider.
+fn stroke_boxes(c: &mut Canvas) {
+    let radii = [
+        [Radius::ZERO; 4],
+        [Radius::circular(12.0); 4],
+        [Radius::new(24.0, 10.0); 4],
+    ];
+    for (row, radii) in radii.into_iter().enumerate() {
+        for (column, width) in [0.5, 1.0, 4.0, 14.0, 60.0].into_iter().enumerate() {
+            let x = 15.0 + 77.0 * column as f32;
+            let rect = Rect::from_xywh(x, 20.0 + 95.0 * row as f32, 55.0, 60.0);
+            let join = JOINS[(row + column) % 3];
+            let paint = Paint::fill([BLUE, RED, GREEN][row]).with_alpha(0.7);
+            let stroke = Stroke::new(width).with_join(join);
+            c.draw_rrect(&RRect::new(rect, radii), &paint.with_stroke(stroke));
+        }
+    }
+}
+
+fn stroke_text(c: &mut Canvas) {
+    let word = shape(sans(), "Nét chữ", 95.0);
+    let colors = Shader::LinearGradient {
+        start: Point::new(10.0, 0.0),
+        end: Point::new(390.0, 0.0),
+        stops: stops(&RAINBOW[..3]),
+        tile: TileMode::Clamp,
+    };
+    let thin = Paint::new(colors).with_stroke(Stroke::new(2.0).with_join(Join::Round));
+    c.draw_glyphs(&word.run, Point::new(15.0, 95.0), &thin);
+    // An outline around filled text.
+    let outline = Stroke::new(9.0).with_join(Join::Round);
+    let origin = Point::new(15.0, 190.0);
+    c.draw_glyphs(&word.run, origin, &Paint::fill(BLUE).with_stroke(outline));
+    c.draw_glyphs(&word.run, origin, &Paint::fill(WHITE));
+    let dashes = Stroke::new(3.0).with_dash(&[6.0, 3.0], 0.0);
+    c.draw_glyphs(
+        &word.run,
+        Point::new(15.0, 280.0),
+        &Paint::fill(RED).with_stroke(dashes),
+    );
+}
+
+/// Nothing a browser would send: a check that the API suits other uses, too.
+fn chart(c: &mut Canvas) {
+    let gray = Color::from_rgba8(0x71, 0x71, 0x7a, 0xff);
+    let area = Rect::from_ltrb(45.0, 45.0, 385.0, 255.0);
+    c.draw_rect(Rect::from_ltrb(0.0, 0.0, 400.0, 300.0), &Paint::fill(WHITE));
+    text(
+        c,
+        45.0,
+        28.0,
+        15.0,
+        "Lượt truy cập trong tuần",
+        Color::BLACK,
+    );
+    let grid = Stroke::new(1.0).with_dash(&[3.0, 3.0], 0.0);
+    for i in 0..=4 {
+        let y = area.bottom - area.height() * i as f32 / 4.0;
+        let line = polyline(&[(area.left, y + 0.5), (area.right, y + 0.5)]);
+        c.draw_path(
+            &line,
+            &Paint::fill(gray).with_alpha(0.4).with_stroke(grid.clone()),
+        );
+        let label = shape(sans(), &format!("{}", i * 250), 10.0);
+        let origin = Point::new(area.left - 8.0 - label.advance, y + 3.5);
+        c.draw_glyphs(&label.run, origin, &Paint::fill(gray));
+    }
+    let days = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
+    let points: Vec<Point> = [0.35, 0.5, 0.42, 0.7, 0.62, 0.95, 0.8]
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let x = area.left + 20.0 + 50.0 * i as f32;
+            Point::new(x, area.bottom - area.height() * value)
+        })
+        .collect();
+    // A smooth line through all points.
+    let mut line = PathBuilder::new();
+    line.move_to(points[0]);
+    for pair in points.windows(2) {
+        let middle = (pair[0].x + pair[1].x) / 2.0;
+        line.cubic_to(
+            Point::new(middle, pair[0].y),
+            Point::new(middle, pair[1].y),
+            pair[1],
+        );
+    }
+    let mut below = line.clone();
+    below
+        .line_to(Point::new(points[6].x, area.bottom))
+        .line_to(Point::new(points[0].x, area.bottom))
+        .close();
+    let fade = Shader::LinearGradient {
+        start: Point::new(0.0, area.top),
+        end: Point::new(0.0, area.bottom),
+        stops: stops(&[
+            (0.0, Color::new(0.2, 0.4, 1.0, 0.35)),
+            (1.0, Color::TRANSPARENT),
+        ]),
+        tile: TileMode::Clamp,
+    };
+    c.draw_path(&below.finish(FillRule::NonZero), &Paint::new(fade));
+    let stroke = Stroke::new(3.0).with_join(Join::Round).with_cap(Cap::Round);
+    c.draw_path(
+        &line.finish(FillRule::NonZero),
+        &Paint::fill(BLUE).with_stroke(stroke),
+    );
+    for (point, day) in points.iter().zip(days) {
+        let dot = Rect::from_xywh(point.x - 4.5, point.y - 4.5, 9.0, 9.0);
+        let dot = RRect::uniform(dot, 4.5);
+        c.draw_rrect(&dot, &Paint::fill(WHITE));
+        c.draw_rrect(&dot, &Paint::fill(BLUE).with_stroke(Stroke::new(2.0)));
+        let label = shape(sans(), day, 11.0);
+        let origin = Point::new(point.x - label.advance / 2.0, area.bottom + 18.0);
+        c.draw_glyphs(&label.run, origin, &Paint::fill(gray));
     }
 }
 

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Affine, BlendMode, Color, Image, Point, Radius, Rect, color::unit};
+use crate::{Affine, BlendMode, Color, Image, Point, Radius, Rect, Stroke, Style, color::unit};
 
 /// Gradients shorter than this have no usable direction or size.
 const MIN_GRADIENT_SIZE: f32 = 1e-6;
@@ -184,6 +184,7 @@ pub struct Paint {
     /// Multiplied into the shader output.
     pub alpha: f32,
     pub blend: BlendMode,
+    pub style: Style,
 }
 
 impl Paint {
@@ -196,6 +197,7 @@ impl Paint {
             shader,
             alpha: 1.0,
             blend: BlendMode::SrcOver,
+            style: Style::Fill,
         }
     }
 
@@ -209,6 +211,11 @@ impl Paint {
         self
     }
 
+    pub fn with_stroke(mut self, stroke: Stroke) -> Self {
+        self.style = Style::Stroke(stroke);
+        self
+    }
+
     /// Resolves edge cases. `None` means there is nothing to draw.
     pub(crate) fn canonical(&self) -> Option<Self> {
         if self.blend == BlendMode::Dst {
@@ -218,6 +225,8 @@ impl Paint {
             shader: self.shader.canonical()?,
             alpha: unit(self.alpha),
             blend: self.blend,
+            // Recorded with the command instead.
+            style: Style::Fill,
         })
     }
 }

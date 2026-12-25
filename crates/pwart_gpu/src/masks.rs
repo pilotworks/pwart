@@ -1,7 +1,7 @@
 //! Finds or makes the coverage masks of paths. Glyphs are paths, too.
 
-use pwart_core::{Affine, Path, Rect};
-use pwart_raster::{PixelRect, fill_mask, path_bounds, snap_position};
+use pwart_core::{Affine, Cap, Join, Path, Rect, Stroke};
+use pwart_raster::{PixelRect, path_bounds, path_mask, snap_position};
 
 use crate::{
     Error,
@@ -22,13 +22,37 @@ pub(crate) struct PlacedMask {
 
 /// Everything the pixels of a mask depend on. Moving by whole pixels keeps all
 /// of it the same.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Hash)]
 pub(crate) struct MaskKey {
     path_id: u64,
+    stroke: Option<StrokeKey>,
     /// Bits of the matrix and of the fractional part of the translation.
     transform: [u32; 6],
     /// Relative to the whole part of the translation.
     region: PixelRect,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct StrokeKey {
+    join: Join,
+    cap: Cap,
+    /// Bits of the width, the miter limit, and the offset and lengths of dashes.
+    numbers: Vec<u32>,
+}
+
+impl StrokeKey {
+    fn new(stroke: &Stroke) -> Self {
+        let mut numbers = vec![stroke.width, stroke.miter_limit];
+        if let Some(dash) = &stroke.dash {
+            numbers.push(dash.offset);
+            numbers.extend(dash.lengths.iter());
+        }
+        Self {
+            join: stroke.join,
+            cap: stroke.cap,
+            numbers: numbers.into_iter().map(f32::to_bits).collect(),
+        }
+    }
 }
 
 pub(crate) struct MaskCache {
@@ -49,12 +73,13 @@ impl MaskCache {
         }
     }
 
-    /// Finds or makes the mask of a path. `None` when it is not visible.
+    /// Finds or makes the mask of a path, filled or with a stroke. `None` when it is not visible.
     ///
     /// `visible` is in device pixels and must be on the target.
     pub fn place(
         &mut self,
         path: &Path,
+        stroke: Option<&Stroke>,
         transform: Affine,
         visible: Rect,
     ) -> Result<Option<PlacedMask>, Error> {
@@ -73,7 +98,7 @@ impl MaskCache {
             f64::from(visible.right) - dx,
             f64::from(visible.bottom) - dy,
         );
-        let full = path_bounds(path, relative);
+        let full = path_bounds(path, stroke, relative);
         let shown = full.intersection(visible);
         if shown.is_empty() {
             return Ok(None);
@@ -84,13 +109,14 @@ impl MaskCache {
         let Affine { a, b, c, d, e, f } = relative;
         let key = MaskKey {
             path_id: path.id(),
+            stroke: stroke.map(StrokeKey::new),
             transform: [a, b, c, d, e, f].map(f32::to_bits),
             region,
         };
         let slot = self
             .slots
             .get_or_insert(key, region.width(), region.height(), || {
-                fill_mask(path, relative, region)
+                path_mask(path, stroke, relative, region)
             })?;
         let device = PixelRect::new(
             shift(region.left, dx),
@@ -135,7 +161,7 @@ mod tests {
         let mut cache = MaskCache::new(8192, 16);
         let path = triangle(50.0);
         let mut place = |x, y| {
-            let placed = cache.place(&path, Affine::translate(x, y), SCREEN);
+            let placed = cache.place(&path, None, Affine::translate(x, y), SCREEN);
             (placed.unwrap().unwrap(), cache.slots.misses)
         };
         let (first, _) = place(10.25, 20.5);
@@ -151,7 +177,7 @@ mod tests {
     fn large_paths_are_cut_to_the_visible_part() {
         let mut cache = MaskCache::new(8192, 16);
         let path = triangle(1e6);
-        let placed = cache.place(&path, Affine::translate(-300.0, 0.0), SCREEN);
+        let placed = cache.place(&path, None, Affine::translate(-300.0, 0.0), SCREEN);
         assert_eq!(
             placed.unwrap().unwrap().device,
             PixelRect::new(0, 0, 800, 600)
@@ -162,9 +188,36 @@ mod tests {
     fn invisible_paths_take_no_space() {
         let mut cache = MaskCache::new(8192, 16);
         for (x, y) in [(900.0, 0.0), (-60.0, 0.0), (0.0, 1e30), (-1e30, 0.0)] {
-            let placed = cache.place(&triangle(50.0), Affine::translate(x, y), SCREEN);
+            let placed = cache.place(&triangle(50.0), None, Affine::translate(x, y), SCREEN);
             assert_eq!(placed.unwrap(), None);
         }
         assert_eq!(cache.slots.page_count(), 0);
+    }
+
+    #[test]
+    fn every_property_of_a_stroke_needs_its_own_mask() {
+        let mut cache = MaskCache::new(8192, 16);
+        let path = triangle(50.0);
+        let base = Stroke::new(4.0);
+        let strokes = [
+            None,
+            Some(base.clone()),
+            Some(Stroke::new(5.0)),
+            Some(base.clone().with_join(Join::Round)),
+            Some(base.clone().with_cap(Cap::Round)),
+            Some(base.clone().with_miter_limit(1.0)),
+            Some(base.clone().with_dash(&[3.0, 3.0], 0.0)),
+            Some(base.clone().with_dash(&[3.0, 3.0], 1.0)),
+            Some(base.with_dash(&[3.0, 4.0], 0.0)),
+        ];
+        for _ in 0..2 {
+            for stroke in &strokes {
+                let transform = Affine::translate(20.0, 20.0);
+                cache
+                    .place(&path, stroke.as_ref(), transform, SCREEN)
+                    .unwrap();
+            }
+        }
+        assert_eq!(cache.slots.misses, strokes.len());
     }
 }

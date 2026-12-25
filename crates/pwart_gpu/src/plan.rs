@@ -5,7 +5,7 @@ use std::ops::Range;
 use bytemuck::{Pod, Zeroable};
 use pwart_core::{
     Affine, BlendMode, GlyphRun, Image, LayerPaint, Op, Paint, Path, Picture, Point, RRect,
-    RRectId, Rect, Sampling, Shader, TileMode,
+    RRectId, Rect, Sampling, Shader, Stroke, StrokeId, Style, TileMode,
 };
 
 use pwart_raster::{GlyphPlacement, image_alpha, place_glyphs};
@@ -255,6 +255,22 @@ struct Shape {
     inner_id: u32,
 }
 
+/// A path, or a line along it.
+#[derive(Clone, Copy)]
+struct OutlinePath<'a> {
+    path: &'a Path,
+    stroke: Option<&'a Stroke>,
+    /// Places the path. Colors follow the transform of the state instead.
+    to_device: Affine,
+}
+
+struct PlacedRun<'a> {
+    run: &'a GlyphRun,
+    origin: Point,
+    /// In em units.
+    stroke: Option<Stroke>,
+}
+
 /// What a paint means for batching.
 #[derive(Clone, Copy)]
 struct PaintUse {
@@ -326,6 +342,7 @@ impl Plan {
 
         let mut state = State::new(Affine::IDENTITY, viewport);
         let rrect = |id: RRectId| picture.rrects()[id.0 as usize].rect;
+        let stroke = |id: Option<StrokeId>| id.map(|id| &picture.strokes()[id.0 as usize]);
         // Counts the open saves inside a layer that cannot be seen.
         let mut hidden_depth = 0;
         // Set when the next command stands for a whole layer.
@@ -393,7 +410,11 @@ impl Plan {
                     self.clip_path(&mut state, path, &mut caches.masks)?;
                     continue;
                 }
-                Op::DrawPath { path, paint } => {
+                Op::DrawPath {
+                    path,
+                    stroke: pen,
+                    paint,
+                } => {
                     let path = &picture.paths()[path.0 as usize];
                     let mut paint = self.use_paint(paint.0, picture, &mut uses, caches)?;
                     if let Some(layer) = folded.take() {
@@ -401,14 +422,30 @@ impl Plan {
                     }
                     let to_device = state.transform;
                     let masks = &mut caches.masks;
-                    self.draw_path(&mut state, path, to_device, paint, masks, merge)?;
+                    let line = OutlinePath {
+                        path,
+                        stroke: stroke(pen),
+                        to_device,
+                    };
+                    self.draw_path(&mut state, line, paint, masks, merge)?;
                     continue;
                 }
-                Op::DrawGlyphs { run, origin, paint } => {
+                Op::DrawGlyphs {
+                    run,
+                    origin,
+                    stroke: pen,
+                    paint,
+                } => {
                     let run = &picture.glyph_runs()[run.0 as usize];
                     let used = self.use_paint(paint.0, picture, &mut uses, caches)?;
                     let paint = &picture.paints()[paint.0 as usize];
-                    self.draw_glyphs(&mut state, run, origin, paint, used, caches, merge)?;
+                    let glyphs = PlacedRun {
+                        run,
+                        origin,
+                        // Glyphs are drawn in em units.
+                        stroke: stroke(pen).map(|stroke| stroke.scaled(1.0 / run.size)),
+                    };
+                    self.draw_glyphs(&mut state, &glyphs, paint, used, caches, merge)?;
                     continue;
                 }
                 Op::DrawRect { rect, paint } => {
@@ -599,7 +636,12 @@ impl Plan {
         path: &Path,
         cache: &mut MaskCache,
     ) -> Result<(), Error> {
-        let Some((shape_id, bounds)) = self.mask(state, path, state.transform, cache)? else {
+        let outline = OutlinePath {
+            path,
+            stroke: None,
+            to_device: state.transform,
+        };
+        let Some((shape_id, bounds)) = self.mask(state, outline, cache)? else {
             state.hide_all();
             return Ok(());
         };
@@ -617,14 +659,18 @@ impl Plan {
     fn mask(
         &mut self,
         state: &State,
-        path: &Path,
-        to_device: Affine,
+        outline: OutlinePath<'_>,
         cache: &mut MaskCache,
     ) -> Result<Option<(u32, Rect)>, Error> {
+        let OutlinePath {
+            path,
+            stroke,
+            to_device,
+        } = outline;
         if state.clip_bounds.is_empty() || to_device.inverse().is_none() {
             return Ok(None);
         }
-        let Some(placed) = cache.place(path, to_device, state.clip_bounds)? else {
+        let Some(placed) = cache.place(path, stroke, to_device, state.clip_bounds)? else {
             return Ok(None);
         };
         let (device, slot) = (placed.device, placed.slot);
@@ -697,17 +743,15 @@ impl Plan {
         Ok(Some(BatchTexture::Image(index as u32)))
     }
 
-    /// `to_device` places the path. Colors still follow `state.transform`.
     fn draw_path(
         &mut self,
         state: &mut State,
-        path: &Path,
-        to_device: Affine,
+        outline: OutlinePath<'_>,
         paint: PaintUse,
         cache: &mut MaskCache,
         merge: bool,
     ) -> Result<(), Error> {
-        let Some((outer_id, bounds)) = self.mask(state, path, to_device, cache)? else {
+        let Some((outer_id, bounds)) = self.mask(state, outline, cache)? else {
             return Ok(());
         };
         let Some((transform_id, _)) = self.prepare(state) else {
@@ -722,26 +766,29 @@ impl Plan {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "passes on what `build` has")]
     fn draw_glyphs(
         &mut self,
         state: &mut State,
-        run: &GlyphRun,
-        origin: Point,
+        glyphs: &PlacedRun<'_>,
         paint: &Paint,
         used: PaintUse,
         caches: &mut Caches,
         merge: bool,
     ) -> Result<(), Error> {
         let mut result = Ok(());
-        place_glyphs(run, origin, state.transform, |glyph| {
+        place_glyphs(glyphs.run, glyphs.origin, state.transform, |glyph| {
             if result.is_err() {
                 return;
             }
             result = match glyph {
                 GlyphPlacement::Outline { path, transform } => {
                     let masks = &mut caches.masks;
-                    self.draw_path(state, &path, transform, used, masks, merge)
+                    let outline = OutlinePath {
+                        path: &path,
+                        stroke: glyphs.stroke.as_ref(),
+                        to_device: transform,
+                    };
+                    self.draw_path(state, outline, used, masks, merge)
                 }
                 GlyphPlacement::Image { image, transform } => {
                     self.draw_glyph_image(state, &image, transform, paint, caches, merge)
@@ -772,6 +819,7 @@ impl Plan {
             shader: Shader::image(image.clone()),
             alpha: image_alpha(paint),
             blend,
+            style: Style::Fill,
         };
         let id = self.paints.len() as u32;
         self.paints.push(gpu_paint(&paint, &mut self.stops));

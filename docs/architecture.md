@@ -132,7 +132,7 @@ The bounds of all clips are intersected on the CPU as well. They cull commands t
 
 Paths are rasterized into coverage masks on the CPU, placed in the atlas, and drawn as quads that read one texel per pixel. From M9 on, a compute shader may take over for paths that are large or change every frame. The CPU version remains the reference.
 
-**Flattening.** Curves become lines that stray at most 0.025 device pixels, so control points must be transformed first. Lines cut every bend slightly short, and a looser tolerance would visibly shrink small circles. Strokes (M6) are the opposite: build the outline in local space and then transform it, because a non-uniform scale distorts the pen.
+**Flattening.** Curves become lines that stray at most 0.025 device pixels, so control points must be transformed first. Lines cut every bend slightly short, and a looser tolerance would visibly shrink small circles.
 
 **Coverage.** Exact areas for any path, also when it crosses itself:
 
@@ -140,9 +140,21 @@ Paths are rasterized into coverage masks on the CPU, placed in the atlas, and dr
 2. Walk along that order and count windings. An edge matters only if the fill rule says that one side is inside and the other is not.
 3. Add the area to the right of each such edge, as differences between neighboring pixels. A running sum then gives the coverage of the row.
 
-Crossings are found by comparing the order at the top and at the bottom of a band: the first one is always between neighbors. Bands are never thinner than 1/1024 of a pixel, which bounds the work for hostile paths.
+Crossings are found by comparing the order at the top and at the bottom of a band: the first one is always between neighbors. Bands are never thinner than 1/1024 of a pixel, and corners are rounded to the same steps, so the number of bands per row is limited. With more than about a thousand edges in one row, bands get higher still. This bounds the work for hostile paths.
 
-**Cache.** A mask is found again by path id, fill rule, matrix, subpixel position and the rasterized region. Moving by whole pixels changes none of them. Paths up to 1024 pixels are rasterized as a whole, larger ones only where they are visible, which means that scrolling makes them again.
+**Cache.** A mask is found again by path id, fill rule, stroke, matrix, subpixel position and the rasterized region. Moving by whole pixels changes none of them. Paths up to 1024 pixels are rasterized as a whole, larger ones only where they are visible, which means that scrolling makes them again.
+
+## Strokes
+
+A stroke is turned into an area that the path rasterizer fills. The usual way is to trace its outline, which is hard to get right where the pen is wider than a curve is tight, and at cusps. Here, a stroke is instead put together from many small convex pieces: one for each bit of the line, one for each join and one for each cap. All pieces wind the same way, so the non-zero rule gives exactly their union, however they overlap. The rasterizer already handles overlaps, so nothing else is needed.
+
+- **Curves** are cut into bits that are flat enough and turn little enough for the round edge of the stroke to stay within the tolerance. Each bit covers the area between the pen at its beginning and at its end, at right angles to the true curve. Butt caps are therefore cut correctly, and wide strokes stay smooth.
+- **Tight turns.** On the inner side of a curve that is tighter than the pen, a piece folds over. Its two halves then wind in opposite ways and are drawn separately, or they would cancel out other pieces.
+- **Cusps.** A bit that still turns too much after ten halvings goes straight, with round joins at both ends.
+- **Space.** Pieces are made in local space and transformed last, because a non-uniform scale distorts the pen. Only the number of bits depends on the scale on screen. Flattening for fills is the other way round.
+- **Dashes** cut the list of bits by length, before any pieces are made.
+- **Hostile strokes.** Pieces outside of the visible region are left out before they cost anything. After half a million edges, round shapes become coarse.
+- **Boxes** are the most common strokes, and a stroke with circular or pointed corners is just the area between two rrects. The canvas records those as `DrawDRRect`, which needs no mask at all.
 
 ## Text
 

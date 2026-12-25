@@ -1,6 +1,6 @@
 # API
 
-> **Design draft, partly implemented.** Working as described: everything except, on `Canvas`, `draw_box_shadow` and `draw_picture`. `Paint` has no `style` and no `anti_alias` yet, and `LayerPaint` has no `filters`. Signatures may change during implementation; when they do, update this document in the same commit.
+> **Design draft, partly implemented.** Working as described: everything except, on `Canvas`, `draw_box_shadow` and `draw_picture`. `Paint` has no `anti_alias` yet, and `LayerPaint` has no `filters`. Signatures may change during implementation; when they do, update this document in the same commit.
 
 ## Example
 
@@ -69,6 +69,8 @@ pub struct Stroke {
     pub dash: Option<Dash>,
 }
 
+pub struct Dash { pub lengths: Arc<[f32]>, pub offset: f32 }
+
 pub enum Shader {
     Solid(Color),
     LinearGradient { start: Point, end: Point, stops: Arc<[Stop]>, tile: TileMode },
@@ -88,6 +90,21 @@ pub enum Sampling { Nearest, Linear }                // default: Linear
 - Stop offsets are clamped to 0 to 1, and none may be smaller than the one before it, as in CSS. Stops sharing an offset make a hard edge.
 - `Shader::Image` tiles only the `source` part of the image, rounded out to whole pixels. `transform` maps image pixels to local space.
 - There are no mipmaps yet: an image shrunk to less than half its size skips pixels.
+
+## Strokes
+
+```rust
+let stroke = Stroke::new(3.0).with_join(Join::Round).with_cap(Cap::Round);
+canvas.draw_path(&path, &Paint::fill(blue).with_stroke(stroke));
+```
+
+- The style of a paint applies to rects, rrects, paths and glyphs. Images ignore it.
+- The line is centered on the path. CSS borders lie inside of the box instead: use `draw_drrect` for them.
+- Width and dashes are in local units, for text as well. A non-uniform scale or skew distorts the pen together with the path.
+- `Miter` joins that would be longer than `miter_limit` times the width become `Bevel`.
+- Where a curve reverses at a cusp, the turn is always round, whatever the join.
+- Dashes begin anew with every contour and continue around corners. On closed contours, the last dash runs on into the first one. Dashes of length zero are dots with round or square caps, and invisible with butt caps.
+- A contour that never gets anywhere, such as a line to its own start, is a dot in the same way.
 
 ## Blend modes
 
@@ -213,7 +230,11 @@ let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 | Rect with `left >= right` or `top >= bottom` | Fill: draw nothing. Clip: the clip becomes empty |
 | Radius that is not positive in x or y | Square corner |
 | `alpha` outside 0 to 1 | Clamped to that range, NaN counts as 0 |
-| `Stroke.width <= 0` | Draw nothing. No implicit hairline as in Skia |
+| `Stroke.width` that is not positive or not finite | Draw nothing. No implicit hairline as in Skia |
+| `miter_limit` below 1 or NaN | Treated as 1 |
+| Dash lengths that are negative, not finite, or all zero | Solid line |
+| Odd number of dash lengths | The pattern is repeated once |
+| More than 100,000 dashes and gaps in a contour | Solid line |
 | Gradient with no stops / one stop | Draw nothing / solid color |
 | Gradient with zero length or radius | Solid color of the last stop |
 | Image larger than the device allows | `render` returns an error |

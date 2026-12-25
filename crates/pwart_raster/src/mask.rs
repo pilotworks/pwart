@@ -6,13 +6,23 @@
 //! counting windings along it tells which edges really separate inside from
 //! outside. Only those contribute area.
 
-use pwart_core::{Affine, FillRule, Path};
+use pwart_core::{Affine, Cap, FillRule, Join, Path, Stroke};
 
-use crate::flatten::flatten;
+use crate::{flatten::flatten, stroke::stroke_lines};
 
 /// Bands are at least this high, in pixels. Edges that cross inside a thinner
 /// band are so close together that their order there makes no visible difference.
 const MIN_BAND: f64 = 1.0 / 1024.0;
+
+/// Bands times edges in a row of pixels. With more than about a thousand edges
+/// across a single row, bands become higher, so that hostile paths do not take
+/// forever. Whatever that many edges look like, it is not a clean shape.
+const MAX_ROW_WORK: f64 = 1e6;
+
+/// Edges begin and end at multiples of this. That limits how many bands a row can
+/// have, however many edges end in it. Corners move by at most half as much, which
+/// is an eighth of a step of an 8-bit mask.
+const Y_STEP: f64 = MIN_BAND;
 
 /// Block of whole device pixels. `right` and `bottom` are exclusive.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -85,9 +95,9 @@ pub fn snap_position(transform: Affine) -> Affine {
     }
 }
 
-/// Pixels a transformed path may touch. Based on control points, so it can be
-/// larger than needed.
-pub fn path_bounds(path: &Path, transform: Affine) -> PixelRect {
+/// Pixels a transformed path may touch, filled or with a stroke. Based on control
+/// points, so it can be larger than needed.
+pub fn path_bounds(path: &Path, stroke: Option<&Stroke>, transform: Affine) -> PixelRect {
     use pwart_core::PathElement::*;
 
     let Affine { a, b, c, d, e, f } = transform;
@@ -112,17 +122,50 @@ pub fn path_bounds(path: &Path, transform: Affine) -> PixelRect {
             Close => {}
         }
     }
-    PixelRect::round_out(min[0], min[1], max[0], max[1])
+    // How far the pen reaches from the line, in local units.
+    let reach = stroke.map_or(0.0, |stroke| {
+        let miter = match stroke.join {
+            Join::Miter => f64::from(stroke.miter_limit),
+            _ => 1.0,
+        };
+        let cap: f64 = if stroke.cap == Cap::Square { 2.0 } else { 1.0 };
+        f64::from(stroke.width) / 2.0 * miter.max(cap.sqrt())
+    });
+    // A circle of that size becomes an ellipse with this extent.
+    let (dx, dy) = (reach * a.hypot(c), reach * b.hypot(d));
+    PixelRect::round_out(min[0] - dx, min[1] - dy, max[0] + dx, max[1] + dy)
 }
 
-/// Coverage of every pixel in `region`, 0 to 255, row by row.
-pub fn fill_mask(path: &Path, transform: Affine, region: PixelRect) -> Vec<u8> {
+/// Coverage of every pixel in `region`, 0 to 255, row by row. Fills the path, or
+/// draws a stroke along it.
+pub fn path_mask(
+    path: &Path,
+    stroke: Option<&Stroke>,
+    transform: Affine,
+    region: PixelRect,
+) -> Vec<u8> {
+    match stroke {
+        None => fill_lines(region, path.fill_rule(), |line| {
+            flatten(path, transform, line);
+        }),
+        Some(stroke) => fill_lines(region, FillRule::NonZero, |line| {
+            stroke_lines(path, stroke, transform, region, line);
+        }),
+    }
+}
+
+/// `lines` passes every edge of the area to the function it is given.
+fn fill_lines(
+    region: PixelRect,
+    rule: FillRule,
+    lines: impl FnOnce(&mut dyn FnMut([f64; 2], [f64; 2])),
+) -> Vec<u8> {
     let (width, height) = (region.width() as usize, region.height() as usize);
     let mut mask = vec![0; width * height];
     if mask.is_empty() {
         return mask;
     }
-    let edges = collect_edges(path, transform, region);
+    let edges = collect_edges(region, lines);
 
     let mut next = 0;
     let mut active: Vec<Edge> = Vec::new();
@@ -160,7 +203,7 @@ pub fn fill_mask(path: &Path, transform: Affine, region: PixelRect) -> Vec<u8> {
                 x_top: edge.x_at(pair[0]),
                 x_bottom: edge.x_at(pair[1]),
             }));
-            fill_band(&mut band, pair[0], pair[1], path.fill_rule(), &mut areas);
+            fill_band(&mut band, pair[0], pair[1], rule, &mut areas);
         }
 
         let mut coverage = 0.0;
@@ -193,12 +236,17 @@ impl Edge {
 }
 
 /// Edges that matter inside `region`, relative to its corner, sorted by `y0`.
-fn collect_edges(path: &Path, transform: Affine, region: PixelRect) -> Vec<Edge> {
+fn collect_edges(
+    region: PixelRect,
+    lines: impl FnOnce(&mut dyn FnMut([f64; 2], [f64; 2])),
+) -> Vec<Edge> {
     let (left, top) = (f64::from(region.left), f64::from(region.top));
     let (width, height) = (f64::from(region.width()), f64::from(region.height()));
     let mut edges = Vec::new();
-    flatten(path, transform, |a, b| {
-        let (a, b) = ([a[0] - left, a[1] - top], [b[0] - left, b[1] - top]);
+    lines(&mut |a, b| {
+        // Corners shared by two edges must stay shared, so all are rounded alike.
+        let place = |[x, y]: [f64; 2]| [x - left, ((y - top) / Y_STEP).round() * Y_STEP];
+        let (a, b) = (place(a), place(b));
         let (upper, lower, winding) = if a[1] < b[1] { (a, b, 1) } else { (b, a, -1) };
         let is_visible = upper[1] < lower[1] && lower[1] > 0.0 && upper[1] < height;
         // Edges on the right only affect pixels even further right. Edges on the
@@ -227,6 +275,7 @@ struct BandEdge {
 /// Adds the area of a band that all `edges` span from `top` to `bottom`.
 fn fill_band(edges: &mut [BandEdge], mut top: f64, bottom: f64, rule: FillRule, areas: &mut [f64]) {
     let end = bottom;
+    let min_band = MIN_BAND.max(edges.len() as f64 / MAX_ROW_WORK);
     while top < end {
         edges.sort_unstable_by(|a, b| {
             let by_top = a.x_top.total_cmp(&b.x_top);
@@ -242,7 +291,7 @@ fn fill_band(edges: &mut [BandEdge], mut top: f64, bottom: f64, rule: FillRule, 
                 bottom = bottom.min(crossing);
             }
         }
-        bottom = bottom.max(top + MIN_BAND).min(end);
+        bottom = bottom.max(top + min_band).min(end);
         for edge in &mut *edges {
             edge.x_bottom = edge.edge.x_at(bottom);
         }

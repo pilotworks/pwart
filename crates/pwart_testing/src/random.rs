@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use pwart_core::{
-    Affine, BlendMode, Canvas, Color, FillRule, GlyphRun, LayerPaint, Paint, Path, PathBuilder,
-    Picture, Point, PositionedGlyph, RRect, Radius, Rect, Sampling, Shader, Stop, TileMode,
+    Affine, BlendMode, Canvas, Cap, Color, FillRule, GlyphRun, Join, LayerPaint, Paint, Path,
+    PathBuilder, Picture, Point, PositionedGlyph, RRect, Radius, Rect, Sampling, Shader, Stop,
+    Stroke, TileMode,
 };
 
 use crate::{
@@ -242,7 +243,26 @@ fn random_paint(random: &mut Random, width: f32, height: f32) -> Paint {
         _ => Shader::Solid(first),
     };
     let blend = random_blend(random);
-    Paint::new(shader).with_blend(blend)
+    let paint = Paint::new(shader).with_blend(blend);
+    if random.one_in(4) {
+        paint.with_stroke(random_stroke(random))
+    } else {
+        paint
+    }
+}
+
+fn random_stroke(random: &mut Random) -> Stroke {
+    let join = [Join::Miter, Join::Round, Join::Bevel][(random.next_u64() % 3) as usize];
+    let cap = [Cap::Butt, Cap::Round, Cap::Square][(random.next_u64() % 3) as usize];
+    let stroke = Stroke::new(random.range(0.3, 12.0))
+        .with_join(join)
+        .with_cap(cap);
+    if random.one_in(3) {
+        let lengths = [0; 3].map(|_| random.range(0.0, 20.0));
+        stroke.with_dash(&lengths, random.range(-20.0, 20.0))
+    } else {
+        stroke
+    }
 }
 
 /// Mostly the usual mode. Leaves out modes that magnify the rounding errors of
@@ -338,6 +358,14 @@ pub fn strange_picture(seed: u64) -> Picture {
             );
         let path = builder.finish(FillRule::EvenOdd);
         canvas.draw_path(&path, &black);
+        let stroke = Stroke::new(pick())
+            .with_join([Join::Miter, Join::Round][(seed % 2) as usize])
+            .with_cap(Cap::Round)
+            .with_miter_limit(pick())
+            .with_dash(&[pick(), pick()], pick());
+        let line = Paint::fill(Color::BLACK).with_stroke(stroke);
+        canvas.draw_path(&path, &line);
+        canvas.draw_rrect(&rrect, &line);
         let glyphs = [0, 1, 40, u32::MAX].map(|id| PositionedGlyph {
             id,
             offset: Point::new(pick(), pick()),

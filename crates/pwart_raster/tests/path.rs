@@ -1,7 +1,7 @@
 //! Checks path masks against answers that share no code with the rasterizer.
 
 use pwart_core::{Affine, FillRule, Path, PathBuilder, PathElement, Point, RRect, Rect};
-use pwart_raster::{PixelRect, fill_mask, path_bounds};
+use pwart_raster::{PixelRect, path_bounds, path_mask};
 use pwart_testing::{Random, random_path};
 
 const SIZE: i32 = 40;
@@ -101,7 +101,7 @@ fn sampled_row(contours: &[Vec<[f64; 2]>], rule: FillRule, y: i32) -> Vec<f64> {
 
 /// Largest and mean error over all pixels.
 fn error(path: &Path) -> (f64, f64) {
-    let mask = fill_mask(path, Affine::IDENTITY, REGION);
+    let mask = path_mask(path, None, Affine::IDENTITY, REGION);
     let contours = polygons(path);
     let (mut largest, mut total) = (0.0_f64, 0.0);
     for y in 0..SIZE {
@@ -119,8 +119,8 @@ fn error(path: &Path) -> (f64, f64) {
 
 #[test]
 fn self_intersecting_star_follows_the_fill_rule() {
-    let filled = fill_mask(&star(FillRule::NonZero), Affine::IDENTITY, REGION);
-    let hollow = fill_mask(&star(FillRule::EvenOdd), Affine::IDENTITY, REGION);
+    let filled = path_mask(&star(FillRule::NonZero), None, Affine::IDENTITY, REGION);
+    let hollow = path_mask(&star(FillRule::EvenOdd), None, Affine::IDENTITY, REGION);
     assert_eq!(at(&filled, 20, 20), 255);
     assert_eq!(at(&hollow, 20, 20), 0);
     // The points are inside either way.
@@ -155,13 +155,13 @@ fn overlapping_contours_do_not_add_up() {
     let twice = build(FillRule::NonZero, |b| {
         b.add_rect(rect).add_rect(rect);
     });
-    let mask = fill_mask(&twice, Affine::IDENTITY, REGION);
+    let mask = path_mask(&twice, None, Affine::IDENTITY, REGION);
     assert_eq!(at(&mask, 4, 10), 128);
     assert_eq!(at(&mask, 10, 10), 255);
     let twice = build(FillRule::EvenOdd, |b| {
         b.add_rect(rect).add_rect(rect);
     });
-    let mask = fill_mask(&twice, Affine::IDENTITY, REGION);
+    let mask = path_mask(&twice, None, Affine::IDENTITY, REGION);
     assert!(mask.iter().all(|v| *v == 0));
 }
 
@@ -174,7 +174,7 @@ fn total_coverage_of_a_polygon_is_its_area() {
         let path = build(FillRule::NonZero, |p| {
             p.move_to(a).line_to(b).line_to(c);
         });
-        let mask = fill_mask(&path, Affine::IDENTITY, REGION);
+        let mask = path_mask(&path, None, Affine::IDENTITY, REGION);
         let total: f64 = mask.iter().map(|v| f64::from(*v) / 255.0).sum();
         let area = f64::from((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)).abs() / 2.0;
         // Every pixel on an edge is rounded to 1 / 255.
@@ -194,7 +194,7 @@ fn direction_does_not_matter() {
                         b.line_to(*p);
                     });
                 });
-                fill_mask(&path, Affine::IDENTITY, REGION)
+                path_mask(&path, None, Affine::IDENTITY, REGION)
             };
             let mut reversed = points;
             reversed.reverse();
@@ -212,11 +212,11 @@ fn direction_does_not_matter() {
 fn a_region_is_a_window_into_the_full_mask() {
     for seed in 0..100 {
         let path = random_path(seed, 40.0, 40.0);
-        let full = fill_mask(&path, Affine::IDENTITY, REGION);
+        let full = path_mask(&path, None, Affine::IDENTITY, REGION);
         // Moving by whole pixels and cutting out a part must not change values.
         let window = PixelRect::new(107, 211, 125, 230);
         let moved = Affine::translate(100.0, 200.0);
-        let part = fill_mask(&path, moved, window);
+        let part = path_mask(&path, None, moved, window);
         for (i, value) in part.iter().enumerate() {
             let (x, y) = (7 + i as i32 % 18, 11 + i as i32 / 18);
             assert!(
@@ -232,8 +232,8 @@ fn nothing_is_covered_outside_the_bounds() {
     for seed in 0..100 {
         let path = random_path(seed, 30.0, 30.0);
         let transform = Affine::rotate(0.4).then(Affine::translate(10.3, 2.6));
-        let bounds = path_bounds(&path, transform);
-        let mask = fill_mask(&path, transform, REGION);
+        let bounds = path_bounds(&path, None, transform);
+        let mask = path_mask(&path, None, transform, REGION);
         for y in 0..SIZE {
             for x in 0..SIZE {
                 let is_inside = (bounds.left..bounds.right).contains(&x)
@@ -250,7 +250,7 @@ fn nothing_is_covered_outside_the_bounds() {
 #[test]
 fn rounded_rect_paths_match_the_shape() {
     let shape = RRect::uniform(Rect::from_ltrb(3.2, 4.7, 36.1, 30.0), 11.0);
-    let mask = fill_mask(&Path::from_rrect(&shape), Affine::IDENTITY, REGION);
+    let mask = path_mask(&Path::from_rrect(&shape), None, Affine::IDENTITY, REGION);
     let mut canvas = pwart_core::Canvas::new(Rect::from_ltrb(0.0, 0.0, 40.0, 40.0));
     canvas.draw_rrect(&shape, &pwart_core::Paint::fill(pwart_core::Color::BLACK));
     let drawn = pwart_raster::render(&canvas.finish(), 40, 40, None);
@@ -268,6 +268,6 @@ fn lines_without_area_draw_nothing() {
         b.move_to(Point::new(5.0, 9.0))
             .line_to(Point::new(30.0, 9.0));
     });
-    let mask = fill_mask(&path, Affine::IDENTITY, REGION);
+    let mask = path_mask(&path, None, Affine::IDENTITY, REGION);
     assert!(mask.iter().all(|v| *v == 0));
 }

@@ -50,7 +50,7 @@ pub(crate) struct SlotCache<K> {
     pub misses: usize,
 }
 
-impl<K: Copy + Eq + Hash> SlotCache<K> {
+impl<K: Eq + Hash> SlotCache<K> {
     pub fn new(options: SlotCacheOptions) -> Self {
         Self {
             page_size: options.page_size.min(options.max_page_size),

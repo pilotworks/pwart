@@ -22,7 +22,7 @@ This table is the only place that records which features actually work.
 | Glyphs (no COLR, no hinting) | `drawGlyphs` | ✅ | ✅ | M4 |
 | Layers (no filters yet) | `saveLayer` | ✅ | ✅ | M5 |
 | Blend modes (all but `kModulate`) | `SkBlendMode` | ✅ | ✅ | M5 |
-| Strokes, dashes | `SkPaint`, `SkDashPathEffect` | ⬜ | ⬜ | M6 |
+| Strokes, dashes | `SkPaint`, `SkDashPathEffect` | ✅ | ✅ | M6 |
 | Blur, filters | `SkImageFilter` | ⬜ | ⬜ | M7 |
 | Path boolean operations | `SkPathOps` | ⬜ | ➖ | M10 |
 | Custom shaders | `SkRuntimeEffect` | ⬜ | ⬜ | M10 |
@@ -38,7 +38,7 @@ This table is the only place that records which features actually work.
 | `background-color` | `draw_rect`, `draw_rrect` | ✅ | M2 |
 | `border`, one color, solid | `draw_drrect` | ✅ | M2 |
 | `border`, different color per side | path clip + `draw_drrect` | ✅ | M3 |
-| `border-style: dashed`, `dotted` | stroke + dash | ⬜ | M6 |
+| `border-style: dashed`, `dotted` (the browser fits the dashes to the length) | stroke + dash | ✅ | M6 |
 | `background-image`, `<img>` (no mipmaps yet) | `Shader::Image`, `draw_image` | 🟨 | M2, M8 |
 | `linear-gradient`, `radial-gradient`, `conic-gradient` | `Shader` | ✅ | M2 |
 | `overflow: hidden` | `clip_rect`, `clip_rrect` | ✅ | M2 |
@@ -53,4 +53,4 @@ This table is the only place that records which features actually work.
 | `mask-image` | `save_layer` with `DstIn` | ✅ | M5 |
 | `transform` 2D | `concat` | ✅ | M1 |
 | `transform` 3D | layer compositing | ⬜ | M10 |
-| SVG paths (no strokes yet) | `draw_path` | 🟨 | M3, M6 |
+| SVG paths, `-webkit-text-stroke` | `draw_path`, `draw_glyphs` | ✅ | M3, M6 |
