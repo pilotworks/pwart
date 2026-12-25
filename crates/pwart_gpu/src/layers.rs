@@ -13,9 +13,10 @@ pub(crate) fn texture_size(width: u32, height: u32, max: u32) -> (u32, u32) {
     (round(width), round(height))
 }
 
-/// Textures that layers are drawn into, reused within and between frames.
+/// Textures that layers are drawn into, and filtered in. Reused within and between
+/// frames.
+#[derive(Default)]
 pub(crate) struct LayerPool {
-    format: wgpu::TextureFormat,
     textures: Vec<LayerTexture>,
     frame: u64,
 }
@@ -30,28 +31,22 @@ pub(crate) struct LayerTexture {
 }
 
 impl LayerPool {
-    pub fn new(format: wgpu::TextureFormat) -> Self {
-        Self {
-            format,
-            textures: Vec::new(),
-            frame: 0,
-        }
-    }
-
-    /// Index of a texture with exactly the given size and undefined content. It
+    /// Index of a texture with exactly the given format and size, and undefined
+    /// content. It
     /// belongs to the caller until `release`.
     pub fn acquire(
         &mut self,
         device: &wgpu::Device,
         image_layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
         (width, height): (u32, u32),
     ) -> usize {
-        let free = self
-            .textures
-            .iter()
-            .position(|t| t.is_free && t.texture.width() == width && t.texture.height() == height);
+        let free = self.textures.iter().position(|t| {
+            let size = (t.texture.width(), t.texture.height());
+            t.is_free && t.texture.format() == format && size == (width, height)
+        });
         let index = free.unwrap_or_else(|| {
-            let texture = create_target(device, "layer", self.format, width, height);
+            let texture = create_target(device, "layer", format, width, height);
             self.textures.push(LayerTexture {
                 view: texture.create_view(&Default::default()),
                 bind_group: create_texture_bind_group(device, image_layout, &texture),

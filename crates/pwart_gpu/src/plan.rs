@@ -8,10 +8,13 @@ use pwart_core::{
     RRectId, Rect, Sampling, Shader, Stroke, StrokeId, Style, TileMode,
 };
 
-use pwart_raster::{GlyphPlacement, image_alpha, place_glyphs};
+use pwart_raster::{
+    DeviceFilter, GlyphPlacement, device_filters, image_alpha, layer_region, place_glyphs,
+};
 
 use crate::{
     Error,
+    filters::{Edge, FilterPass, device_rect, pixel_rect, plan_filters, trimmed},
     images::{fits_atlas, small_image_cache},
     masks::MaskCache,
     slots::SlotCache,
@@ -25,6 +28,9 @@ const NONE: u32 = u32::MAX;
 
 /// Marks a shape id as an index into `masks` instead of `rrects`.
 const MASK_BIT: u32 = 1 << 31;
+
+/// The same for `shadows`.
+const SHADOW_BIT: u32 = 1 << 30;
 
 // The structs below mirror `shape.wgsl`.
 
@@ -65,6 +71,15 @@ pub(crate) struct GpuMask {
     pub atlas: [i32; 2],
     pub page: u32,
     pub padding: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct GpuShadow {
+    pub caster_id: u32,
+    pub box_id: u32,
+    pub sigma_local: f32,
+    pub is_inset: u32,
 }
 
 #[repr(C)]
@@ -137,6 +152,18 @@ pub(crate) enum BatchTexture {
     Image(u32),
     /// Index into `Plan::layers`.
     Layer(u32),
+    /// Index into `Plan::backdrops`.
+    Backdrop(u32),
+}
+
+/// Part of a target that is filtered in the middle of drawing, when the batch that
+/// uses it comes up.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BackdropPlan {
+    /// Whole device pixels.
+    pub area: Rect,
+    /// Indices into `Plan::filter_passes`.
+    pub filters: Range<usize>,
 }
 
 /// Instances drawn with a single draw call.
@@ -159,6 +186,8 @@ pub(crate) struct LayerPlan {
     pub batches: Vec<u32>,
     /// Layers that are read while drawing this one, and not needed afterwards.
     pub children: Vec<u32>,
+    /// Indices into `Plan::filter_passes`, to be applied to the finished layer.
+    pub filters: Range<usize>,
     /// Starts with the color or the content the caller asked for, instead of
     /// transparent.
     pub starts_like_target: bool,
@@ -174,6 +203,9 @@ pub(crate) struct Plan {
     pub rrects: Vec<GpuRRect>,
     pub clips: Vec<GpuClip>,
     pub masks: Vec<GpuMask>,
+    pub shadows: Vec<GpuShadow>,
+    pub filter_passes: Vec<FilterPass>,
+    pub backdrops: Vec<BackdropPlan>,
     /// Images that need a texture of their own. Each one appears once.
     pub images: Vec<Image>,
     /// Grouped by batch.
@@ -192,13 +224,31 @@ pub(crate) struct Plan {
 struct Saved {
     state: State,
     /// Set if a layer began here.
-    layer: Option<(Rect, LayerPaint)>,
+    layer: Option<LayerUse>,
 }
 
-#[derive(Default)]
+/// How a layer is put down.
+struct LayerUse {
+    filters: Vec<DeviceFilter>,
+    alpha: f32,
+    blend: BlendMode,
+}
+
 struct OpenLayer {
+    /// Whole device pixels.
+    region: Rect,
     batches: Vec<u32>,
     children: Vec<u32>,
+}
+
+impl OpenLayer {
+    fn new(region: Rect) -> Self {
+        Self {
+            region,
+            batches: Vec::new(),
+            children: Vec::new(),
+        }
+    }
 }
 
 struct Placed {
@@ -285,6 +335,7 @@ pub(crate) struct Caches {
     pub masks: MaskCache,
     /// Small images by id.
     pub small_images: SlotCache<u64>,
+    max_texture_size: i32,
 }
 
 impl Caches {
@@ -292,6 +343,7 @@ impl Caches {
         Self {
             masks: MaskCache::new(max_page_size, max_pages),
             small_images: small_image_cache(max_page_size, max_pages),
+            max_texture_size: max_page_size as i32,
         }
     }
 
@@ -322,6 +374,9 @@ impl Plan {
         self.rrects.clear();
         self.clips.clear();
         self.masks.clear();
+        self.shadows.clear();
+        self.filter_passes.clear();
+        self.backdrops.clear();
         self.images.clear();
         self.instances.clear();
         self.batches.clear();
@@ -329,7 +384,8 @@ impl Plan {
         self.layers.clear();
         self.saved.clear();
         self.open.clear();
-        self.open.push(OpenLayer::default());
+        self.open.push(OpenLayer::new(viewport));
+        let max_size = caches.max_texture_size;
 
         // Ids of paints and rrects are the same as in the picture.
         for paint in picture.paints() {
@@ -346,7 +402,7 @@ impl Plan {
         // Counts the open saves inside a layer that cannot be seen.
         let mut hidden_depth = 0;
         // Set when the next command stands for a whole layer.
-        let mut folded: Option<LayerPaint> = None;
+        let mut folded: Option<&LayerPaint> = None;
         let ops = picture.ops();
         for (index, op) in ops.iter().enumerate() {
             if hidden_depth > 0 {
@@ -363,21 +419,27 @@ impl Plan {
                     continue;
                 }
                 Op::SaveLayer { bounds, paint } => {
+                    let paint = &picture.layers()[paint.0 as usize];
                     if bounds.is_none() && is_single_command(&ops[index + 1..], picture, paint) {
                         folded = Some(paint);
                         self.saved.push(Saved { state, layer: None });
                         continue;
                     }
-                    let region = layer_region(&state, bounds);
+                    let filters = device_filters(&paint.filters, state.transform);
+                    let region = layer_region(state.clip_bounds, bounds, state.transform, &filters);
                     let changes_nothing = paint.blend == BlendMode::Dst
                         || (paint.alpha == 0.0 && paint.blend.ignores_transparent_source());
                     if region.is_empty() || changes_nothing {
                         hidden_depth = 1;
                         continue;
                     }
-                    let layer = Some((region, paint));
+                    let layer = Some(LayerUse {
+                        filters,
+                        alpha: paint.alpha,
+                        blend: paint.blend,
+                    });
                     self.saved.push(Saved { state, layer });
-                    self.open.push(OpenLayer::default());
+                    self.open.push(OpenLayer::new(region));
                     // The clips so far apply to the finished layer, not to its content.
                     state = State::new(state.transform, region);
                     continue;
@@ -386,10 +448,21 @@ impl Plan {
                     folded = None;
                     if let Some(saved) = self.saved.pop() {
                         state = saved.state;
-                        if let Some((region, paint)) = saved.layer {
-                            self.put_down(&state, region, paint, false, merge);
+                        if let Some(layer) = saved.layer {
+                            self.put_down(&state, &layer, false, max_size, merge);
                         }
                     }
+                    continue;
+                }
+                Op::FilterBackdrop { shape: id, filters } => {
+                    let filters = &picture.filters()[filters.0 as usize];
+                    let filters = device_filters(filters, state.transform);
+                    let shape = Shape {
+                        rect: rrect(id),
+                        outer_id: id.0,
+                        inner_id: NONE,
+                    };
+                    self.filter_backdrop(&mut state, &shape, &filters, max_size, merge);
                     continue;
                 }
                 Op::Concat(inner) => {
@@ -476,6 +549,32 @@ impl Plan {
                     };
                     (shape, paint)
                 }
+                Op::DrawBoxShadow {
+                    caster,
+                    shape,
+                    sigma,
+                    is_inset,
+                    paint,
+                } => {
+                    self.shadows.push(GpuShadow {
+                        caster_id: caster.0,
+                        box_id: shape.0,
+                        sigma_local: sigma,
+                        is_inset: u32::from(is_inset),
+                    });
+                    // Farther away, less than half a step of an 8-bit color is left.
+                    let reach = 3.0 * sigma;
+                    let shape = Shape {
+                        rect: if is_inset {
+                            rrect(shape)
+                        } else {
+                            rrect(caster).outset(reach, reach)
+                        },
+                        outer_id: (self.shadows.len() - 1) as u32 | SHADOW_BIT,
+                        inner_id: NONE,
+                    };
+                    (shape, paint)
+                }
                 _ => unimplemented!("{op:?}"),
             };
             let mut paint = self.use_paint(paint.0, picture, &mut uses, caches)?;
@@ -489,13 +588,19 @@ impl Plan {
             .iter()
             .any(|i| self.batches[*i as usize].blend == BatchBlend::Backdrop);
         if reads_target && !is_readable {
-            self.open.insert(0, OpenLayer::default());
+            self.open.insert(0, OpenLayer::new(viewport));
             let state = State::new(Affine::IDENTITY, viewport);
-            self.put_down(&state, viewport, LayerPaint::new(), true, merge);
+            let layer = LayerUse {
+                filters: Vec::new(),
+                alpha: 1.0,
+                blend: BlendMode::SrcOver,
+            };
+            self.put_down(&state, &layer, true, max_size, merge);
         }
-        let target = self.open.pop().unwrap_or_default();
+        let target = self.open.pop().expect("the target is always open");
         self.layers.push(LayerPlan {
             region: viewport,
+            filters: 0..0,
             batches: target.batches,
             children: target.children,
             starts_like_target: !(reads_target && !is_readable),
@@ -517,16 +622,18 @@ impl Plan {
     fn put_down(
         &mut self,
         state: &State,
-        region: Rect,
-        paint: LayerPaint,
+        paint: &LayerUse,
         replaces_target: bool,
+        max_size: i32,
         merge: bool,
     ) {
         let Some(layer) = self.open.pop() else {
             return;
         };
-        let mut region = region;
-        if paint.blend.ignores_transparent_source() && !replaces_target {
+        let mut region = layer.region;
+        let fills_transparent = paint.filters.iter().any(DeviceFilter::fills_transparent);
+        let is_used_part_enough = paint.blend.ignores_transparent_source() && !fills_transparent;
+        if is_used_part_enough && !replaces_target {
             // Often much smaller than what the clips would allow.
             let used = layer
                 .batches
@@ -537,37 +644,37 @@ impl Plan {
             };
             region = region.intersection(used.round_out());
         }
+        let visible = pixel_rect(state.clip_bounds);
+        region = device_rect(trimmed(pixel_rect(region), visible, max_size));
+        let first = self.filter_passes.len();
+        let shown = if paint.filters.is_empty() {
+            region
+        } else {
+            device_rect(plan_filters(
+                &mut self.filter_passes,
+                &paint.filters,
+                pixel_rect(region),
+                visible,
+                Edge::Transparent,
+                max_size,
+            ))
+        };
         let index = self.layers.len() as u32;
         self.layers.push(LayerPlan {
             region,
             batches: layer.batches,
             children: layer.children,
+            filters: first..self.filter_passes.len(),
             starts_like_target: replaces_target,
         });
         if let Some(parent) = self.open.last_mut() {
             parent.children.push(index);
         }
 
-        let id = self.paints.len() as u32;
-        // Reads exactly the pixel at the same place.
-        self.paints.push(GpuPaint {
-            color: [paint.alpha; 4],
-            matrix: [1.0, 0.0, 0.0, 1.0],
-            origin: [region.left, region.top],
-            kind: 4,
-            sampling: 0,
-            source: [0, 0, region.width() as i32, region.height() as i32],
-            page: -1,
-            blend: paint.blend as u32,
-            ..Default::default()
-        });
-        let used = PaintUse {
-            id,
-            blend: paint.blend.into(),
-            texture: Some(BatchTexture::Layer(index)),
-        };
+        let texture = BatchTexture::Layer(index);
+        let used = self.layer_paint(shown, texture, paint.alpha, paint.blend);
         let shape = Shape {
-            rect: region,
+            rect: shown,
             outer_id: NONE,
             inner_id: NONE,
         };
@@ -578,12 +685,86 @@ impl Plan {
         };
         // Whole pixels need no margin for antialiasing.
         if let Some((transform_id, _)) = self.prepare(&mut state) {
-            self.add_instance(&state, &shape, transform_id, region, used, merge);
+            self.add_instance(&state, &shape, transform_id, shown, used, merge);
         }
     }
 
+    /// Paint that shows a texture whose pixels line up with those of the target.
+    fn layer_paint(
+        &mut self,
+        region: Rect,
+        texture: BatchTexture,
+        alpha: f32,
+        blend: BlendMode,
+    ) -> PaintUse {
+        self.paints.push(GpuPaint {
+            color: [alpha; 4],
+            origin: [region.left, region.top],
+            kind: 5,
+            page: -1,
+            blend: blend as u32,
+            ..Default::default()
+        });
+        PaintUse {
+            id: (self.paints.len() - 1) as u32,
+            blend: blend.into(),
+            texture: Some(texture),
+        }
+    }
+
+    /// Replaces the inside of a shape by a filtered copy of itself.
+    fn filter_backdrop(
+        &mut self,
+        state: &mut State,
+        shape: &Shape,
+        filters: &[DeviceFilter],
+        max_size: i32,
+        merge: bool,
+    ) {
+        let region = self.open.last().map_or(Rect::default(), |l| l.region);
+        // The clips do not matter here: what they hide can still be blurred into
+        // what they show.
+        let area = state.transform.map_rect_bounds(shape.rect);
+        let area = area.round_out().intersection(region);
+        let Some((transform_id, _)) = self.prepare(state) else {
+            return;
+        };
+        if area.is_empty() || state.clip_bounds.intersection(area).is_empty() {
+            return;
+        }
+        let first = self.filter_passes.len();
+        let pixels = pixel_rect(area);
+        plan_filters(
+            &mut self.filter_passes,
+            filters,
+            pixels,
+            pixels,
+            Edge::Mirror,
+            max_size,
+        );
+        if first == self.filter_passes.len() {
+            return;
+        }
+        self.backdrops.push(BackdropPlan {
+            area,
+            filters: first..self.filter_passes.len(),
+        });
+        let texture = BatchTexture::Backdrop((self.backdrops.len() - 1) as u32);
+        let paint = self.layer_paint(area, texture, 1.0, BlendMode::Src);
+        // Reads all of it, so nothing in there may be drawn in a different order,
+        // even where the clips hide the result.
+        // The soft edge of a sharp, slanted corner reaches farther than its bounds.
+        // There is nothing in the filtered copy out there.
+        let state = State {
+            clip_device: state.clip_device.intersection(area),
+            ..*state
+        };
+        let instance = Self::instance(&state, shape, transform_id, paint.id);
+        self.push_instance(instance, area, paint, merge);
+    }
+
     /// Paint for the only command of a layer, so that it can be drawn directly.
-    fn fold_into(&mut self, paint: PaintUse, layer: LayerPaint) -> PaintUse {
+    fn fold_into(&mut self, paint: PaintUse, layer: &LayerPaint) -> PaintUse {
         let original = self.paints[paint.id as usize];
         self.paints.push(GpuPaint {
             color: original.color.map(|v| v * layer.alpha),
@@ -882,16 +1063,25 @@ impl Plan {
         if bounds.is_empty() {
             return;
         }
+        let instance = Self::instance(state, shape, transform_id, paint.id);
+        self.push_instance(instance, bounds, paint, merge);
+    }
+
+    fn instance(state: &State, shape: &Shape, transform_id: u32, paint_id: u32) -> Instance {
         let (rect, clip) = (shape.rect, state.clip_device);
-        let instance = Instance {
+        Instance {
             rect_local: [rect.left, rect.top, rect.right, rect.bottom],
             clip_device: [clip.left, clip.top, clip.right, clip.bottom],
             transform_id,
-            paint_id: paint.id,
+            paint_id,
             clip_id: state.clip_id,
             outer_id: shape.outer_id,
             inner_id: shape.inner_id,
-        };
+        }
+    }
+
+    /// `bounds` contains every device pixel that is read or changed.
+    fn push_instance(&mut self, instance: Instance, bounds: Rect, paint: PaintUse, merge: bool) {
         let batch = self.assign_batch(paint, bounds, merge);
         self.ordered.push(Placed {
             instance,
@@ -959,28 +1149,14 @@ impl Plan {
     }
 }
 
-/// Device pixels that a layer may use: its own bounds, as far as visible.
-fn layer_region(state: &State, bounds: Option<Rect>) -> Rect {
-    // Clip bounds have a margin, so this includes every pixel they let through.
-    let visible = state.clip_bounds.round_out();
-    match bounds {
-        None => visible,
-        Some(rect) if rect.is_empty() || state.transform.inverse().is_none() => Rect::default(),
-        Some(rect) => {
-            let wanted = state.transform.map_rect_bounds(rect).round_out();
-            wanted.intersection(visible)
-        }
-    }
-}
-
 /// Whether a layer consists of one shape that can just as well be drawn directly
 /// with the alpha and the blend mode of the layer. `ops` are those that follow
 /// the `SaveLayer`.
 ///
 /// Not for glyphs, which may overlap each other. Not with clips inside, because
 /// merging them with those outside could change soft edges.
-fn is_single_command(ops: &[Op], picture: &Picture, layer: LayerPaint) -> bool {
-    if !layer.blend.ignores_transparent_source() {
+fn is_single_command(ops: &[Op], picture: &Picture, layer: &LayerPaint) -> bool {
+    if !layer.blend.ignores_transparent_source() || !layer.filters.is_empty() {
         return false;
     }
     let start = ops.iter().position(|op| !matches!(op, Op::Concat(_)));
@@ -991,6 +1167,7 @@ fn is_single_command(ops: &[Op], picture: &Picture, layer: LayerPaint) -> bool {
         Op::DrawRect { paint, .. }
         | Op::DrawRRect { paint, .. }
         | Op::DrawDRRect { paint, .. }
+        | Op::DrawBoxShadow { paint, .. }
         | Op::DrawPath { paint, .. } => {
             picture.paints()[paint.0 as usize].blend == BlendMode::SrcOver
         }
@@ -1142,7 +1319,7 @@ fn gpu_tile(tile: TileMode) -> u32 {
 mod tests {
     use std::mem::offset_of;
 
-    use pwart_core::{AlphaType, Canvas, Color};
+    use pwart_core::{AlphaType, BoxShadow, Canvas, Color, Filter};
     use pwart_testing::{random_picture, scenes};
 
     use super::*;
@@ -1190,6 +1367,7 @@ mod tests {
         assert_eq!(offset_of!(GpuMask, page), 24);
         assert_eq!(size_of::<GpuMask>(), 32);
         assert_eq!(size_of::<GpuClip>(), 48);
+        assert_eq!(size_of::<GpuShadow>(), 16);
         assert_eq!(offset_of!(GpuPaint, kind), 40);
         assert_eq!(offset_of!(GpuPaint, source), 48);
         assert_eq!(offset_of!(GpuPaint, tile), 64);
@@ -1481,6 +1659,61 @@ mod tests {
         });
         assert_eq!(batch_sizes(&plan), [3, 1]);
         assert!(plan.batches.iter().all(|b| b.blend == BatchBlend::Backdrop));
+    }
+
+    #[test]
+    fn shadows_share_a_batch_with_their_boxes() {
+        let plan = record(|c| {
+            for i in 0..10 {
+                let shape = RRect::uniform(square(30.0 * i as f32), 5.0);
+                let shadow = BoxShadow {
+                    offset: Point::new(0.0, 3.0),
+                    blur_sigma: 4.0,
+                    spread: 0.0,
+                    color: Color::BLACK,
+                    inset: false,
+                };
+                c.draw_box_shadow(&shape, &shadow);
+                c.draw_rrect(&shape, &OVER);
+            }
+        });
+        assert_eq!(batch_sizes(&plan), [20]);
+        assert_eq!(plan.shadows.len(), 10);
+    }
+
+    #[test]
+    fn filtered_layers_include_what_can_be_blurred_into_view() {
+        let blur = LayerPaint::new().with_filter(Filter::Blur(5.0));
+        let plan = record(|c| {
+            c.clip_rect(square(100.0));
+            c.with_layer(None, &blur, |c| {
+                c.draw_rect(VIEWPORT.outset(99.0, 99.0), &OVER)
+            });
+        });
+        // Three standard deviations more than the clip, which has a margin of one.
+        assert_eq!(plan.layers[0].region, square(100.0).outset(16.0, 16.0));
+        assert_eq!(plan.instances[1].rect_local, [99.0, 9.0, 121.0, 31.0]);
+    }
+
+    /// The clip hides everything but the left end. Still, all of the shape is read,
+    /// so what lies there has to be drawn first.
+    #[test]
+    fn backdrop_filters_come_after_everything_they_read() {
+        let plan = record(|c| {
+            c.filter_backdrop(&RRect::uniform(square(300.0), 0.0), &[Filter::Blur(2.0)]);
+            c.draw_rect(square(80.0), &PLUS);
+            c.with_save(|c| {
+                c.clip_rect(square(0.0));
+                let wide = Rect::from_ltrb(0.0, 10.0, 100.0, 30.0);
+                c.filter_backdrop(&RRect::uniform(wide, 0.0), &[Filter::Blur(2.0)]);
+            });
+            c.draw_rect(square(80.0), &PLUS);
+        });
+        assert_eq!(batch_sizes(&plan), [1, 1, 1, 1]);
+        assert_eq!(
+            plan.backdrops[1].area,
+            Rect::from_ltrb(0.0, 10.0, 100.0, 30.0)
+        );
     }
 
     #[test]

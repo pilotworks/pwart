@@ -1,6 +1,6 @@
 # API
 
-> **Design draft, partly implemented.** Working as described: everything except, on `Canvas`, `draw_box_shadow` and `draw_picture`. `Paint` has no `anti_alias` yet, and `LayerPaint` has no `filters`. Signatures may change during implementation; when they do, update this document in the same commit.
+> **Design draft, partly implemented.** Working as described: everything except `draw_picture` on `Canvas`. `Paint` has no `anti_alias` yet. Signatures may change during implementation; when they do, update this document in the same commit.
 
 ## Example
 
@@ -155,6 +155,7 @@ impl Canvas {
     pub fn draw_image(&mut self, image: &Image, src: Rect, dst: Rect, sampling: Sampling, paint: &Paint);
     pub fn draw_glyphs(&mut self, run: &GlyphRun, origin: Point, paint: &Paint);
     pub fn draw_box_shadow(&mut self, shape: &RRect, shadow: &BoxShadow);
+    pub fn filter_backdrop(&mut self, shape: &RRect, filters: &[Filter]);
     pub fn draw_picture(&mut self, picture: &Picture, transform: Affine);
 }
 
@@ -169,8 +170,35 @@ pub struct BoxShadow { pub offset: Point, pub blur_sigma: f32, pub spread: f32, 
 - Axis-aligned clip rects are intersected as geometry, so clipping twice along the same edge fades it only once. The coverage of all other clips is multiplied.
 - `draw_drrect` draws the coverage of `outer` minus that of `inner`, used for a `border` with the same color on all four sides. Nothing is left where the edges coincide, so a side may have zero width. An empty `inner` leaves no hole.
 - `draw_image` stretches `src`, in image pixels, over `dst`. Pixels outside `src` never bleed in. The shader of `paint` is ignored; its alpha and blend mode are used.
-- `blur_sigma` is the standard deviation. CSS `blur-radius` is twice the sigma, so the browser halves it.
-- `BoxShadow` does not draw the part under `shape` (or outside `shape` when `inset`), as in CSS.
+
+## Shadows and filters
+
+```rust
+canvas.draw_box_shadow(&shape, &BoxShadow { offset, blur_sigma, spread, color, inset: false });
+
+let layer = LayerPaint::new()
+    .with_filter(Filter::Blur(4.0))
+    .with_filter(Filter::saturate(1.5));
+canvas.with_layer(None, &layer, |c| { /* ... */ });
+
+canvas.filter_backdrop(&panel, &[Filter::Blur(10.0)]); // frosted glass
+canvas.draw_rrect(&panel, &translucent_white);
+
+pub enum Filter {
+    Blur(f32),
+    DropShadow(DropShadow),   // offset, blur_sigma, color
+    ColorMatrix([f32; 20]),   // brightness(), contrast(), grayscale(), sepia(), ...
+}
+```
+
+- `blur_sigma` is the standard deviation, in local units. The blur radius of CSS `box-shadow` and `text-shadow` is twice the sigma, so the browser halves it. The argument of `blur()` and `drop-shadow()` in CSS filters is already the sigma.
+- `draw_box_shadow` does not draw the part under `shape` (or outside `shape` when `inset`), as in CSS. Draw outer shadows before the box, `inset` ones on top of its background, and the last one of a CSS list first.
+- `spread` makes the shadow larger, or the hole of an `inset` shadow smaller. Square corners stay square and small radii grow less than large ones, as in CSS. Without blur, the edges are as sharp as those of any shape.
+- Box shadows are far cheaper than `DropShadow`: they need no layer. Use `DropShadow` for text, paths and groups. For CSS `text-shadow`, draw the text twice: blurred in a layer, then sharp on top.
+- Filters of a layer apply in order, and before its alpha, blend mode and the clips around it. `bounds` cuts the content before the filters, so a blur reaches beyond them. Outside of the content is transparency.
+- Blurs and offsets follow the transform at `save_layer`. Under rotation combined with a non-uniform scale, the blur has the right width and height, but not the slant.
+- `filter_backdrop` replaces what has been drawn inside of `shape` in the current layer. For CSS `backdrop-filter`, that layer should be the backdrop root. The clips limit where the result shows, not what is read. Edges act like mirrors, so nothing from outside leaks in. A rotated shape uses the edges of its bounding box instead, so there it can.
+- Color matrices work on sRGB colors that are not premultiplied. A matrix that adds alpha also fills the empty part of a layer, so give that layer bounds.
 
 ## Text
 
@@ -243,6 +271,13 @@ let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 | Glyph with NaN or infinity in its offset, or unknown to the font | Skip that glyph |
 | Extra `restore` | Ignored, with a `debug_assert!` |
 | `save` without `restore` | Closed automatically by `finish` |
+| `blur_sigma` that is negative | No blur. Same for NaN and infinity in filters |
+| Blur larger than 256 device pixels | Treated as 256 |
+| `BoxShadow` with NaN or infinity in a length | Draw nothing |
+| `BoxShadow` whose `spread` leaves nothing of the shadow | Draw nothing. `inset`: the whole box is in shadow |
+| `DropShadow` moved by more than 4096 device pixels, or not finite | The filter is left out |
+| Color matrix with NaN or infinity | The filter is left out |
+| Layer larger than a texture can be, because of its filters | Cut off, as far from the visible part as possible |
 | `save_layer` with bounds that are empty, NaN or infinite | The layer and its content are not drawn |
 
 ## Differences from Skia

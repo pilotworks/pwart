@@ -1,6 +1,6 @@
 // Draws instanced rounded rects, with or without a hole, under any affine
 // transform, and paths from the mask atlas. Fills them with a color, a gradient
-// or an image.
+// or an image. Also draws the shadows of rounded rects.
 //
 // Must give the same result as the CPU renderer in pwart_raster.
 
@@ -8,6 +8,8 @@ const NONE: u32 = 0xffffffffu;
 // Shape ids are indices into `rrects`, or into `masks` with this bit set. Check
 // for NONE first.
 const MASK_BIT: u32 = 0x80000000u;
+// The same for `shadows`.
+const SHADOW_BIT: u32 = 0x40000000u;
 const TAU: f32 = 6.283185307179586;
 
 const KIND_SOLID: u32 = 0u;
@@ -15,6 +17,8 @@ const KIND_LINEAR: u32 = 1u;
 const KIND_RADIAL: u32 = 2u;
 const KIND_CONIC: u32 = 3u;
 const KIND_IMAGE: u32 = 4u;
+// A finished layer. Its pixels line up with those of the target.
+const KIND_LAYER: u32 = 5u;
 
 const TILE_CLAMP: u32 = 0u;
 const TILE_REPEAT: u32 = 1u;
@@ -59,6 +63,14 @@ struct Mask {
     page: u32,
 }
 
+struct Shadow {
+    // Both are indices into `rrects`.
+    caster_id: u32,
+    box_id: u32,
+    sigma_local: f32,
+    is_inset: u32,
+}
+
 struct Paint {
     // Premultiplied color of a solid paint, or the alpha in every channel.
     color: vec4<f32>,
@@ -96,8 +108,9 @@ struct Frame {
 @group(0) @binding(4) var<storage, read> rrects: array<RRect>;
 @group(0) @binding(5) var<storage, read> clips: array<Clip>;
 @group(0) @binding(6) var<storage, read> masks: array<Mask>;
-@group(0) @binding(7) var atlas: texture_2d_array<f32>;
-@group(0) @binding(8) var small_images: texture_2d_array<f32>; // premultiplied
+@group(0) @binding(7) var<storage, read> shadows: array<Shadow>;
+@group(0) @binding(8) var atlas: texture_2d_array<f32>;
+@group(0) @binding(9) var small_images: texture_2d_array<f32>; // premultiplied
 
 @group(1) @binding(0) var image: texture_2d<f32>; // premultiplied
 
@@ -115,6 +128,10 @@ struct VertexOutput {
 
 fn is_mask(shape_id: u32) -> bool {
     return shape_id != NONE && (shape_id & MASK_BIT) != 0u;
+}
+
+fn is_shadow(shape_id: u32) -> bool {
+    return shape_id != NONE && (shape_id & (MASK_BIT | SHADOW_BIT)) == SHADOW_BIT;
 }
 
 fn apply(matrix: vec4<f32>, p: vec2<f32>) -> vec2<f32> {
@@ -218,6 +235,102 @@ fn mask_coverage(id: u32, device: vec2<f32>) -> f32 {
         return 0.0;
     }
     return textureLoad(atlas, mask.atlas + offset, mask.page, 0).r;
+}
+
+// Abramowitz and Stegun, formula 7.1.26. The error is below 1.5e-7.
+fn erf(x: f32) -> f32 {
+    let t = 1.0 / (1.0 + 0.3275911 * abs(x));
+    let series = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t
+        - 0.284496736) * t + 0.254829592) * t;
+    let result = 1.0 - series * exp(-x * x);
+    return select(result, -result, x < 0.0);
+}
+
+// Part of a normal distribution that lies below `x`.
+fn normal_cdf(x: f32) -> f32 {
+    return 0.5 + 0.5 * erf(x * 0.70710678);
+}
+
+// How far a round corner moves the end of a line inwards. `depth` is the distance
+// from the horizontal edge.
+fn corner_inset(radius: vec2<f32>, depth: f32) -> f32 {
+    if depth >= radius.y {
+        return 0.0;
+    }
+    let y = 1.0 - depth / radius.y;
+    return radius.x * (1.0 - sqrt(max(1.0 - y * y, 0.0)));
+}
+
+// Must match `shadow_coverage` of pwart_raster.
+const STRIPS: u32 = 16u;
+
+// Coverage of a blurred rrect. Along a horizontal line, a blurred interval has an
+// exact formula. So the shape is cut into strips, whose ends follow the corners.
+fn blurred_coverage(
+    id: u32,
+    sigma: f32,
+    p: vec2<f32>,
+    inverse: vec4<f32>,
+    units: vec2<f32>,
+) -> f32 {
+    if sigma <= 0.0 {
+        return rrect_coverage(id, p, inverse, units);
+    }
+    let shape = rrects[id];
+    // The variance of a pixel, because a pixel is not a point.
+    let sigmas = sqrt(vec2<f32>(sigma * sigma) + units * units / 12.0);
+    let lower = (shape.rect.xy - p) / sigmas;
+    let upper = (shape.rect.zw - p) / sigmas;
+    if all(shape.radii_x <= vec4<f32>(0.0)) {
+        return (normal_cdf(upper.x) - normal_cdf(lower.x)) * (normal_cdf(upper.y) - normal_cdf(lower.y));
+    }
+
+    // From here on, y counts standard deviations lower the pixel.
+    let start = max(lower.y, -3.0);
+    let end = min(upper.y, 3.0);
+    if start >= end {
+        return 0.0;
+    }
+    let height = (end - start) / f32(STRIPS);
+    var coverage = 0.0;
+    // Everything beyond the outermost strips counts as part of them.
+    var below = select(normal_cdf(lower.y), 0.0, start > lower.y);
+    for (var i = 1u; i <= STRIPS; i++) {
+        let edge = start + height * f32(i);
+        var next = 1.0;
+        if i < STRIPS {
+            next = normal_cdf(edge);
+        } else if end >= upper.y {
+            next = normal_cdf(upper.y);
+        }
+        let middle = p.y + (edge - 0.5 * height) * sigmas.y;
+        let depth_top = middle - shape.rect.y;
+        let depth_bottom = shape.rect.w - middle;
+        // Top-left, top-right, bottom-right, bottom-left.
+        let inset_left = max(
+            corner_inset(vec2<f32>(shape.radii_x.x, shape.radii_y.x), depth_top),
+            corner_inset(vec2<f32>(shape.radii_x.w, shape.radii_y.w), depth_bottom),
+        );
+        let inset_right = max(
+            corner_inset(vec2<f32>(shape.radii_x.y, shape.radii_y.y), depth_top),
+            corner_inset(vec2<f32>(shape.radii_x.z, shape.radii_y.z), depth_bottom),
+        );
+        let left = normal_cdf((shape.rect.x + inset_left - p.x) / sigmas.x);
+        let right = normal_cdf((shape.rect.z - inset_right - p.x) / sigmas.x);
+        coverage += (next - below) * max(right - left, 0.0);
+        below = next;
+    }
+    return coverage;
+}
+
+fn shadow_coverage(id: u32, p: vec2<f32>, inverse: vec4<f32>, units: vec2<f32>) -> f32 {
+    let shadow = shadows[id];
+    let inside = rrect_coverage(shadow.box_id, p, inverse, units);
+    let blurred = blurred_coverage(shadow.caster_id, shadow.sigma_local, p, inverse, units);
+    if shadow.is_inset != 0u {
+        return (1.0 - blurred) * inside;
+    }
+    return blurred * (1.0 - inside);
 }
 
 fn clip_coverage(device: vec2<f32>, clip_device: vec4<f32>, first_id: u32) -> f32 {
@@ -335,10 +448,14 @@ fn image_color(paint: Paint, p: vec2<f32>) -> vec4<f32> {
     return mix(upper, lower, weight.y);
 }
 
-fn paint_color(id: u32, position_local: vec2<f32>) -> vec4<f32> {
+fn paint_color(id: u32, position_local: vec2<f32>, device: vec2<f32>) -> vec4<f32> {
     let paint = paints[id];
     if paint.kind == KIND_SOLID {
         return paint.color;
+    }
+    if paint.kind == KIND_LAYER {
+        let index = vec2<i32>(floor(device)) - vec2<i32>(paint.origin);
+        return paint.color * textureLoad(image, index, 0);
     }
     let p = apply(paint.matrix, position_local - paint.origin);
     switch paint.kind {
@@ -378,6 +495,9 @@ fn shade(in: VertexOutput) -> Shaded {
         coverage = box_coverage(in.rect_local, position_local, units);
     } else if is_mask(in.ids.w) {
         coverage = mask_coverage(in.ids.w & ~MASK_BIT, device);
+    } else if is_shadow(in.ids.w) {
+        let id = in.ids.w & ~SHADOW_BIT;
+        coverage = shadow_coverage(id, position_local, transform.inverse, units);
     } else {
         coverage = rrect_coverage(in.ids.w, position_local, transform.inverse, units);
     }
@@ -393,7 +513,7 @@ fn shade(in: VertexOutput) -> Shaded {
     if coverage <= 0.0 {
         return Shaded(vec4<f32>(0.0), 0.0);
     }
-    return Shaded(paint_color(in.ids.y, position_local), coverage);
+    return Shaded(paint_color(in.ids.y, position_local, device), coverage);
 }
 
 // For blend modes that the hardware can do.

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Affine, GlyphRun, LayerPaint, Paint, Path, Point, RRect, Rect, Stroke};
+use crate::{Affine, Filter, GlyphRun, LayerPaint, Paint, Path, Point, RRect, Rect, Stroke};
 
 /// Index into [`Picture::paints`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +22,14 @@ pub struct GlyphRunId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StrokeId(pub u32);
 
+/// Index into [`Picture::layers`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayerId(pub u32);
+
+/// Index into [`Picture::filters`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FiltersId(pub u32);
+
 /// One recorded command. Shapes that are drawn are finite and not empty.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -32,10 +40,10 @@ pub enum Op {
     ///
     /// Clips and transforms from outside apply to the finished layer and to the
     /// content, respectively. Content outside of `bounds`, rounded out to whole
-    /// device pixels, is cut off.
+    /// device pixels, is cut off before any filters.
     SaveLayer {
         bounds: Option<Rect>,
-        paint: LayerPaint,
+        paint: LayerId,
     },
     /// Ends a `Save` or a `SaveLayer`.
     Restore,
@@ -68,6 +76,21 @@ pub enum Op {
         stroke: Option<StrokeId>,
         paint: PaintId,
     },
+    /// Blurred area inside `caster`, but only outside of `shape`. If `is_inset`,
+    /// blurred area outside of `caster`, but only inside of `shape`.
+    DrawBoxShadow {
+        caster: RRectId,
+        shape: RRectId,
+        /// Standard deviation in local units, not negative.
+        sigma: f32,
+        is_inset: bool,
+        paint: PaintId,
+    },
+    /// Replaces what has been drawn inside of a shape by a filtered copy.
+    FilterBackdrop {
+        shape: RRectId,
+        filters: FiltersId,
+    },
     /// The area inside `outer` but not inside `inner`.
     DrawDRRect {
         outer: RRectId,
@@ -91,6 +114,8 @@ pub(crate) struct Inner {
     pub paths: Vec<Path>,
     pub glyph_runs: Vec<GlyphRun>,
     pub strokes: Vec<Stroke>,
+    pub layers: Vec<LayerPaint>,
+    pub filters: Vec<Vec<Filter>>,
 }
 
 impl Picture {
@@ -116,6 +141,16 @@ impl Picture {
     /// are part of the commands.
     pub fn paints(&self) -> &[Paint] {
         &self.inner.paints
+    }
+
+    /// All filters are usable, and alpha is in `0..=1`.
+    pub fn layers(&self) -> &[LayerPaint] {
+        &self.inner.layers
+    }
+
+    /// Usable filters for backdrops, at least one each.
+    pub fn filters(&self) -> &[Vec<Filter>] {
+        &self.inner.filters
     }
 
     /// With a positive finite width, a miter limit of at least 1, and usable dashes.

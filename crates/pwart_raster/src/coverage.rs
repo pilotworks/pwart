@@ -105,3 +105,81 @@ fn ellipse_coverage(p: [f64; 2], radius: [f64; 2], space: &Space) -> f64 {
     let distance = (length - 1.0) / gx.hypot(gy);
     (0.5 - distance).clamp(0.0, 1.0)
 }
+
+/// Coverage of a blurred rrect at `p`, with the standard deviation in local units.
+///
+/// Along a horizontal line, a blurred interval has an exact formula. So the shape
+/// is cut into strips, whose ends follow the round corners. This is far cheaper
+/// than a real blur, and does not need any texture.
+pub(crate) fn shadow_coverage(shape: &RRect, sigma: f64, p: [f64; 2], space: &Space) -> f64 {
+    /// Must match `shape.wgsl`.
+    const STRIPS: u32 = 16;
+
+    if sigma <= 0.0 {
+        return rrect_coverage(shape, p, space);
+    }
+    // Pixels are not points. Averaging over their area is a blur as well, with a
+    // variance of 1 / 12, and variances add up.
+    let [sigma_x, sigma_y] = space.units.map(|u| (sigma * sigma + u * u / 12.0).sqrt());
+    let [left, top, right, bottom] = to_f64(shape.rect);
+    // How much of the blur lies below a certain place.
+    let below_x = |x: f64| normal_cdf((x - p[0]) / sigma_x);
+    let below_y = |y: f64| normal_cdf((y - p[1]) / sigma_y);
+    if shape.is_rect() {
+        return (below_x(right) - below_x(left)) * (below_y(bottom) - below_y(top));
+    }
+
+    let start = top.max(p[1] - 3.0 * sigma_y);
+    let end = bottom.min(p[1] + 3.0 * sigma_y);
+    if start >= end {
+        return 0.0;
+    }
+    let [tl, tr, br, bl] = shape.radii.map(|r| [f64::from(r.x), f64::from(r.y)]);
+    // How far a corner moves the end of a line inwards. `depth` is the distance
+    // from the horizontal edge.
+    let inset = |radius: [f64; 2], depth: f64| {
+        if depth >= radius[1] {
+            return 0.0;
+        }
+        let y = 1.0 - depth / radius[1];
+        radius[0] * (1.0 - (1.0 - y * y).max(0.0).sqrt())
+    };
+    let mut coverage = 0.0;
+    // Everything beyond the outermost strips counts as part of them.
+    let mut below = if start > top { 0.0 } else { below_y(top) };
+    for i in 1..=STRIPS {
+        let edge = start + (end - start) * f64::from(i) / f64::from(STRIPS);
+        let middle = edge - (end - start) * 0.5 / f64::from(STRIPS);
+        let next = if i < STRIPS {
+            below_y(edge)
+        } else if end < bottom {
+            1.0
+        } else {
+            below_y(bottom)
+        };
+        let from = left + inset(tl, middle - top).max(inset(bl, bottom - middle));
+        let to = right - inset(tr, middle - top).max(inset(br, bottom - middle));
+        coverage += (next - below) * (below_x(to) - below_x(from)).max(0.0);
+        below = next;
+    }
+    coverage
+}
+
+/// Part of a normal distribution that lies below `x`.
+fn normal_cdf(x: f64) -> f64 {
+    0.5 + 0.5 * erf(x / std::f64::consts::SQRT_2)
+}
+
+/// Abramowitz and Stegun, formula 7.1.26. The error is below 1.5e-7.
+fn erf(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
+    let series = [
+        1.061_405_429,
+        -1.453_152_027,
+        1.421_413_741,
+        -0.284_496_736,
+        0.254_829_592,
+    ];
+    let polynomial = series.iter().fold(0.0, |sum, factor| (sum + factor) * t);
+    (1.0 - polynomial * (-x * x).exp()).copysign(x)
+}

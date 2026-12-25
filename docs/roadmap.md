@@ -4,7 +4,7 @@ Milestones are ordered by dependency and carry no dates. A milestone is done whe
 
 **Write by hand** items are the core algorithms, written in this repo instead of taken from a library. Reading for each milestone is in [learning](learning.md).
 
-**Current:** M1 to M6 are written and pass on macOS. Two things are open: CI has never run, because the repo has no remote yet, and the first real use described after M4 has not happened. M7 is next.
+**Current:** M1 to M7 are written and pass on macOS. Two things are open: CI has never run, because the repo has no remote yet, and the first real use described after M4 has not happened. M8 is next.
 
 ## Platform support
 
@@ -114,6 +114,8 @@ A `font-rs`-style accumulation buffer sums signed areas, so it does not handle `
 - Measure first: CPU time per step, GPU timestamps, draw call count, upload volume.
 - Tile cache, damage tracking, scrolling without redrawing old content.
 - Hostile content: the worst stroke found so far still takes 2.4 seconds for a 24x24 image. A budget per frame is needed before untrusted pages can be drawn.
+- Hostile layers: nested blurs of the largest size each make the layer around them larger. Three of them want about a hundred million pixels, which the GPU renderer cuts to the largest texture and the CPU renderer does not. The budget has to cover memory as well.
+- Large blurs have not been timed yet.
 - Many layers: they all need a texture at the same time if they share a parent, and every copy of a backdrop starts a new pass. Measure on real pages before changing either.
 - Mipmaps, so images shrunk to less than half their size stop skipping pixels.
 - Compare long clip chains with masks, see [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader).

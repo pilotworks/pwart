@@ -4,6 +4,8 @@ mod atlas;
 mod buffer;
 mod context;
 mod error;
+mod filter_pipeline;
+mod filters;
 mod images;
 mod layers;
 mod masks;

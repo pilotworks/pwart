@@ -16,7 +16,8 @@ pub struct FrameStats {
     pub draw_calls: usize,
     /// Commands left after dropping the invisible ones.
     pub instances: usize,
-    /// More than one if there are layers or blend modes that read the backdrop.
+    /// More than one if there are layers, filters, or blend modes that read the
+    /// backdrop.
     pub passes: usize,
     /// Masks of paths and glyphs that were not in the cache.
     pub masks_rasterized: usize,

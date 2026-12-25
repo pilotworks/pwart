@@ -1,7 +1,7 @@
 use crate::{
-    Affine, FillRule, GlyphRun, GlyphRunId, Image, Join, LayerPaint, Op, Paint, PaintId, Path,
-    PathBuilder, PathId, Picture, Point, RRect, RRectId, Radius, Rect, Sampling, Shader, Stroke,
-    StrokeId, Style, TileMode, picture::Inner,
+    Affine, BoxShadow, FillRule, Filter, FiltersId, GlyphRun, GlyphRunId, Image, Join, LayerId,
+    LayerPaint, Op, Paint, PaintId, Path, PathBuilder, PathId, Picture, Point, RRect, RRectId,
+    Radius, Rect, Sampling, Shader, Stroke, StrokeId, Style, TileMode, picture::Inner,
 };
 
 /// Records drawing commands into a [`Picture`]. Never draws anything itself.
@@ -25,6 +25,8 @@ impl Canvas {
                 paths: Vec::new(),
                 glyph_runs: Vec::new(),
                 strokes: Vec::new(),
+                layers: Vec::new(),
+                filters: Vec::new(),
             },
             last_paint: None,
             depth: 0,
@@ -60,10 +62,9 @@ impl Canvas {
             if is_usable { rect } else { Rect::default() }
         });
         self.depth += 1;
-        self.recording.ops.push(Op::SaveLayer {
-            bounds,
-            paint: layer.canonical(),
-        });
+        self.recording.layers.push(layer.canonical());
+        let paint = LayerId((self.recording.layers.len() - 1) as u32);
+        self.recording.ops.push(Op::SaveLayer { bounds, paint });
     }
 
     /// Undoes every state change since the matching `save`. Finishes the layer if
@@ -194,6 +195,53 @@ impl Canvas {
             ..paint.clone()
         };
         self.draw_drrect(&grown(half), &grown(-half), &paint);
+    }
+
+    /// Draws the shadow of a box, but not the box. Nothing is drawn below the box
+    /// itself, so it may be translucent. Shadows that are `inset` go on top of the
+    /// background of the box instead, and are only visible inside.
+    pub fn draw_box_shadow(&mut self, shape: &RRect, shadow: &BoxShadow) {
+        if shape.rect.is_empty() || !shape.is_finite() || !shadow.is_finite() {
+            return;
+        }
+        let paint = Paint::fill(shadow.color);
+        let caster = shadow.caster(shape);
+        if caster.rect.is_empty() || !caster.is_finite() {
+            // Without a hole, no light falls into the box.
+            if shadow.inset {
+                self.draw_rrect(shape, &paint);
+            }
+            return;
+        }
+        if let Some(paint) = self.add_paint(&paint) {
+            let caster = self.add_rrect(&caster);
+            let shape = self.add_rrect(shape);
+            self.recording.ops.push(Op::DrawBoxShadow {
+                caster,
+                shape,
+                sigma: shadow.blur_sigma.max(0.0),
+                is_inset: shadow.inset,
+                paint,
+            });
+        }
+    }
+
+    /// Replaces everything drawn so far inside of `shape` by a filtered copy, for
+    /// effects such as frosted glass. Draw the translucent glass on top afterwards.
+    ///
+    /// Only sees what is in the current layer. A blur treats the edges of the shape
+    /// like mirrors, so colors from outside do not leak in.
+    pub fn filter_backdrop(&mut self, shape: &RRect, filters: &[Filter]) {
+        let filters: Vec<Filter> = filters.iter().filter_map(Filter::canonical).collect();
+        if shape.rect.is_empty() || !shape.is_finite() || filters.is_empty() {
+            return;
+        }
+        let shape = self.add_rrect(shape);
+        self.recording.filters.push(filters);
+        let filters = FiltersId((self.recording.filters.len() - 1) as u32);
+        self.recording
+            .ops
+            .push(Op::FilterBackdrop { shape, filters });
     }
 
     /// Fills a path, or draws along it if the paint has a stroke. When filling,

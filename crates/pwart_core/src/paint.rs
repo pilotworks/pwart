@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use crate::{Affine, BlendMode, Color, Image, Point, Radius, Rect, Stroke, Style, color::unit};
+use crate::{
+    Affine, BlendMode, Color, Filter, Image, Point, Radius, Rect, Stroke, Style, color::unit,
+};
 
 /// Gradients shorter than this have no usable direction or size.
 const MIN_GRADIENT_SIZE: f32 = 1e-6;
@@ -232,8 +234,10 @@ impl Paint {
 }
 
 /// How a finished layer is put on what is below it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LayerPaint {
+    /// Applied to the layer one after the other, before anything else.
+    pub filters: Vec<Filter>,
     /// Applies to the layer as a whole, unlike the alpha of single shapes.
     pub alpha: f32,
     pub blend: BlendMode,
@@ -242,6 +246,7 @@ pub struct LayerPaint {
 impl LayerPaint {
     pub const fn new() -> Self {
         Self {
+            filters: Vec::new(),
             alpha: 1.0,
             blend: BlendMode::SrcOver,
         }
@@ -257,8 +262,18 @@ impl LayerPaint {
         self
     }
 
-    pub(crate) fn canonical(self) -> Self {
-        self.with_alpha(unit(self.alpha))
+    /// Adds a filter after those that are already there.
+    pub fn with_filter(mut self, filter: Filter) -> Self {
+        self.filters.push(filter);
+        self
+    }
+
+    pub(crate) fn canonical(&self) -> Self {
+        Self {
+            filters: self.filters.iter().filter_map(Filter::canonical).collect(),
+            alpha: unit(self.alpha),
+            blend: self.blend,
+        }
     }
 }
 

@@ -69,7 +69,10 @@ stops:      [color + offset]
 rrects:     [rect + 4 elliptical radii], used by shapes and by clips
 clips:      [rrect or mask id + device-to-local transform + id of the parent clip]
 masks:      [device rect + position in the atlas]
+shadows:    [ids of two rrects + sigma]
 ```
+
+These are seven of the eight storage buffers that WebGPU guarantees per shader stage. After one more, tables have to share a buffer.
 
 As a result, changing the transform, the color, the gradient, the shape or the clip does **not** break a batch. A batch breaks only when the kind of blending, the texture or the layer changes. Shapes without an image fit into any batch.
 
@@ -81,8 +84,8 @@ Keep the number of pipelines small and fixed:
 
 | Pipeline | Draws | Exists |
 |---|---|---|
-| `shape` | Rects, rrects, borders, and masks from the atlas, filled with a color, a gradient, an image or a finished layer; later box shadows | yes |
-| `blur` | Gaussian blur along two axes | M7 |
+| `shape` | Rects, rrects, borders, and masks from the atlas, filled with a color, a gradient, an image or a finished layer; box shadows | yes |
+| `filter` | The passes that filters are made of: blur, shrink, enlarge, shadow, color matrix | yes |
 
 `shape` has seven variants: one for each blend mode that hardware can do, and one for all the others. All of them are created when the renderer is initialized, to avoid stutter from compiling shaders mid-run. Why `shape` handles all paints is in [D11](decisions.md#d11-one-shader-for-every-shape-and-paint).
 
@@ -187,7 +190,7 @@ Two texture arrays, all of whose pages are bound at once, so nothing in them spl
 
 ## Layers and blending
 
-`save_layer` draws its content into a texture of its own, which is then drawn like an image. It is needed when opacity applies to a whole group, when a blend mode must apply to the group as a whole, or for masks and, from M7 on, filters.
+`save_layer` draws its content into a texture of its own, which is then drawn like an image. It is needed when opacity applies to a whole group, when a blend mode must apply to the group as a whole, or for masks and filters.
 
 **Order.** The planner keeps one list of batches per open layer. A layer is finished at its `restore`, so layers end up in a list where every one comes after those inside it, and the target comes last. The renderer simply works through that list. Layers therefore never interrupt the pass of the layer around them, which matters on mobile GPUs. The price is that all layers with the same parent exist at the same time.
 
@@ -200,6 +203,22 @@ Two texture arrays, all of whose pages are bound at once, so nothing in them spl
 **Blending.** Six modes are done by the hardware: those where fading the source by the coverage gives correct edges. For all others, the shader reads the pixel below and computes the final color. A shader cannot read the texture it draws into, so the pass ends, the affected area is copied, and a new pass begins. Commands that do not overlap share a copy, even with different modes.
 
 If the target itself cannot be copied, the picture is drawn into a layer that stands in for it.
+
+## Shadows and filters
+
+**Box shadows** are drawn by the `shape` pipeline, without any texture. Along a horizontal line, a blurred interval has an exact formula with the error function. The shader cuts the shape into 16 strips within three standard deviations of the pixel, moves the ends of each strip along the round corners, and adds them up with their exact weights. Plain rects need only one multiplication of two such intervals. Shadows therefore share batches with everything else.
+
+A pixel is an area, not a point. Averaging over it is a blur of its own with a variance of 1/12, which is added to that of the shadow. Without this, shadows with a sigma below one pixel would be too sharp.
+
+**Filters** become a list of passes while planning, in `filters.rs`. For each filter, going backwards from what the clips show, the planner works out which pixels are needed. The layer is enlarged by the same amount, because things outside of the screen can be blurred into it. `layer_region` is shared by both renderers, since a difference of one pixel would be visible.
+
+**Blur.** One pass along x, one along y. The pixel itself is in the middle of an odd number of samples, so nothing moves by half a pixel. Samples outside of the layer are transparent and still count, and colors are premultiplied, so edges fade without getting darker.
+
+For a sigma above 8 pixels, blocks of 2, 4, 8 or more pixels are averaged first. The small image is blurred with a sigma of 4 to 8 and enlarged with linear interpolation. Averaging and interpolating are blurs as well. Variances add up, so theirs are subtracted from the one in the middle, and the total is what was asked for.
+
+Intermediate results have 16-bit floats per channel. With 8 bits, wide and faint shadows would show steps.
+
+**Backdrop filters** interrupt the pass like blend modes do: the area below the shape is copied, filtered, and drawn with `Src` through the same path as those modes. The planner treats all of the area as touched, not just what the clips show, because all of it is read.
 
 ## Browser integration
 

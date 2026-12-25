@@ -1,8 +1,8 @@
 //! These tests need a GPU adapter.
 
 use pwart_core::{
-    Affine, AlphaType, Canvas, Color, FillRule, GlyphRun, Image, Paint, Path, PathBuilder, Picture,
-    Pixmap, Point, PositionedGlyph, Rect, Shader,
+    Affine, AlphaType, Canvas, Color, FillRule, Filter, GlyphRun, Image, Paint, Path, PathBuilder,
+    Picture, Pixmap, Point, PositionedGlyph, RRect, Rect, Shader,
 };
 use pwart_gpu::{Error, FrameStats, GpuContext, Offscreen, Renderer, RendererOptions, wgpu};
 use pwart_testing::{
@@ -170,6 +170,28 @@ fn scenes_match_the_cpu() {
     }
 }
 
+/// The soft edge of a slanted corner is outside of the pixels that were copied.
+/// Whatever an old texture has there must not show up.
+#[test]
+fn backdrop_filters_never_show_leftovers() {
+    let mut gpu = Gpu::new();
+    let leftovers = record(|c| {
+        c.filter_backdrop(
+            &RRect::uniform(Rect::from_ltrb(0.0, 0.0, 100.0, 50.0), 0.0),
+            &[Filter::invert(0.5)],
+        );
+    });
+    let slanted = record(|c| {
+        c.concat(Affine::skew(3.0, 0.0).then(Affine::translate(0.3, 10.6)));
+        let shape = RRect::uniform(Rect::from_ltrb(0.0, 0.0, 30.0, 15.0), 0.0);
+        c.filter_backdrop(&shape, &[Filter::Blur(2.0)]);
+    });
+    gpu.render(&leftovers, 100, 50, Color::BLACK);
+    // White, blurred, is still white.
+    let image = gpu.render(&slanted, 100, 50, Color::WHITE);
+    assert!(image.pixels().iter().all(|p| *p == [255; 4]));
+}
+
 #[test]
 fn random_pictures_match_the_cpu() {
     let mut gpu = Gpu::new();
@@ -178,8 +200,8 @@ fn random_pictures_match_the_cpu() {
         let picture = random_picture(seed, 200.0, 150.0, 40);
         let expected = pwart_raster::render(&picture, 200, 150, Some(Color::WHITE));
         let actual = gpu.render(&picture, 200, 150, Color::WHITE);
-        largest = largest.max(difference(&expected, &actual, CPU_GPU).max_channel);
-        assert_images_match(&format!("random-{seed}"), &expected, &actual, CPU_GPU);
+        largest = largest.max(difference(&expected, &actual, RANDOM).max_channel);
+        assert_images_match(&format!("random-{seed}"), &expected, &actual, RANDOM);
     }
     println!("largest channel difference: {largest}");
 }
@@ -406,9 +428,22 @@ fn scene_tolerance(name: &str) -> Tolerance {
             channel: 6,
             outliers: 0,
         },
+        // `saturate(2.5)` turns a rounding difference of 1 in the layer into 3.4.
+        "filter_colors" => Tolerance {
+            channel: 4,
+            outliers: 0,
+        },
         _ => CPU_GPU,
     }
 }
+
+/// Dozens of commands on top of each other. Modes like `Overlay` double whatever
+/// difference is there already. In a thousand pictures, 45 pixels were off by 3 or
+/// 4, and none by more.
+const RANDOM: Tolerance = Tolerance {
+    channel: 4,
+    outliers: 0,
+};
 
 /// Measured below; see docs/testing.md.
 const CPU_GPU: Tolerance = Tolerance {

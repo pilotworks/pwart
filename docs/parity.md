@@ -20,10 +20,12 @@ This table is the only place that records which features actually work.
 | Path fill | `drawPath` | ✅ | ✅ | M3 |
 | Path clip | `clipPath` | ✅ | ✅ | M3 |
 | Glyphs (no COLR, no hinting) | `drawGlyphs` | ✅ | ✅ | M4 |
-| Layers (no filters yet) | `saveLayer` | ✅ | ✅ | M5 |
+| Layers | `saveLayer` | ✅ | ✅ | M5 |
 | Blend modes (all but `kModulate`) | `SkBlendMode` | ✅ | ✅ | M5 |
 | Strokes, dashes | `SkPaint`, `SkDashPathEffect` | ✅ | ✅ | M6 |
-| Blur, filters | `SkImageFilter` | ⬜ | ⬜ | M7 |
+| Box shadows | `SkRRectBlur` | ✅ | ✅ | M7 |
+| Blur, drop shadow, color matrix | `SkImageFilter`, `SkColorFilter` | ✅ | ✅ | M7 |
+| Backdrop filters | `SaveLayerRec::fBackdrop` | ✅ | ✅ | M7 |
 | Path boolean operations | `SkPathOps` | ⬜ | ➖ | M10 |
 | Custom shaders | `SkRuntimeEffect` | ⬜ | ⬜ | M10 |
 | LCD text | yes | ➖ | ➖ | |
@@ -47,9 +49,9 @@ This table is the only place that records which features actually work.
 | `text-decoration` (solid lines; the text does not interrupt them) | `draw_rect`, `draw_path` | 🟨 | M4 |
 | `opacity` | `save_layer` | ✅ | M5 |
 | `mix-blend-mode` | `save_layer` | ✅ | M5 |
-| `box-shadow` | `draw_box_shadow` | ⬜ | M7 |
-| `text-shadow`, `filter` | `save_layer` + filter | ⬜ | M7 |
-| `backdrop-filter` | needs its own API, not designed yet | ⬜ | M7 |
+| `box-shadow` | `draw_box_shadow` | ✅ | M7 |
+| `text-shadow`, `filter` (all functions except `url()`) | `save_layer` + filter | ✅ | M7 |
+| `backdrop-filter` | `filter_backdrop` | ✅ | M7 |
 | `mask-image` | `save_layer` with `DstIn` | ✅ | M5 |
 | `transform` 2D | `concat` | ✅ | M1 |
 | `transform` 3D | layer compositing | ⬜ | M10 |

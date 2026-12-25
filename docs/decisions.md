@@ -155,3 +155,33 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 **Cost:** about three times as many edges to rasterize. The result is cached like any mask.
 
 **Revisit when:** strokes that change every frame show up in measurements, or when M9 moves paths to the GPU, where overlaps cost more.
+
+## D19. Compute box shadows, blur only what has no formula
+
+**Considered:** a texture per shadow, as with any other blur, or nine patches cut from a cached one, as Skia does. Both need textures, passes and a cache. Nine patches also fail when the blur is larger than the box, or the corners are uneven.
+
+**Why a formula:** no texture, no pass and no cache, for any size and transform. The result is within 1% of a real blur of the real shape; CSS allows 5%.
+
+**Cost:** up to 32 evaluations of the error function per pixel for rounded boxes.
+
+**Revisit when:** M8 finds pages where large shadows dominate the time for shading.
+
+## D20. Large blurs work on a smaller copy
+
+**Considered:** blurring at full size, which needs over 1500 samples per pixel for the largest sigma. Three box blurs, which the specification allows, are independent of the size only with running sums, and those need compute shaders. Dual Kawase blurs are fast but not Gaussian, and only offer some sizes.
+
+**Why:** at most 49 samples per pixel and axis, with a result that differs from the exact blur by at most 2 of 255 in all scenes. The CPU renderer always does the exact blur, so this stays checked.
+
+**Cost:** linear interpolation is not exactly a Gaussian. It is good enough because the small image keeps a sigma of at least about 4.
+
+**Revisit when:** M8 measures blurs on mobile.
+
+## D21. Backdrop filters are a command, not a property of layers
+
+**Considered:** a `backdrop` field in `LayerPaint`, like Skia. The filtered backdrop would then become the content of the layer, and the opacity of the layer would also apply to it.
+
+**Why a command:** it does one thing, which is easy to describe: replace what is inside of a shape. The shape gives the round corners and the edge for the mirror, which layers do not have. Glass, tint and content are then drawn on top like anything else.
+
+**Cost:** opacity on an element with a `backdrop-filter` has to be combined by the caller.
+
+**Revisit when:** the browser needs that combination.

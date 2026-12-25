@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use bytemuck::cast_slice;
 use pwart_core::{BlendMode, Color, Rect};
 
@@ -5,13 +7,14 @@ use crate::{
     Error,
     atlas::Atlas,
     buffer::GrowBuffer,
+    filter_pipeline::FilterPipeline,
     images::ImageCache,
     layers::{Backdrop, LayerPool, texture_size},
     plan::{Batch, BatchBlend, BatchTexture, Caches, Instance, LayerPlan, Plan},
 };
 
 /// Number of storage buffers, bound after the frame uniforms.
-const TABLES: usize = 6;
+const TABLES: usize = 7;
 const FIRST_ATLAS_BINDING: u32 = TABLES as u32 + 1;
 
 /// Size of `struct Frame` in the shader.
@@ -44,13 +47,16 @@ pub(crate) struct ShapePipeline {
     bind_group: wgpu::BindGroup,
     /// One `Frame` per layer, selected by a dynamic offset.
     frames: GrowBuffer,
-    /// In binding order: transforms, paints, stops, rrects, clips, masks.
+    /// In binding order: transforms, paints, stops, rrects, clips, masks,
+    /// shadows.
     tables: [GrowBuffer; TABLES],
     instances: GrowBuffer,
     images: ImageCache,
     /// In binding order: masks, small images.
     atlases: [Atlas; 2],
     layers: LayerPool,
+    filters: FilterPipeline,
+    format: wgpu::TextureFormat,
     backdrop: Backdrop,
 }
 
@@ -89,6 +95,7 @@ impl ShapePipeline {
             "rrects",
             "clips",
             "masks",
+            "shadows",
         ]
         .map(|label| GrowBuffer::new(device, label, wgpu::BufferUsages::STORAGE));
         let instances = GrowBuffer::new(device, "instances", wgpu::BufferUsages::VERTEX);
@@ -108,7 +115,9 @@ impl ShapePipeline {
         Self {
             fixed: FIXED_MODES.map(|mode| pipeline(BatchBlend::Fixed(mode))),
             backdrop_pipeline: pipeline(BatchBlend::Backdrop),
-            layers: LayerPool::new(format),
+            layers: LayerPool::default(),
+            filters: FilterPipeline::new(device, images.layout()),
+            format,
             backdrop: Backdrop::new(device, images.layout(), format),
             bind_group: create_bind_group(device, &layout, &frames, &tables, &atlases),
             layout,
@@ -140,6 +149,7 @@ impl ShapePipeline {
             cast_slice(&plan.rrects),
             cast_slice(&plan.clips),
             cast_slice(&plan.masks),
+            cast_slice(&plan.shadows),
         ];
         let [mask_atlas, image_atlas] = &mut self.atlases;
         let mut replaced = mask_atlas.sync(device, queue, &mut caches.masks.slots);
@@ -189,6 +199,7 @@ impl ShapePipeline {
         result?;
         let instances: &[u8] = cast_slice(&plan.instances);
         self.instances.reserve(device, instances.len())?;
+        self.filters.upload(device, queue, &plan.filter_passes)?;
 
         queue.write_buffer(self.frames.buffer(), 0, &frames);
         for (table, bytes) in self.tables.iter().zip(contents) {
@@ -209,38 +220,40 @@ impl ShapePipeline {
         target: &Target<'_>,
     ) -> usize {
         let limits = device.limits();
-        let mut passes = 0;
+        let mut passes = plan.filter_passes.len();
+        // Drawing changes the pool, but nothing else.
+        let mut pool = std::mem::take(&mut self.layers);
         // Index into the pool, for each layer that is finished.
         let mut finished: Vec<usize> = Vec::new();
         for (index, layer) in plan.layers.iter().enumerate() {
             let is_target = index + 1 == plan.layers.len();
-            let texture = if is_target {
-                target.view.texture()
+            let mut slot = None;
+            let (texture, view) = if is_target {
+                (target.view.texture().clone(), target.view.clone())
             } else {
                 let size = layer_size(layer, limits.max_texture_dimension_2d);
-                let slot = self.layers.acquire(device, self.images.layout(), size);
-                finished.push(slot);
-                &self.layers.get(slot).texture
+                let index = pool.acquire(device, self.images.layout(), self.format, size);
+                slot = Some(index);
+                let layer = pool.get(index);
+                (layer.texture.clone(), layer.view.clone())
             };
-            let batches = || layer.batches.iter().map(|i| &plan.batches[*i as usize]);
-            if batches().any(|batch| batch.blend == BatchBlend::Backdrop) {
+            let mut batches = layer.batches.iter().map(|i| &plan.batches[*i as usize]);
+            if batches.any(|batch| batch.blend == BatchBlend::Backdrop) {
                 let (width, height) = (texture.width(), texture.height());
                 self.backdrop
                     .reserve(device, self.images.layout(), width, height);
             }
             let offset = index as u32 * limits.min_uniform_buffer_offset_alignment;
-            let recording = LayerRecording {
+            let mut recording = LayerRecording {
                 pipeline: self,
+                device,
+                pool: &mut pool,
                 plan,
                 layer,
                 frame_offset: offset,
                 finished: &finished,
                 texture,
-                view: if is_target {
-                    target.view
-                } else {
-                    &self.layers.get(finished[index]).view
-                },
+                view,
             };
             let load = if layer.starts_like_target {
                 match target.clear {
@@ -252,28 +265,37 @@ impl ShapePipeline {
             };
             passes += recording.record(encoder, load);
             for child in &layer.children {
-                self.layers.release(finished[*child as usize]);
+                pool.release(finished[*child as usize]);
+            }
+            if let Some(slot) = slot {
+                finished.push(self.filter(device, encoder, &mut pool, plan, &layer.filters, slot));
             }
         }
-        self.layers.end_frame();
+        pool.end_frame();
+        self.layers = pool;
         passes
     }
 
-    fn texture_bind_group(
+    /// Applies filters to a texture of the pool, and gives it back. Returns the one
+    /// with the result.
+    fn filter(
         &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pool: &mut LayerPool,
         plan: &Plan,
-        finished: &[usize],
-        texture: Option<BatchTexture>,
-    ) -> &wgpu::BindGroup {
-        match texture {
-            None => self.images.bind_group(None),
-            Some(BatchTexture::Image(index)) => {
-                self.images.bind_group(Some(&plan.images[index as usize]))
-            }
-            Some(BatchTexture::Layer(index)) => {
-                &self.layers.get(finished[index as usize]).bind_group
-            }
+        range: &Range<usize>,
+        input: usize,
+    ) -> usize {
+        if range.is_empty() {
+            return input;
         }
+        let passes = &plan.filter_passes;
+        let result = self
+            .filters
+            .encode(device, encoder, pool, passes, range.clone(), input);
+        pool.release(input);
+        result
     }
 
     fn pipeline(&self, blend: BatchBlend) -> &wgpu::RenderPipeline {
@@ -299,49 +321,100 @@ impl ShapePipeline {
 /// Everything needed to record the passes of one layer.
 struct LayerRecording<'a> {
     pipeline: &'a ShapePipeline,
+    device: &'a wgpu::Device,
+    pool: &'a mut LayerPool,
     plan: &'a Plan,
     layer: &'a LayerPlan,
     frame_offset: u32,
     finished: &'a [usize],
-    texture: &'a wgpu::Texture,
-    view: &'a wgpu::TextureView,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
 }
 
 impl LayerRecording<'_> {
     /// A new pass begins wherever the target has to be copied. Returns the number
-    /// of passes.
+    /// of passes, without those of filters.
     fn record(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         first: wgpu::LoadOp<wgpu::Color>,
     ) -> usize {
-        let mut batches = self
-            .layer
-            .batches
-            .iter()
-            .map(|i| &self.plan.batches[*i as usize])
-            .peekable();
+        let plan = self.plan;
+        let batches = self.layer.batches.iter();
+        let mut batches = batches.map(|i| &plan.batches[*i as usize]).peekable();
         let mut load = first;
-        // The batch that the last copy was made for.
-        let mut waiting: Option<&Batch> = None;
+        // The batch that the last copy was made for, and its filtered backdrop.
+        let mut waiting: Option<(&Batch, Option<usize>)> = None;
         let mut passes = 0;
         loop {
             {
                 let mut pass = self.begin_pass(encoder, load);
-                if let Some(batch) = waiting.take() {
-                    self.draw(&mut pass, batch);
+                if let Some((batch, filtered)) = waiting {
+                    self.draw(&mut pass, batch, filtered);
                 }
                 while let Some(batch) = batches.next_if(|b| b.blend != BatchBlend::Backdrop) {
-                    self.draw(&mut pass, batch);
+                    self.draw(&mut pass, batch, None);
                 }
+            }
+            if let Some((_, Some(filtered))) = waiting {
+                self.pool.release(filtered);
             }
             passes += 1;
             load = wgpu::LoadOp::Load;
-            waiting = batches.next();
-            let Some(batch) = waiting else {
+            let Some(batch) = batches.next() else {
                 return passes;
             };
             self.copy_backdrop(encoder, batch.bounds);
+            waiting = Some((batch, self.filter_backdrop(encoder, batch)));
+        }
+    }
+
+    /// Where the filtered copy of the target is in the pool, if the batch needs one.
+    fn filter_backdrop(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        batch: &Batch,
+    ) -> Option<usize> {
+        let Some(BatchTexture::Backdrop(index)) = batch.texture else {
+            return None;
+        };
+        let backdrop = &self.plan.backdrops[index as usize];
+        let (width, height) = (backdrop.area.width(), backdrop.area.height());
+        let max = self.device.limits().max_texture_dimension_2d;
+        let size = texture_size(width as u32, height as u32, max);
+        let pipeline = self.pipeline;
+        let layout = pipeline.images.layout();
+        let input = self
+            .pool
+            .acquire(self.device, layout, pipeline.format, size);
+        let origin = Some(wgpu::Origin3d::ZERO);
+        self.copy(
+            encoder,
+            backdrop.area,
+            &self.pool.get(input).texture,
+            origin,
+        );
+        let range = &backdrop.filters;
+        Some(pipeline.filter(self.device, encoder, self.pool, self.plan, range, input))
+    }
+
+    fn bind_group(
+        &self,
+        texture: Option<BatchTexture>,
+        filtered: Option<usize>,
+    ) -> &wgpu::BindGroup {
+        let images = &self.pipeline.images;
+        let slot = match texture {
+            None => None,
+            Some(BatchTexture::Image(index)) => {
+                return images.bind_group(Some(&self.plan.images[index as usize]));
+            }
+            Some(BatchTexture::Layer(index)) => Some(self.finished[index as usize]),
+            Some(BatchTexture::Backdrop(_)) => filtered,
+        };
+        match slot {
+            Some(slot) => &self.pool.get(slot).bind_group,
+            None => images.bind_group(None),
         }
     }
 
@@ -353,7 +426,7 @@ impl LayerRecording<'_> {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("layer"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: self.view,
+                view: &self.view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -370,34 +443,48 @@ impl LayerRecording<'_> {
         pass
     }
 
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, batch: &Batch) {
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, batch: &Batch, filtered: Option<usize>) {
         let pipeline = self.pipeline;
         pass.set_pipeline(pipeline.pipeline(batch.blend));
-        let texture = pipeline.texture_bind_group(self.plan, self.finished, batch.texture);
+        let texture = self.bind_group(batch.texture, filtered);
         pass.set_bind_group(1, texture, &[]);
         pass.draw(0..6, batch.instances.clone());
     }
 
-    /// Copies the given device pixels, keeping their place in the texture.
+    /// Copies the given device pixels for `fs_backdrop`, which finds them at the same
+    /// place.
     fn copy_backdrop(&self, encoder: &mut wgpu::CommandEncoder, bounds: Rect) {
+        let area = bounds.round_out();
+        self.copy(encoder, area, &self.pipeline.backdrop.texture, None);
+    }
+
+    /// Copies whole device pixels to `origin`, or to the same place if there is none.
+    fn copy(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        area: Rect,
+        to: &wgpu::Texture,
+        origin: Option<wgpu::Origin3d>,
+    ) {
         let region = self.layer.region;
-        let area = bounds.round_out().intersection(region);
+        // Layers can be cut off if they are too large.
+        let area = area.intersection(region);
         if area.is_empty() {
             return;
         }
-        let origin = wgpu::Origin3d {
+        let place = wgpu::Origin3d {
             x: (area.left - region.left) as u32,
             y: (area.top - region.top) as u32,
             z: 0,
         };
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
-                origin,
+                origin: place,
                 ..self.texture.as_image_copy()
             },
             wgpu::TexelCopyTextureInfo {
-                origin,
-                ..self.pipeline.backdrop.texture.as_image_copy()
+                origin: origin.unwrap_or(place),
+                ..to.as_image_copy()
             },
             wgpu::Extent3d {
                 width: area.width() as u32,

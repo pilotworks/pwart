@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use pwart_core::{
-    Affine, BlendMode, Canvas, Cap, Color, FillRule, GlyphRun, Join, LayerPaint, Paint, Path,
-    PathBuilder, Picture, Point, PositionedGlyph, RRect, Radius, Rect, Sampling, Shader, Stop,
-    Stroke, TileMode,
+    Affine, BlendMode, BoxShadow, Canvas, Cap, Color, DropShadow, FillRule, Filter, GlyphRun, Join,
+    LayerPaint, Paint, Path, PathBuilder, Picture, Point, PositionedGlyph, RRect, Radius, Rect,
+    Sampling, Shader, Stop, Stroke, TileMode,
 };
 
 use crate::{
@@ -49,16 +49,19 @@ pub fn random_picture(seed: u64, width: f32, height: f32, commands: usize) -> Pi
     let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, width, height));
     let mut depth = 0;
     for _ in 0..commands {
-        match random.next_u64() % 16 {
+        match random.next_u64() % 18 {
             0 => {
                 canvas.save();
                 depth += 1;
             }
             11 => {
                 let bounds = random_rect(&mut random, width, height, 0.4, 0.9);
-                let layer = LayerPaint::new()
+                let mut layer = LayerPaint::new()
                     .with_alpha(random.range(0.3, 1.0))
                     .with_blend(random_blend(&mut random));
+                while random.one_in(3) {
+                    layer = layer.with_filter(random_filter(&mut random));
+                }
                 canvas.save_layer(random.one_in(3).then_some(bounds), &layer);
                 depth += 1;
             }
@@ -105,6 +108,23 @@ pub fn random_picture(seed: u64, width: f32, height: f32, commands: usize) -> Pi
             7 | 8 => {
                 let path = path_from(&mut random, width, height);
                 canvas.draw_path(&path, &random_paint(&mut random, width, height));
+            }
+            16 => {
+                let rect = random_rect(&mut random, width, height, 0.05, 0.5);
+                let shape = random_rrect(&mut random, rect);
+                let shadow = BoxShadow {
+                    offset: Point::new(random.range(-15.0, 15.0), random.range(-15.0, 15.0)),
+                    blur_sigma: random.range(-2.0, 12.0),
+                    spread: random.range(-8.0, 8.0),
+                    color: random_color(&mut random),
+                    inset: random.one_in(2),
+                };
+                canvas.draw_box_shadow(&shape, &shadow);
+            }
+            17 => {
+                let rect = random_rect(&mut random, width, height, 0.1, 0.5);
+                let shape = random_rrect(&mut random, rect);
+                canvas.filter_backdrop(&shape, &[random_filter(&mut random)]);
             }
             _ => {
                 let rect = random_rect(&mut random, width, height, 0.01, 0.3);
@@ -298,6 +318,21 @@ fn random_blend(random: &mut Random) -> BlendMode {
     }
 }
 
+/// None of them makes small differences between colors much larger.
+fn random_filter(random: &mut Random) -> Filter {
+    match random.next_u64() % 8 {
+        0..3 => Filter::Blur(random.range(0.0, 14.0)),
+        3 | 4 => Filter::DropShadow(DropShadow {
+            offset: Point::new(random.range(-20.0, 20.0), random.range(-20.0, 20.0)),
+            blur_sigma: random.range(-2.0, 10.0),
+            color: random_color(random),
+        }),
+        5 => Filter::grayscale(random.range(0.0, 1.0)),
+        6 => Filter::invert(random.range(0.0, 1.0)),
+        _ => Filter::hue_rotate(random.range(-3.0, 3.0)),
+    }
+}
+
 /// Commands full of NaN, infinities, huge and degenerate values. Drawing them
 /// must not panic; what they look like does not matter.
 pub fn strange_picture(seed: u64) -> Picture {
@@ -321,7 +356,7 @@ pub fn strange_picture(seed: u64) -> Picture {
     let full = Rect::from_ltrb(0.0, 0.0, 32.0, 32.0);
     let black = Paint::fill(Color::BLACK);
     let mut canvas = Canvas::new(full);
-    for _ in 0..3 {
+    for round in 0..3 {
         let color = Color::new(pick(), pick(), pick(), pick());
         let rect = Rect::from_ltrb(pick(), pick(), pick(), pick());
         let radii = [0; 4].map(|_| Radius::new(pick(), pick()));
@@ -384,9 +419,35 @@ pub fn strange_picture(seed: u64) -> Picture {
             canvas.clip_path(&path);
         }
         canvas.concat(transform);
-        let layer = LayerPaint::new()
+        let shadow = BoxShadow {
+            offset: Point::new(pick(), pick()),
+            blur_sigma: pick(),
+            spread: pick(),
+            color,
+            inset: seed.is_multiple_of(5),
+        };
+        canvas.draw_box_shadow(&rrect, &shadow);
+        canvas.draw_box_shadow(&RRect::uniform(full, 4.0), &shadow);
+        let filters = [
+            Filter::Blur(pick()),
+            Filter::DropShadow(DropShadow {
+                offset: Point::new(pick(), 900.0 * pick()),
+                blur_sigma: pick(),
+                color,
+            }),
+            Filter::ColorMatrix([0; 20].map(|_| pick())),
+            Filter::hue_rotate(pick()),
+        ];
+        canvas.filter_backdrop(&RRect::uniform(full, 4.0), &filters);
+        canvas.filter_backdrop(&rrect, &filters);
+        let mut layer = LayerPaint::new()
             .with_alpha(pick())
             .with_blend(BlendMode::ALL[(seed % 28) as usize]);
+        // Only one of the layers. If all three had the largest blur, they would need
+        // a hundred million pixels, which says nothing about panics.
+        if round == 2 && seed.is_multiple_of(10) {
+            layer.filters = filters.into();
+        }
         canvas.save_layer(seed.is_multiple_of(3).then_some(rect), &layer);
         canvas.draw_rect(full, &black);
     }

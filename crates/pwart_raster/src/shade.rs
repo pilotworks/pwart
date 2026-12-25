@@ -148,7 +148,7 @@ fn tile_index(index: i64, start: i64, end: i64, tile: TileMode) -> Option<u32> {
     Some((start + tiled) as u32)
 }
 
-fn mix(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
+pub(crate) fn mix(a: [f64; 4], b: [f64; 4], t: f64) -> [f64; 4] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 

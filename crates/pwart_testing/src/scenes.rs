@@ -3,9 +3,9 @@
 use std::sync::{Arc, OnceLock};
 
 use pwart_core::{
-    Affine, AlphaType, BlendMode, Canvas, Cap, Color, FillRule, Image, Join, LayerPaint, Paint,
-    Path, PathBuilder, Picture, Point, RRect, Radius, Rect, Sampling, Shader, Stop, Stroke,
-    TileMode,
+    Affine, AlphaType, BlendMode, BoxShadow, Canvas, Cap, Color, DropShadow, FillRule, Filter,
+    Image, Join, LayerPaint, Paint, Path, PathBuilder, Picture, Point, RRect, Radius, Rect,
+    Sampling, Shader, Stop, Stroke, TileMode,
 };
 
 pub const WIDTH: u32 = 400;
@@ -78,6 +78,13 @@ pub const ALL: &[Scene] = scenes![
     stroke_transformed,
     stroke_boxes,
     stroke_text,
+    box_shadow,
+    box_shadow_transformed,
+    filter_blur,
+    filter_colors,
+    filter_shadows,
+    filter_clipped,
+    filter_backdrop,
     chart,
     grid_10000,
 ];
@@ -1388,6 +1395,296 @@ fn chart(c: &mut Canvas) {
         let origin = Point::new(point.x - label.advance / 2.0, area.bottom + 18.0);
         c.draw_glyphs(&label.run, origin, &Paint::fill(gray));
     }
+}
+
+fn drop(x: f32, y: f32, blur_sigma: f32, spread: f32, alpha: f32) -> BoxShadow {
+    BoxShadow {
+        offset: Point::new(x, y),
+        blur_sigma,
+        spread,
+        color: Color::new(0.0, 0.0, 0.0, alpha),
+        inset: false,
+    }
+}
+
+/// Shadows as they are common on web pages. The boxes in the middle row are
+/// translucent: nothing is drawn below them.
+fn box_shadow(c: &mut Canvas) {
+    let inset = |shadow| BoxShadow {
+        inset: true,
+        ..shadow
+    };
+    let glow = BoxShadow {
+        color: BLUE,
+        ..drop(0.0, 0.0, 10.0, 4.0, 1.0)
+    };
+    let shadows: [&[BoxShadow]; 12] = [
+        &[drop(0.0, 1.0, 1.5, 0.0, 0.5)],
+        &[
+            drop(0.0, 10.0, 7.5, -3.0, 0.3),
+            drop(0.0, 4.0, 3.0, -4.0, 0.4),
+        ],
+        &[drop(0.0, 0.0, 0.0, 1.0, 0.8)],
+        &[drop(8.0, 8.0, 0.0, 0.0, 0.5)],
+        &[drop(0.0, 6.0, 8.0, 0.0, 0.7)],
+        &[glow],
+        &[drop(-12.0, 12.0, 4.0, -6.0, 0.8)],
+        &[drop(0.0, 0.0, 2.0, 12.0, 0.4)],
+        &[inset(drop(0.0, 2.0, 3.0, 0.0, 0.6))],
+        &[inset(drop(0.0, 0.0, 0.0, 3.0, 0.5))],
+        &[inset(drop(10.0, 10.0, 6.0, 0.0, 0.6))],
+        &[inset(glow), glow],
+    ];
+    for (i, shadows) in shadows.into_iter().enumerate() {
+        let (column, row) = ((i % 4) as f32, (i / 4) as f32);
+        let rect = Rect::from_xywh(20.0 + 96.0 * column, 20.0 + 96.0 * row, 72.0, 64.0);
+        let radius = [0.0, 6.0, 16.0, 40.0][i % 4];
+        let shape = RRect::uniform(rect, radius);
+        // In front to back order, like in CSS.
+        for shadow in shadows.iter().rev().filter(|s| !s.inset) {
+            c.draw_box_shadow(&shape, shadow);
+        }
+        let alpha = if row == 1.0 { 0.3 } else { 1.0 };
+        c.draw_rrect(&shape, &Paint::fill(WHITE).with_alpha(alpha));
+        for shadow in shadows.iter().rev().filter(|s| s.inset) {
+            c.draw_box_shadow(&shape, shadow);
+        }
+    }
+}
+
+fn box_shadow_transformed(c: &mut Canvas) {
+    let rect = Rect::from_ltrb(-40.0, -30.0, 40.0, 30.0);
+    let uneven = RRect::new(
+        rect,
+        [
+            Radius::new(40.0, 15.0),
+            Radius::ZERO,
+            Radius::circular(25.0),
+            Radius::new(10.0, 30.0),
+        ],
+    );
+    let transforms = [
+        Affine::rotate(0.4),
+        Affine::scale(1.3, 0.6),
+        Affine::skew(0.5, 0.0),
+        Affine::rotate(2.0).then(Affine::scale(0.8, 1.4)),
+        Affine::scale(-1.2, 1.2),
+        Affine::skew(0.2, -0.4),
+    ];
+    for (i, transform) in transforms.into_iter().enumerate() {
+        let (column, row) = ((i % 3) as f32, (i / 3) as f32);
+        c.with_save(|c| {
+            c.concat(Affine::translate(70.0 + 130.0 * column, 80.0 + 140.0 * row));
+            if i == 5 {
+                let circle = Rect::from_ltrb(-60.0, -60.0, 60.0, 60.0);
+                c.clip_rrect(&RRect::uniform(circle, 60.0));
+            }
+            c.concat(transform);
+            c.draw_box_shadow(&uneven, &drop(6.0, 10.0, 6.0, 2.0, 0.7));
+            c.draw_rrect(&uneven, &Paint::fill(Color::new(1.0, 0.8, 0.3, 1.0)));
+            let inset = BoxShadow {
+                inset: true,
+                color: RED,
+                ..drop(-5.0, 4.0, 4.0, 3.0, 1.0)
+            };
+            c.draw_box_shadow(&uneven, &inset);
+        });
+    }
+}
+
+/// From a slight blur to one that is done on a much smaller copy.
+fn filter_blur(c: &mut Canvas) {
+    for (i, sigma) in [0.0, 0.5, 1.5, 4.0, 9.0, 20.0].into_iter().enumerate() {
+        let (column, row) = ((i % 3) as f32, (i / 3) as f32);
+        let layer = LayerPaint::new().with_filter(Filter::Blur(sigma));
+        c.with_save(|c| {
+            c.concat(Affine::translate(70.0 + 130.0 * column, 80.0 + 140.0 * row));
+            c.with_layer(None, &layer, |c| {
+                circles(c, 1.0);
+                let word = shape(sans(), "Aĝ", 30.0);
+                let origin = Point::new(-word.advance / 2.0, 10.0);
+                c.draw_glyphs(&word.run, origin, &Paint::fill(Color::BLACK));
+            });
+        });
+    }
+}
+
+/// All color functions of CSS.
+fn filter_colors(c: &mut Canvas) {
+    stripes(c);
+    let filters = [
+        Filter::brightness(0.6),
+        Filter::brightness(1.5),
+        Filter::contrast(0.5),
+        Filter::contrast(1.6),
+        Filter::grayscale(1.0),
+        Filter::sepia(0.9),
+        Filter::saturate(2.5),
+        Filter::saturate(0.3),
+        Filter::hue_rotate(1.6),
+        Filter::hue_rotate(-2.4),
+        Filter::invert(1.0),
+        Filter::opacity(0.5),
+    ];
+    for (i, filter) in filters.into_iter().enumerate() {
+        let (column, row) = ((i % 4) as f32, (i / 4) as f32);
+        let area = Rect::from_xywh(8.0 + 98.0 * column, 8.0 + 98.0 * row, 90.0, 88.0);
+        let layer = LayerPaint::new().with_filter(filter);
+        c.with_layer(None, &layer, |c| {
+            let colors = Shader::LinearGradient {
+                start: Point::new(area.left, area.top),
+                end: Point::new(area.right, area.bottom),
+                stops: stops(&RAINBOW),
+                tile: TileMode::Clamp,
+            };
+            c.draw_rrect(&RRect::uniform(area, 12.0), &Paint::new(colors));
+            // Translucent, to see that colors are not premultiplied.
+            let half = Rect::from_xywh(area.left + 20.0, area.top + 60.0, 65.0, 36.0);
+            c.draw_rect(half, &Paint::fill(WHITE).with_alpha(0.5));
+        });
+    }
+}
+
+/// Shadows that follow text, paths and groups.
+fn filter_shadows(c: &mut Canvas) {
+    let shadow = |x, y, blur_sigma, color| {
+        Filter::DropShadow(DropShadow {
+            offset: Point::new(x, y),
+            blur_sigma,
+            color,
+        })
+    };
+    let dark = Color::new(0.0, 0.0, 0.0, 0.6);
+    let layer = LayerPaint::new().with_filter(shadow(3.0, 5.0, 3.0, dark));
+    c.with_layer(None, &layer, |c| {
+        let word = shape(sans(), "Bóng đổ", 60.0);
+        c.draw_glyphs(&word.run, Point::new(20.0, 70.0), &Paint::fill(BLUE));
+    });
+    // One after the other: the second shadow includes the first.
+    let twice = LayerPaint::new()
+        .with_filter(shadow(8.0, 0.0, 0.0, RED))
+        .with_filter(shadow(0.0, 10.5, 0.0, GREEN));
+    c.with_layer(None, &twice, |c| {
+        let word = shape(sans(), "Hai", 60.0);
+        c.draw_glyphs(&word.run, Point::new(285.0, 70.0), &Paint::fill(WHITE));
+    });
+    for (i, sigma) in [2.0, 12.0].into_iter().enumerate() {
+        c.with_save(|c| {
+            c.concat(Affine::translate(100.0 + 190.0 * i as f32, 190.0));
+            // The offset turns along.
+            c.concat(Affine::rotate(0.5 - i as f32));
+            let layer = LayerPaint::new().with_filter(shadow(20.0, 20.0, sigma, dark));
+            c.with_layer(None, &layer, |c| {
+                circles(c, 1.0);
+                let ring = Rect::from_ltrb(-60.0, -50.0, 60.0, 50.0);
+                let line = Paint::fill(RED).with_stroke(Stroke::new(6.0));
+                c.draw_rrect(&RRect::uniform(ring, 20.0), &line);
+            });
+        });
+    }
+}
+
+/// Clips and bounds around filters, content outside of the scene, and nesting.
+fn filter_clipped(c: &mut Canvas) {
+    stripes(c);
+    let blur = LayerPaint::new().with_filter(Filter::Blur(6.0));
+    // The clip cuts the finished layer: sharp edges, but blurred content.
+    c.with_save(|c| {
+        c.clip_rrect(&RRect::uniform(
+            Rect::from_ltrb(20.0, 20.0, 130.0, 130.0),
+            20.0,
+        ));
+        c.with_layer(None, &blur, |c| {
+            c.draw_rect(Rect::from_ltrb(0.0, 0.0, 200.0, 75.0), &Paint::fill(BLUE));
+            c.draw_rect(
+                Rect::from_ltrb(0.0, 75.0, 200.0, 200.0),
+                &Paint::fill(WHITE),
+            );
+        });
+    });
+    // The bounds cut the content before it is blurred.
+    let bounds = Rect::from_ltrb(160.0, 30.0, 250.0, 120.0);
+    c.with_layer(Some(bounds), &blur, |c| {
+        c.draw_rect(Rect::from_ltrb(100.0, 0.0, 300.0, 200.0), &Paint::fill(RED));
+    });
+    // Mostly outside of the scene, and in the corner.
+    c.with_layer(None, &blur, |c| {
+        c.draw_rect(
+            Rect::from_ltrb(300.0, -80.0, 480.0, -3.0),
+            &Paint::fill(GREEN),
+        );
+        c.draw_rect(
+            Rect::from_ltrb(395.0, 40.0, 600.0, 120.0),
+            &Paint::fill(BLUE),
+        );
+    });
+    let outer = LayerPaint::new()
+        .with_filter(Filter::Blur(1.5))
+        .with_filter(Filter::hue_rotate(1.0))
+        .with_alpha(0.8);
+    c.with_layer(None, &outer, |c| {
+        c.concat(Affine::translate(90.0, 220.0));
+        c.concat(Affine::scale(1.6, 0.8));
+        circles(c, 1.0);
+        c.with_layer(None, &blur, |c| {
+            c.concat(Affine::translate(70.0, 0.0));
+            circles(c, 1.0);
+        });
+    });
+    // A filter that makes something out of nothing, inside of its bounds.
+    let bounds = Rect::from_ltrb(290.0, 170.0, 380.0, 280.0);
+    let inverted = LayerPaint::new()
+        .with_filter(Filter::ColorMatrix([
+            1.0, 0.0, 0.0, 0.0, 0.2, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.4, 0.0, 0.0,
+            0.0, -1.0, 1.0,
+        ]))
+        .with_alpha(0.7);
+    c.with_layer(Some(bounds), &inverted, |c| {
+        let circle = Rect::from_ltrb(310.0, 195.0, 360.0, 245.0);
+        c.draw_rrect(&RRect::uniform(circle, 25.0), &Paint::fill(BLUE));
+    });
+}
+
+/// Frosted glass, as with CSS `backdrop-filter`.
+fn filter_backdrop(c: &mut Canvas) {
+    stripes(c);
+    c.with_save(|c| {
+        c.concat(Affine::scale(2.0, 2.0).then(Affine::translate(200.0, 150.0)));
+        circles(c, 1.0);
+    });
+    let glass = Paint::fill(WHITE).with_alpha(0.35);
+    let panel = RRect::uniform(Rect::from_ltrb(20.0, 20.0, 190.0, 130.0), 18.0);
+    c.filter_backdrop(&panel, &[Filter::Blur(5.0), Filter::saturate(1.8)]);
+    c.draw_rrect(&panel, &glass);
+    let title = shape(sans(), "Kính mờ", 30.0);
+    c.draw_glyphs(
+        &title.run,
+        Point::new(40.0, 85.0),
+        &Paint::fill(Color::BLACK),
+    );
+    // Overlaps the first one, and sees it.
+    let panel = RRect::uniform(Rect::from_ltrb(150.0, 95.0, 260.0, 160.0), 10.0);
+    c.filter_backdrop(&panel, &[Filter::invert(1.0)]);
+    c.with_save(|c| {
+        c.concat(Affine::rotate(-0.3).then(Affine::translate(310.0, 90.0)));
+        let panel = RRect::uniform(Rect::from_ltrb(-60.0, -45.0, 60.0, 45.0), 12.0);
+        c.filter_backdrop(&panel, &[Filter::Blur(10.0)]);
+        c.draw_rrect(&panel, &glass);
+    });
+    // Only sees what is in the same layer: the blue disk, but not the stripes.
+    c.with_layer(None, &LayerPaint::new().with_alpha(0.9), |c| {
+        let disk = Rect::from_ltrb(60.0, 180.0, 160.0, 280.0);
+        c.draw_rrect(&RRect::uniform(disk, 50.0), &Paint::fill(BLUE));
+        let panel = RRect::uniform(Rect::from_ltrb(110.0, 170.0, 240.0, 270.0), 0.0);
+        c.filter_backdrop(&panel, &[Filter::Blur(8.0)]);
+        c.draw_rrect(&panel, &Paint::fill(RED).with_stroke(Stroke::new(1.0)));
+    });
+    // Clipped, which must not change what the visible part looks like.
+    c.with_save(|c| {
+        c.clip_rect(Rect::from_ltrb(280.0, 200.0, 360.0, 300.0));
+        let panel = RRect::uniform(Rect::from_ltrb(250.0, 180.0, 390.0, 290.0), 20.0);
+        c.filter_backdrop(&panel, &[Filter::Blur(3.0), Filter::grayscale(1.0)]);
+    });
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@
 
 mod blend;
 mod coverage;
+mod filter;
 mod flatten;
 mod glyph;
 mod mask;
@@ -16,31 +17,32 @@ mod stroke;
 use std::{mem, rc::Rc};
 
 use blend::{blend, to_u8};
-use coverage::{Bounds, Space, box_coverage, rrect_coverage};
+use coverage::{Bounds, Space, box_coverage, rrect_coverage, shadow_coverage};
+use filter::{Colors, Edge};
+pub use filter::{DeviceFilter, device_filters, kernel_radius, layer_region};
 pub use flatten::{TOLERANCE, flatten};
 pub use glyph::{GlyphPlacement, image_alpha, place_glyphs};
 pub use mask::{PixelRect, path_bounds, path_mask, snap_position};
 use pwart_core::{
-    Affine, Color, LayerPaint, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader, Stroke, Style,
+    Affine, BlendMode, Color, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader, Stroke, Style,
 };
 
 /// Draws `picture` on top of `clear`, or on transparent pixels when `None`.
 pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) -> Pixmap {
-    let mut pixmap = Pixmap::new(width, height);
+    let screen = Rect::from_ltrb(0.0, 0.0, width as f32, height as f32);
+    let mut surface = Surface::new(screen);
     if let Some(color) = clear {
         let pixel = color.premultiplied().map(|v| to_u8(f64::from(v)));
-        pixmap.pixels_mut().fill(pixel);
+        surface.pixmap.pixels_mut().fill(pixel);
     }
 
     let rrect = |id: pwart_core::RRectId| picture.rrects()[id.0 as usize];
     let square = |rect| RRect::uniform(rect, 0.0);
-    let screen = PixelRect::round_out(0.0, 0.0, f64::from(width), f64::from(height));
     let path = |id: pwart_core::PathId| &picture.paths()[id.0 as usize];
     let stroke = |id: Option<pwart_core::StrokeId>| id.map(|id| &picture.strokes()[id.0 as usize]);
-    let everything = [0.0, 0.0, f64::from(width), f64::from(height)];
     let mut state = State {
         transform: Affine::IDENTITY,
-        clip: Clip::new(everything),
+        clip: Clip::new(screen),
     };
     let mut saved = Vec::new();
     for op in picture.ops() {
@@ -50,14 +52,14 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
                 continue;
             }
             Op::SaveLayer { bounds, paint } => {
-                let region = match bounds {
-                    Some(rect) => layer_region(rect, state.transform),
-                    None => everything,
-                };
+                let paint = &picture.layers()[paint.0 as usize];
+                let filters = device_filters(&paint.filters, state.transform);
+                let region = layer_region(state.clip.visible, bounds, state.transform, &filters);
                 let layer = Layer {
-                    below: mem::replace(&mut pixmap, Pixmap::new(width, height)),
-                    region,
-                    paint,
+                    below: mem::replace(&mut surface, Surface::new(region)),
+                    filters,
+                    alpha: paint.alpha,
+                    blend: paint.blend,
                 };
                 saved.push((state.clone(), Some(layer)));
                 // The clips so far apply to the finished layer, not to its content.
@@ -68,16 +70,43 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
                 if let Some((previous, layer)) = saved.pop() {
                     state = previous;
                     if let Some(layer) = layer {
-                        let content = mem::replace(&mut pixmap, layer.below);
-                        put_down(
-                            &mut pixmap,
-                            &content,
-                            layer.region,
-                            layer.paint,
-                            &state.clip,
-                        );
+                        let content = mem::replace(&mut surface, layer.below);
+                        let content =
+                            content.with_filters(&layer.filters, layer.blend, state.clip.visible);
+                        let coverage = |p| state.clip.coverage(p);
+                        surface.put_down(&content, layer.alpha, layer.blend, coverage);
                     }
                 }
+                continue;
+            }
+            Op::FilterBackdrop { shape, filters } => {
+                let filters = &picture.filters()[filters.0 as usize];
+                let filters = device_filters(filters, state.transform);
+                let shape = rrect(shape);
+                if let Some(space) = Space::new(state.transform) {
+                    let area = state.transform.map_rect_bounds(shape.rect).round_out();
+                    let copy = surface.cropped(area).filtered(&filters, Edge::Mirror, area);
+                    surface.put_down(&copy, 1.0, BlendMode::Src, |p| {
+                        rrect_coverage(&shape, space.to_local(p), &space) * state.clip.coverage(p)
+                    });
+                }
+                continue;
+            }
+            Op::DrawBoxShadow {
+                caster,
+                shape,
+                sigma,
+                is_inset,
+                paint,
+            } => {
+                let shape = Shape::Shadow {
+                    caster: &rrect(caster),
+                    shape: &rrect(shape),
+                    sigma: f64::from(sigma),
+                    is_inset,
+                };
+                let paint = &picture.paints()[paint.0 as usize];
+                fill(&mut surface, &shape, state.transform, &state.clip, paint);
                 continue;
             }
             Op::Concat(inner) => {
@@ -93,8 +122,8 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
                 continue;
             }
             Op::ClipPath(id) => {
-                match Mask::new(path(id), None, state.transform, screen) {
-                    Some(mask) => state.clip.shapes.push(ClipShape::Mask(Rc::new(mask))),
+                match Mask::new(path(id), None, state.transform, surface.region) {
+                    Some(mask) => state.clip.add_mask(mask),
                     None => state.clip.hide_all(),
                 }
                 continue;
@@ -104,11 +133,11 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
                 stroke: pen,
                 paint,
             } => {
-                let mask = Mask::new(path(id), stroke(pen), state.transform, screen);
+                let mask = Mask::new(path(id), stroke(pen), state.transform, surface.region);
                 if let Some(mask) = mask {
                     let paint = &picture.paints()[paint.0 as usize];
                     let shape = Shape::Mask(&mask);
-                    fill(&mut pixmap, &shape, state.transform, &state.clip, paint);
+                    fill(&mut surface, &shape, state.transform, &state.clip, paint);
                 }
                 continue;
             }
@@ -124,9 +153,11 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
                 let paint = &picture.paints()[paint.0 as usize];
                 place_glyphs(run, origin, state.transform, |glyph| match glyph {
                     GlyphPlacement::Outline { path, transform } => {
-                        if let Some(mask) = Mask::new(&path, pen.as_ref(), transform, screen) {
+                        if let Some(mask) =
+                            Mask::new(&path, pen.as_ref(), transform, surface.region)
+                        {
                             let shape = Shape::Mask(&mask);
-                            fill(&mut pixmap, &shape, state.transform, &state.clip, paint);
+                            fill(&mut surface, &shape, state.transform, &state.clip, paint);
                         }
                     }
                     GlyphPlacement::Image { image, transform } => {
@@ -142,7 +173,7 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
                             blend: paint.blend,
                             style: Style::Fill,
                         };
-                        fill(&mut pixmap, &shape, transform, &state.clip, &paint);
+                        fill(&mut surface, &shape, transform, &state.clip, &paint);
                     }
                 });
                 continue;
@@ -161,47 +192,141 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
             outer: &outer,
             inner: inner.as_ref(),
         };
-        fill(&mut pixmap, &shape, state.transform, &state.clip, paint);
+        fill(&mut surface, &shape, state.transform, &state.clip, paint);
     }
-    pixmap
+    surface.pixmap
 }
 
 /// A layer whose content is still being drawn.
 struct Layer {
     /// What was drawn before the layer began.
-    below: Pixmap,
-    /// Whole pixels. The layer does not exist outside of it.
-    region: Bounds,
-    paint: LayerPaint,
+    below: Surface,
+    filters: Vec<DeviceFilter>,
+    alpha: f32,
+    blend: BlendMode,
 }
 
-/// Device pixels that a layer with the given local bounds may use. Computed in
-/// `f32` like in the GPU renderer: rounding to whole pixels magnifies even the
-/// smallest difference.
-fn layer_region(bounds: Rect, transform: Affine) -> Bounds {
-    if bounds.is_empty() || transform.inverse().is_none() {
-        return [0.0; 4];
+fn pixel_rect(rect: Rect) -> PixelRect {
+    let [left, top, right, bottom] = [rect.left, rect.top, rect.right, rect.bottom].map(f64::from);
+    PixelRect::round_out(left, top, right, bottom)
+}
+
+/// Pixels for a part of device space. Layers with filters reach beyond the screen.
+struct Surface {
+    region: PixelRect,
+    pixmap: Pixmap,
+}
+
+impl Surface {
+    /// Transparent. `region` has whole coordinates.
+    fn new(region: Rect) -> Self {
+        let region = pixel_rect(region);
+        Self {
+            region,
+            pixmap: Pixmap::new(region.width(), region.height()),
+        }
     }
-    let r = transform.map_rect_bounds(bounds).round_out();
-    [r.left, r.top, r.right, r.bottom].map(f64::from)
-}
 
-/// Blends a finished layer onto what was there before it.
-fn put_down(pixmap: &mut Pixmap, layer: &Pixmap, region: Bounds, paint: LayerPaint, clip: &Clip) {
-    let width = pixmap.width() as usize;
-    for row in pixel_range(region[1], region[3], pixmap.height()) {
-        for column in pixel_range(region[0], region[2], pixmap.width()) {
-            let coverage = clip.coverage([column as f64 + 0.5, row as f64 + 0.5]);
-            if coverage > 0.0 {
-                let index = row * width + column;
-                let color =
-                    layer.pixels()[index].map(|v| f64::from(v) / 255.0 * f64::from(paint.alpha));
-                blend(
-                    &mut pixmap.pixels_mut()[index],
-                    color,
-                    coverage,
-                    paint.blend,
-                );
+    /// Index of a pixel inside of the region.
+    fn index(&self, column: i32, row: i32) -> usize {
+        let (x, y) = (column - self.region.left, row - self.region.top);
+        y as usize * self.region.width() as usize + x as usize
+    }
+
+    /// A copy of the part inside of `area`.
+    fn cropped(&self, area: Rect) -> Self {
+        // Before anything is allocated, because the area can be enormous.
+        let region = pixel_rect(area).intersection(self.region);
+        let mut copy = Self {
+            region,
+            pixmap: Pixmap::new(region.width(), region.height()),
+        };
+        for row in region.top..region.bottom {
+            for column in region.left..region.right {
+                let index = copy.index(column, row);
+                copy.pixmap.pixels_mut()[index] = self.pixmap.pixels()[self.index(column, row)];
+            }
+        }
+        copy
+    }
+
+    /// The content of a finished layer, filtered, as far as it can be seen.
+    fn with_filters(self, filters: &[DeviceFilter], blend: BlendMode, visible: Rect) -> Self {
+        let fills_transparent = filters.iter().any(DeviceFilter::fills_transparent);
+        let is_plain = filters.is_empty() || fills_transparent;
+        if is_plain || !blend.ignores_transparent_source() {
+            return self.filtered(filters, Edge::Transparent, visible);
+        }
+        // Saves a lot of time: the region also has room for everything that could
+        // have been blurred into view.
+        let content = self.content_bounds();
+        self.cropped(content)
+            .filtered(filters, Edge::Transparent, visible)
+    }
+
+    /// Contains every pixel that is not transparent.
+    fn content_bounds(&self) -> Rect {
+        let mut bounds: Option<Rect> = None;
+        for row in self.region.top..self.region.bottom {
+            for column in self.region.left..self.region.right {
+                if self.pixmap.pixels()[self.index(column, row)] != [0; 4] {
+                    let pixel = Rect::from_xywh(column as f32, row as f32, 1.0, 1.0);
+                    bounds = Some(bounds.map_or(pixel, |b| b.union(pixel)));
+                }
+            }
+        }
+        bounds.unwrap_or_default()
+    }
+
+    fn filtered(self, filters: &[DeviceFilter], edge: Edge, wanted: Rect) -> Self {
+        if filters.is_empty() || self.region.is_empty() {
+            return self;
+        }
+        let mut colors = Colors {
+            region: self.region,
+            data: self
+                .pixmap
+                .pixels()
+                .iter()
+                .map(|p| p.map(|v| f64::from(v) / 255.0))
+                .collect(),
+        };
+        // What each filter has to produce for the ones after it.
+        let mut needed = vec![pixel_rect(wanted)];
+        for filter in filters.iter().skip(1).rev() {
+            needed.push(filter.reads(needed[needed.len() - 1]));
+        }
+        for (filter, needed) in filters.iter().zip(needed.into_iter().rev()) {
+            colors = colors.filtered(filter, edge, needed);
+        }
+        let mut pixmap = Pixmap::new(colors.region.width(), colors.region.height());
+        for (pixel, color) in pixmap.pixels_mut().iter_mut().zip(&colors.data) {
+            *pixel = color.map(to_u8);
+        }
+        Self {
+            region: colors.region,
+            pixmap,
+        }
+    }
+
+    /// Blends a finished layer onto this one.
+    fn put_down(
+        &mut self,
+        layer: &Self,
+        alpha: f32,
+        mode: BlendMode,
+        coverage: impl Fn([f64; 2]) -> f64,
+    ) {
+        let common = self.region.intersection(layer.region);
+        for row in common.top..common.bottom {
+            for column in common.left..common.right {
+                let coverage = coverage([f64::from(column) + 0.5, f64::from(row) + 0.5]);
+                if coverage > 0.0 {
+                    let color = layer.pixmap.pixels()[layer.index(column, row)]
+                        .map(|v| f64::from(v) / 255.0 * f64::from(alpha));
+                    let index = self.index(column, row);
+                    blend(&mut self.pixmap.pixels_mut()[index], color, coverage, mode);
+                }
             }
         }
     }
@@ -220,6 +345,9 @@ struct Clip {
     bounds: Bounds,
     /// Everything else. Their coverages are multiplied.
     shapes: Vec<ClipShape>,
+    /// Contains every pixel the clips let through. Computed exactly like in the GPU
+    /// renderer, because the size of layers depends on it.
+    visible: Rect,
 }
 
 #[derive(Clone)]
@@ -229,19 +357,29 @@ enum ClipShape {
 }
 
 impl Clip {
-    fn new(bounds: Bounds) -> Self {
+    fn new(region: Rect) -> Self {
+        let Rect {
+            left,
+            top,
+            right,
+            bottom,
+        } = region;
         Self {
-            bounds,
+            bounds: [left, top, right, bottom].map(f64::from),
             shapes: Vec::new(),
+            visible: region,
         }
     }
 
     fn add(&mut self, shape: RRect, transform: Affine) {
-        let space = Space::new(transform);
-        let Some(space) = space.filter(|_| !shape.rect.is_empty()) else {
+        let usable = Space::new(transform).zip(transform.inverse());
+        let Some((space, inverse)) = usable.filter(|_| !shape.rect.is_empty()) else {
             self.hide_all();
             return;
         };
+        let [dx, dy] = inverse.row_lengths();
+        let bounds = transform.map_rect_bounds(shape.rect.outset(dx, dy));
+        self.visible = self.visible.intersection(bounds);
         if shape.is_rect() && transform.keeps_axis_alignment() {
             let [left, top, right, bottom] = space.device_bounds(shape.rect, 0.0);
             self.bounds = [
@@ -255,8 +393,17 @@ impl Clip {
         }
     }
 
+    fn add_mask(&mut self, mask: Mask) {
+        let r = mask.region;
+        let [left, top, right, bottom] = [r.left, r.top, r.right, r.bottom].map(|v| v as f32);
+        let bounds = Rect::from_ltrb(left, top, right, bottom);
+        self.visible = self.visible.intersection(bounds);
+        self.shapes.push(ClipShape::Mask(Rc::new(mask)));
+    }
+
     fn hide_all(&mut self) {
         self.bounds = [0.0; 4];
+        self.visible = Rect::default();
     }
 
     fn coverage(&self, device: [f64; 2]) -> f64 {
@@ -299,7 +446,7 @@ impl Mask {
             right,
             bottom,
         } = self.region;
-        let (x, y) = (x as i32, y as i32);
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
         if !(left..right).contains(&x) || !(top..bottom).contains(&y) {
             return 0.0;
         }
@@ -314,6 +461,12 @@ enum Shape<'a> {
         inner: Option<&'a RRect>,
     },
     Mask(&'a Mask),
+    Shadow {
+        caster: &'a RRect,
+        shape: &'a RRect,
+        sigma: f64,
+        is_inset: bool,
+    },
 }
 
 impl Shape<'_> {
@@ -325,6 +478,16 @@ impl Shape<'_> {
             Self::Mask(mask) => {
                 let r = mask.region;
                 [r.left, r.top, r.right, r.bottom].map(f64::from)
+            }
+            Self::Shadow {
+                shape,
+                is_inset: true,
+                ..
+            } => space.device_bounds(shape.rect, 1.0),
+            // Farther away, less than half a step of an 8-bit color is left.
+            Self::Shadow { caster, sigma, .. } => {
+                let reach = 3.0 * *sigma as f32;
+                space.device_bounds(caster.rect.outset(reach, reach), 1.0)
             }
         }
     }
@@ -338,22 +501,34 @@ impl Shape<'_> {
                 (rrect_coverage(outer, local, space) - hole).max(0.0)
             }
             Self::Mask(mask) => mask.coverage(device),
+            Self::Shadow {
+                caster,
+                shape,
+                sigma,
+                is_inset,
+            } => {
+                let shadow = shadow_coverage(caster, *sigma, local, space);
+                let shape = rrect_coverage(shape, local, space);
+                if *is_inset {
+                    (1.0 - shadow) * shape
+                } else {
+                    shadow * (1.0 - shape)
+                }
+            }
         }
     }
 }
 
 /// `transform` belongs to the paint, and to the shape unless it is a mask.
-fn fill(pixmap: &mut Pixmap, shape: &Shape<'_>, transform: Affine, clip: &Clip, paint: &Paint) {
+fn fill(surface: &mut Surface, shape: &Shape<'_>, transform: Affine, clip: &Clip, paint: &Paint) {
     let Some(space) = Space::new(transform) else {
         return;
     };
-    let bounds = shape.bounds(&space);
-    let columns = pixel_range(bounds[0], bounds[2], pixmap.width());
-    let rows = pixel_range(bounds[1], bounds[3], pixmap.height());
-    let width = pixmap.width() as usize;
-    for row in rows {
-        for column in columns.clone() {
-            let device = [column as f64 + 0.5, row as f64 + 0.5];
+    let [left, top, right, bottom] = shape.bounds(&space);
+    let region = PixelRect::round_out(left, top, right, bottom).intersection(surface.region);
+    for row in region.top..region.bottom {
+        for column in region.left..region.right {
+            let device = [f64::from(column) + 0.5, f64::from(row) + 0.5];
             let local = space.to_local(device);
             let mut coverage = shape.coverage(device, local, &space);
             if coverage > 0.0 {
@@ -361,15 +536,10 @@ fn fill(pixmap: &mut Pixmap, shape: &Shape<'_>, transform: Affine, clip: &Clip, 
             }
             if coverage > 0.0 {
                 let color = shade::color_at(paint, local);
-                let pixel = &mut pixmap.pixels_mut()[row * width + column];
+                let index = surface.index(column, row);
+                let pixel = &mut surface.pixmap.pixels_mut()[index];
                 blend(pixel, color, coverage, paint.blend);
             }
         }
     }
-}
-
-/// Pixel indices in `0..size` touched by an interval.
-fn pixel_range(min: f64, max: f64, size: u32) -> std::ops::Range<usize> {
-    let clamp = |v: f64| v.clamp(0.0, f64::from(size)) as usize;
-    clamp(min.floor())..clamp(max.ceil())
 }
