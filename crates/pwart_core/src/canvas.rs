@@ -1,6 +1,6 @@
 use crate::{
-    Affine, GlyphRun, GlyphRunId, Image, Op, Paint, PaintId, Path, PathId, Picture, Point, RRect,
-    RRectId, Rect, Sampling, Shader, TileMode, picture::Inner,
+    Affine, GlyphRun, GlyphRunId, Image, LayerPaint, Op, Paint, PaintId, Path, PathId, Picture,
+    Point, RRect, RRectId, Rect, Sampling, Shader, TileMode, picture::Inner,
 };
 
 /// Records drawing commands into a [`Picture`]. Never draws anything itself.
@@ -9,7 +9,7 @@ pub struct Canvas {
     recording: Inner,
     /// The paint of the last command as it was passed in, to spot repeats.
     last_paint: Option<Paint>,
-    /// Number of `save` calls without a `restore` yet.
+    /// Number of `save` and `save_layer` calls without a `restore` yet.
     depth: usize,
 }
 
@@ -42,7 +42,30 @@ impl Canvas {
         self.recording.ops.push(Op::Save);
     }
 
-    /// Undoes every state change since the matching `save`.
+    /// Like [`save`](Self::save), but draws everything until the matching
+    /// `restore` into a layer of its own, which is then put down as a whole.
+    ///
+    /// Needed for the opacity of a group: overlapping shapes inside do not show
+    /// through each other. Also for blending a group with what is below it.
+    ///
+    /// Clips that are already active apply to the finished layer. Content outside
+    /// of `bounds`, rounded out to whole device pixels, may be left out: it helps
+    /// to keep layers small. An empty rect, or one that is not finite, hides the
+    /// whole layer.
+    pub fn save_layer(&mut self, bounds: Option<Rect>, layer: &LayerPaint) {
+        let bounds = bounds.map(|rect| {
+            let is_usable = rect.is_finite() && !rect.is_empty();
+            if is_usable { rect } else { Rect::default() }
+        });
+        self.depth += 1;
+        self.recording.ops.push(Op::SaveLayer {
+            bounds,
+            paint: layer.canonical(),
+        });
+    }
+
+    /// Undoes every state change since the matching `save`. Finishes the layer if
+    /// it was a `save_layer`.
     pub fn restore(&mut self) {
         debug_assert!(self.depth > 0, "restore without a matching save");
         if self.depth > 0 {
@@ -54,6 +77,21 @@ impl Canvas {
     /// Runs `f` between `save` and `restore`.
     pub fn with_save(&mut self, f: impl FnOnce(&mut Self)) {
         self.save();
+        self.run_and_restore(f);
+    }
+
+    /// Runs `f` between `save_layer` and `restore`.
+    pub fn with_layer(
+        &mut self,
+        bounds: Option<Rect>,
+        layer: &LayerPaint,
+        f: impl FnOnce(&mut Self),
+    ) {
+        self.save_layer(bounds, layer);
+        self.run_and_restore(f);
+    }
+
+    fn run_and_restore(&mut self, f: impl FnOnce(&mut Self)) {
         let depth = self.depth;
         f(self);
         // Also closes any `save` that `f` left open.

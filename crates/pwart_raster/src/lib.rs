@@ -5,19 +5,23 @@
 //! the 8-bit result can show.
 #![forbid(unsafe_code)]
 
+mod blend;
 mod coverage;
 mod flatten;
 mod glyph;
 mod mask;
 mod shade;
 
-use std::rc::Rc;
+use std::{mem, rc::Rc};
 
+use blend::{blend, to_u8};
 use coverage::{Bounds, Space, box_coverage, rrect_coverage};
 pub use flatten::{TOLERANCE, flatten};
 pub use glyph::{GlyphPlacement, image_alpha, place_glyphs};
 pub use mask::{PixelRect, fill_mask, path_bounds, snap_position};
-use pwart_core::{Affine, BlendMode, Color, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader};
+use pwart_core::{
+    Affine, Color, LayerPaint, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader,
+};
 
 /// Draws `picture` on top of `clear`, or on transparent pixels when `None`.
 pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) -> Pixmap {
@@ -33,23 +37,46 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
     let mask = |id: pwart_core::PathId, transform| {
         Mask::new(&picture.paths()[id.0 as usize], transform, screen)
     };
+    let everything = [0.0, 0.0, f64::from(width), f64::from(height)];
     let mut state = State {
         transform: Affine::IDENTITY,
-        clip: Clip {
-            bounds: [0.0, 0.0, f64::from(width), f64::from(height)],
-            shapes: Vec::new(),
-        },
+        clip: Clip::new(everything),
     };
     let mut saved = Vec::new();
     for op in picture.ops() {
         let (outer, inner, paint) = match *op {
             Op::Save => {
-                saved.push(state.clone());
+                saved.push((state.clone(), None));
+                continue;
+            }
+            Op::SaveLayer { bounds, paint } => {
+                let region = match bounds {
+                    Some(rect) => layer_region(rect, state.transform),
+                    None => everything,
+                };
+                let layer = Layer {
+                    below: mem::replace(&mut pixmap, Pixmap::new(width, height)),
+                    region,
+                    paint,
+                };
+                saved.push((state.clone(), Some(layer)));
+                // The clips so far apply to the finished layer, not to its content.
+                state.clip = Clip::new(region);
                 continue;
             }
             Op::Restore => {
-                if let Some(previous) = saved.pop() {
+                if let Some((previous, layer)) = saved.pop() {
                     state = previous;
+                    if let Some(layer) = layer {
+                        let content = mem::replace(&mut pixmap, layer.below);
+                        put_down(
+                            &mut pixmap,
+                            &content,
+                            layer.region,
+                            layer.paint,
+                            &state.clip,
+                        );
+                    }
                 }
                 continue;
             }
@@ -126,6 +153,47 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
     pixmap
 }
 
+/// A layer whose content is still being drawn.
+struct Layer {
+    /// What was drawn before the layer began.
+    below: Pixmap,
+    /// Whole pixels. The layer does not exist outside of it.
+    region: Bounds,
+    paint: LayerPaint,
+}
+
+/// Device pixels that a layer with the given local bounds may use. Computed in
+/// `f32` like in the GPU renderer: rounding to whole pixels magnifies even the
+/// smallest difference.
+fn layer_region(bounds: Rect, transform: Affine) -> Bounds {
+    if bounds.is_empty() || transform.inverse().is_none() {
+        return [0.0; 4];
+    }
+    let r = transform.map_rect_bounds(bounds).round_out();
+    [r.left, r.top, r.right, r.bottom].map(f64::from)
+}
+
+/// Blends a finished layer onto what was there before it.
+fn put_down(pixmap: &mut Pixmap, layer: &Pixmap, region: Bounds, paint: LayerPaint, clip: &Clip) {
+    let width = pixmap.width() as usize;
+    for row in pixel_range(region[1], region[3], pixmap.height()) {
+        for column in pixel_range(region[0], region[2], pixmap.width()) {
+            let coverage = clip.coverage([column as f64 + 0.5, row as f64 + 0.5]);
+            if coverage > 0.0 {
+                let index = row * width + column;
+                let color =
+                    layer.pixels()[index].map(|v| f64::from(v) / 255.0 * f64::from(paint.alpha));
+                blend(
+                    &mut pixmap.pixels_mut()[index],
+                    color,
+                    coverage,
+                    paint.blend,
+                );
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct State {
     transform: Affine,
@@ -148,6 +216,13 @@ enum ClipShape {
 }
 
 impl Clip {
+    fn new(bounds: Bounds) -> Self {
+        Self {
+            bounds,
+            shapes: Vec::new(),
+        }
+    }
+
     fn add(&mut self, shape: RRect, transform: Affine) {
         let space = Space::new(transform);
         let Some(space) = space.filter(|_| !shape.rect.is_empty()) else {
@@ -279,21 +354,4 @@ fn fill(pixmap: &mut Pixmap, shape: &Shape<'_>, transform: Affine, clip: &Clip, 
 fn pixel_range(min: f64, max: f64, size: u32) -> std::ops::Range<usize> {
     let clamp = |v: f64| v.clamp(0.0, f64::from(size)) as usize;
     clamp(min.floor())..clamp(max.ceil())
-}
-
-/// Blends one premultiplied color, scaled by `coverage`, onto a pixel.
-fn blend(dst: &mut [u8; 4], src: [f64; 4], coverage: f64, mode: BlendMode) {
-    let src = src.map(|v| v * coverage);
-    for (d, s) in dst.iter_mut().zip(src) {
-        let backdrop = f64::from(*d) / 255.0;
-        *d = to_u8(match mode {
-            BlendMode::SrcOver => s + backdrop * (1.0 - src[3]),
-            BlendMode::Plus => s + backdrop,
-        });
-    }
-}
-
-fn to_u8(v: f64) -> u8 {
-    // A float to int cast saturates, so values above 1 become 255.
-    (v * 255.0).round() as u8
 }

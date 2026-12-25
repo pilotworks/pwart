@@ -123,6 +123,7 @@ fn ten_thousand_rects_take_one_draw_call() {
     let expected = FrameStats {
         draw_calls: 1,
         instances: 10_000,
+        passes: 1,
         masks_rasterized: 0,
     };
     assert_eq!(gpu.renderer.stats(), expected);
@@ -162,8 +163,9 @@ fn scenes_match_the_cpu() {
             let height = (scenes::HEIGHT as f32 * scale) as u32;
             let expected = pwart_raster::render(&picture, width, height, Some(scenes::BACKGROUND));
             let actual = gpu.render(&picture, width, height, scenes::BACKGROUND);
-            println!("{name}: {:?}", difference(&expected, &actual, CPU_GPU));
-            assert_images_match(&name, &expected, &actual, CPU_GPU);
+            let tolerance = scene_tolerance(scene.name);
+            println!("{name}: {:?}", difference(&expected, &actual, tolerance));
+            assert_images_match(&name, &expected, &actual, tolerance);
         }
     }
 }
@@ -391,6 +393,20 @@ fn strange_input_never_panics() {
     let mut gpu = Gpu::new();
     for seed in 0..300 {
         gpu.render(&strange_picture(seed), 4, 4, Color::WHITE);
+    }
+}
+
+/// More than usual only with a reason.
+fn scene_tolerance(name: &str) -> Tolerance {
+    match name {
+        // `ColorBurn` and `Saturation` divide by values that can be small. At soft
+        // edges inside a group, they turn a rounding difference of 1 in the layer
+        // into several.
+        "blend_groups" => Tolerance {
+            channel: 6,
+            outliers: 0,
+        },
+        _ => CPU_GPU,
     }
 }
 

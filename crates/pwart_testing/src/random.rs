@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use pwart_core::{
-    Affine, BlendMode, Canvas, Color, FillRule, GlyphRun, Paint, Path, PathBuilder, Picture, Point,
-    PositionedGlyph, RRect, Radius, Rect, Sampling, Shader, Stop, TileMode,
+    Affine, BlendMode, Canvas, Color, FillRule, GlyphRun, LayerPaint, Paint, Path, PathBuilder,
+    Picture, Point, PositionedGlyph, RRect, Radius, Rect, Sampling, Shader, Stop, TileMode,
 };
 
 use crate::{
@@ -51,6 +51,14 @@ pub fn random_picture(seed: u64, width: f32, height: f32, commands: usize) -> Pi
         match random.next_u64() % 16 {
             0 => {
                 canvas.save();
+                depth += 1;
+            }
+            11 => {
+                let bounds = random_rect(&mut random, width, height, 0.4, 0.9);
+                let layer = LayerPaint::new()
+                    .with_alpha(random.range(0.3, 1.0))
+                    .with_blend(random_blend(&mut random));
+                canvas.save_layer(random.one_in(3).then_some(bounds), &layer);
                 depth += 1;
             }
             1 if depth > 0 => {
@@ -233,12 +241,41 @@ fn random_paint(random: &mut Random, width: f32, height: f32) -> Paint {
         }
         _ => Shader::Solid(first),
     };
-    let blend = if random.one_in(4) {
-        BlendMode::Plus
+    let blend = random_blend(random);
+    Paint::new(shader).with_blend(blend)
+}
+
+/// Mostly the usual mode. Leaves out modes that magnify the rounding errors of
+/// what is already drawn: a backdrop that differs by 1 could then differ by any
+/// amount.
+fn random_blend(random: &mut Random) -> BlendMode {
+    const STABLE: [BlendMode; 20] = [
+        BlendMode::Clear,
+        BlendMode::Src,
+        BlendMode::DstOver,
+        BlendMode::SrcIn,
+        BlendMode::DstIn,
+        BlendMode::SrcOut,
+        BlendMode::DstOut,
+        BlendMode::SrcAtop,
+        BlendMode::DstAtop,
+        BlendMode::Xor,
+        BlendMode::Plus,
+        BlendMode::Plus,
+        BlendMode::Multiply,
+        BlendMode::Screen,
+        BlendMode::Overlay,
+        BlendMode::Darken,
+        BlendMode::Lighten,
+        BlendMode::HardLight,
+        BlendMode::Difference,
+        BlendMode::Exclusion,
+    ];
+    if random.one_in(3) {
+        STABLE[(random.next_u64() % 20) as usize]
     } else {
         BlendMode::SrcOver
-    };
-    Paint::new(shader).with_blend(blend)
+    }
 }
 
 /// Commands full of NaN, infinities, huge and degenerate values. Drawing them
@@ -319,6 +356,11 @@ pub fn strange_picture(seed: u64) -> Picture {
             canvas.clip_path(&path);
         }
         canvas.concat(transform);
+        let layer = LayerPaint::new()
+            .with_alpha(pick())
+            .with_blend(BlendMode::ALL[(seed % 28) as usize]);
+        canvas.save_layer(seed.is_multiple_of(3).then_some(rect), &layer);
+        canvas.draw_rect(full, &black);
     }
     canvas.finish()
 }

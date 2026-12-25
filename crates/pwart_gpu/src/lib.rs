@@ -5,6 +5,7 @@ mod buffer;
 mod context;
 mod error;
 mod images;
+mod layers;
 mod masks;
 mod offscreen;
 mod plan;

@@ -71,7 +71,7 @@ clips:      [rrect or mask id + device-to-local transform + id of the parent cli
 masks:      [device rect + position in the atlas]
 ```
 
-As a result, changing the transform, the color, the gradient, the shape or the clip does **not** break a batch. A batch breaks only when the blend state, the image or the render target changes. Shapes without an image fit into any batch.
+As a result, changing the transform, the color, the gradient, the shape or the clip does **not** break a batch. A batch breaks only when the kind of blending, the texture or the layer changes. Shapes without an image fit into any batch.
 
 A gradient always looks the same in its canonical space: linear runs along x from 0 to 1, radial is the unit circle, conic starts on the x axis. The matrix takes care of the rest.
 
@@ -81,11 +81,10 @@ Keep the number of pipelines small and fixed:
 
 | Pipeline | Draws | Exists |
 |---|---|---|
-| `shape` | Rects, rrects, borders, and masks from the atlas, filled with a color, a gradient or an image; later box shadows | yes |
-| `composite` | Layer compositing and advanced blend modes | M5 |
+| `shape` | Rects, rrects, borders, and masks from the atlas, filled with a color, a gradient, an image or a finished layer; later box shadows | yes |
 | `blur` | Gaussian blur along two axes | M7 |
 
-Each pipeline has a few variants by blend state. All of them are created when the renderer is initialized, to avoid stutter from compiling shaders mid-run. Why `shape` handles all paints is in [D11](decisions.md#d11-one-shader-for-every-shape-and-paint).
+`shape` has seven variants: one for each blend mode that hardware can do, and one for all the others. All of them are created when the renderer is initialized, to avoid stutter from compiling shaders mid-run. Why `shape` handles all paints is in [D11](decisions.md#d11-one-shader-for-every-shape-and-paint).
 
 ## Antialiasing
 
@@ -176,11 +175,19 @@ Two texture arrays, all of whose pages are bound at once, so nothing in them spl
 
 ## Layers and blending
 
-`save_layer` draws its content into a temporary texture and composites it back. It is needed when opacity applies to a whole group, when there is a filter, or when a blend mode must apply to the group as a whole.
+`save_layer` draws its content into a texture of its own, which is then drawn like an image. It is needed when opacity applies to a whole group, when a blend mode must apply to the group as a whole, or for masks and, from M7 on, filters.
 
-- Temporary textures come from a pool, sized to the intersection of the bounds and the clip.
-- Optimization: for a layer that has only opacity and contains a single command, multiply the alpha directly into that command.
-- Porter-Duff blending uses the hardware blend state. Modes such as `Multiply` or `Overlay` need to read the backdrop, so the pass has to end and the backdrop region has to be copied into a texture. This is expensive and always breaks the batch.
+**Order.** The planner keeps one list of batches per open layer. A layer is finished at its `restore`, so layers end up in a list where every one comes after those inside it, and the target comes last. The renderer simply works through that list. Layers therefore never interrupt the pass of the layer around them, which matters on mobile GPUs. The price is that all layers with the same parent exist at the same time.
+
+**Coordinates** stay in device pixels everywhere. Each layer only has an origin, which the shader subtracts at the very end. Masks and cached glyphs work the same inside and outside of layers.
+
+**Size.** A layer is as large as its content, cut off by its bounds and by the clips around it. Modes that also change empty pixels, such as `DstIn`, need everything the clips allow. Textures are rounded up to multiples of 128, reused within a frame once their parent is finished, and dropped after 30 unused frames.
+
+**Shortcuts.** A layer with a single shape, no bounds and no clips inside is drawn directly with the combined alpha. Layers that cannot be seen are skipped with everything in them.
+
+**Blending.** Six modes are done by the hardware: those where fading the source by the coverage gives correct edges. For all others, the shader reads the pixel below and computes the final color. A shader cannot read the texture it draws into, so the pass ends, the affected area is copied, and a new pass begins. Commands that do not overlap share a copy, even with different modes.
+
+If the target itself cannot be copied, the picture is drawn into a layer that stands in for it.
 
 ## Browser integration
 

@@ -60,7 +60,7 @@ impl ImageCache {
         });
         let texture = create_texture(device, 1, 1);
         Self {
-            placeholder: create_bind_group(device, &layout, &texture),
+            placeholder: create_texture_bind_group(device, &layout, &texture),
             layout,
             entries: HashMap::new(),
         }
@@ -102,7 +102,7 @@ impl ImageCache {
         );
         let entry = Entry {
             image: image.downgrade(),
-            bind_group: create_bind_group(device, &self.layout, &texture),
+            bind_group: create_texture_bind_group(device, &self.layout, &texture),
         };
         self.entries.insert(image.id(), entry);
         Ok(())
@@ -139,7 +139,8 @@ fn create_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Textu
     })
 }
 
-fn create_bind_group(
+/// Lets the shader read a texture as an image.
+pub(crate) fn create_texture_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     texture: &wgpu::Texture,

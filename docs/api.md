@@ -1,6 +1,6 @@
 # API
 
-> **Design draft, partly implemented.** Working as described: everything except, on `Canvas`, `save_layer`, `draw_box_shadow` and `draw_picture`. `Paint` has no `style` and no `anti_alias` yet, and `blend` only offers `SrcOver` and `Plus`. Signatures may change during implementation; when they do, update this document in the same commit.
+> **Design draft, partly implemented.** Working as described: everything except, on `Canvas`, `draw_box_shadow` and `draw_picture`. `Paint` has no `style` and no `anti_alias` yet, and `LayerPaint` has no `filters`. Signatures may change during implementation; when they do, update this document in the same commit.
 
 ## Example
 
@@ -89,6 +89,15 @@ pub enum Sampling { Nearest, Linear }                // default: Linear
 - `Shader::Image` tiles only the `source` part of the image, rounded out to whole pixels. `transform` maps image pixels to local space.
 - There are no mipmaps yet: an image shrunk to less than half its size skips pixels.
 
+## Blend modes
+
+`BlendMode` has the 13 Porter-Duff operators, from `Clear` to `Plus`, and the 15 blend modes of CSS, from `Multiply` to `Luminosity`. The formulas follow [Compositing and Blending Level 1](https://drafts.csswg.org/compositing-1/).
+
+- Shapes only affect pixels they cover. A half-covered pixel ends up halfway between before and after. The exception is `Plus`, which adds half of the source.
+- Layers affect everything inside their bounds and the clips. For `Clear`, `Src`, `SrcIn`, `DstIn`, `SrcOut` and `DstAtop`, this includes pixels where the layer is empty. This makes `DstIn` a mask: whatever the layer does not cover is erased.
+- CSS isolates groups: put a `save_layer` around the stacking context that `mix-blend-mode` must not reach beyond.
+- Only `SrcOver`, `DstOver`, `DstOut`, `SrcAtop`, `Xor` and `Plus` are free. All others read what is below, which costs a copy and a new render pass.
+
 ## Path
 
 ```rust
@@ -139,6 +148,7 @@ pub struct BoxShadow { pub offset: Point, pub blur_sigma: f32, pub spread: f32, 
 - The `cull_rect` passed to `Canvas::new` is a hint about the recorded area, not a clip.
 - `concat` applies the new transform **inside** the current one, like Skia and the HTML canvas.
 - `restore` restores both the transform and the clip; for `save_layer` it also composites the layer.
+- `save_layer` draws what follows on its own, starting out transparent. Clips that are already active apply once, to the finished layer. Clips made inside end with it. `bounds` is in local coordinates and rounded out to whole device pixels; content outside is cut off, which keeps layers small. `with_save` and `with_layer` close themselves.
 - Axis-aligned clip rects are intersected as geometry, so clipping twice along the same edge fades it only once. The coverage of all other clips is multiplied.
 - `draw_drrect` draws the coverage of `outer` minus that of `inner`, used for a `border` with the same color on all four sides. Nothing is left where the edges coincide, so a side may have zero width. An empty `inner` leaves no hole.
 - `draw_image` stretches `src`, in image pixels, over `dst`. Pixels outside `src` never bleed in. The shader of `paint` is ignored; its alpha and blend mode are used.
@@ -191,7 +201,7 @@ renderer.render(&picture, &target_view, clear)?;
 let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 ```
 
-`clear` is an `Option<Color>`; `None` keeps the target's previous contents (for the CPU renderer: transparent pixels). `Renderer::render` submits the work without waiting for the GPU, and returns an error without drawing when the picture does not fit in the device's buffer limits. `Renderer::stats` tells how many draw calls the last frame took. If `target_format` is an sRGB format, `Renderer::new` returns an error, see [D4](decisions.md#d4-blend-in-srgb-space).
+`clear` is an `Option<Color>`; `None` keeps the target's previous contents (for the CPU renderer: transparent pixels). `Renderer::render` submits the work without waiting for the GPU, and returns an error without drawing when the picture does not fit in the device's buffer limits. `Renderer::stats` tells how many draw calls the last frame took. If `target_format` is an sRGB format, `Renderer::new` returns an error, see [D4](decisions.md#d4-blend-in-srgb-space). Give the target the usage `COPY_SRC` if you can: blend modes that read the target then work directly on it. Without it, the whole picture takes a detour through a layer, and if `clear` is `None` as well, `render` returns `Error::TargetNotReadable`.
 
 ## Edge cases
 
@@ -212,6 +222,7 @@ let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 | Glyph with NaN or infinity in its offset, or unknown to the font | Skip that glyph |
 | Extra `restore` | Ignored, with a `debug_assert!` |
 | `save` without `restore` | Closed automatically by `finish` |
+| `save_layer` with bounds that are empty, NaN or infinite | The layer and its content are not drawn |
 
 ## Differences from Skia
 

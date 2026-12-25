@@ -32,12 +32,12 @@ On the same GPU, two ways of rendering the same `Picture` (with or without batch
 
 ## Measured accuracy
 
-Measured for M4 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
+Measured for M5 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
 
 | Comparison | Result |
 |---|---|
-| CPU vs GPU, 35 scenes at 1x and 1.5x | at most 1 per channel |
-| CPU vs GPU, 100 random pictures (in M3 once with 1500) | at most 1 per channel (2 in M1, with other pictures) |
+| CPU vs GPU, 42 scenes at 1x and 1.5x | at most 1 per channel; 2 for blend modes, and 4 in `blend_groups`, see below |
+| CPU vs GPU, 100 random pictures (in M3 once with 1500) | at most 2 per channel (1 before layers existed) |
 | With vs without batching, 100 random pictures | identical |
 | CPU vs exact area, axis-aligned rects | rounding only |
 | CPU vs exact area, 3000 rotated rects | at most 0.08 per pixel; no bias (0.002 pixels on average) |
@@ -46,10 +46,11 @@ Measured for M4 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --w
 | Hostile input (NaN, infinities, huge values), 2000 pictures, and once 108,000 | no panics |
 | Damaged fonts, 300, and once 60,000 | no panics |
 | Scrolling a page of text in 49 steps | no glyph rasterized again |
+| 24 blend modes vs `tiny-skia`, 4 vs the specification, 300 to 500 colors each | at most 2 per channel |
 
 CPU and GPU share the rasterizer for path masks, so comparing them does not check the masks themselves. The supersampling tests do.
 
-The CPU and the GPU round to 8 bits after every blend, not always in the same direction, so stacks of translucent shapes can drift apart by more than 1.
+The CPU and the GPU round to 8 bits after every blend, not always in the same direction, so stacks of translucent shapes can drift apart by more than 1. Some blend modes divide by small values and magnify such differences. `blend_groups` therefore has a tolerance of 6, and random pictures leave these modes out.
 
 Where a color jumps, such as hard gradient stops or nearest sampling, rounding decides which side a pixel falls on. Two renderers may then disagree completely about that pixel. Random pictures avoid such jumps, and scenes place them away from pixel centers.
 
@@ -61,7 +62,7 @@ Where a color jumps, such as hard gradient stops or nearest sampling, rounding d
 ## Independent sources
 
 - Supersampling written inside the tests, for rounded corners and path fills. More precise than comparing with another rasterizer, which would have its own errors.
-- `tiny-skia` (dev-dependency) for strokes in M6, where the right shape itself is up for interpretation.
+- `tiny-skia` (dev-dependency) for blend modes, and for strokes in M6, where the right shape itself is up for interpretation. Its version 0.12 has a mistake in `Hue`, `Saturation`, `Color` and `Luminosity`: it does not cut off negative values. Those are checked against a literal transcription of the specification instead.
 - Screenshots from a real browser for CSS features. For visual inspection only.
 
 ## Properties worth testing with random input

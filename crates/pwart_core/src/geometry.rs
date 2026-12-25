@@ -94,6 +94,16 @@ impl Rect {
         }
     }
 
+    /// The smallest rect with whole coordinates that contains this one.
+    pub fn round_out(self) -> Self {
+        Self {
+            left: self.left.floor(),
+            top: self.top.floor(),
+            right: self.right.ceil(),
+            bottom: self.bottom.ceil(),
+        }
+    }
+
     /// Top-left, top-right, bottom-right, bottom-left.
     pub fn corners(self) -> [Point; 4] {
         [

@@ -17,6 +17,9 @@ pub enum Error {
         size: u64,
         max: u64,
     },
+    /// A blend mode needs to read the target, but its texture lacks
+    /// `TextureUsages::COPY_SRC`. Add that, or pass a clear color.
+    TargetNotReadable,
     /// Reading pixels back from the GPU failed.
     Readback(String),
 }
@@ -38,6 +41,10 @@ impl fmt::Display for Error {
                     "picture too large: {what} need {size} bytes, limit is {max}"
                 )
             }
+            Self::TargetNotReadable => write!(
+                f,
+                "blending needs a target with COPY_SRC usage, or a clear color"
+            ),
             Self::Readback(e) => write!(f, "GPU readback failed: {e}"),
         }
     }

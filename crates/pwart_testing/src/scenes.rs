@@ -3,8 +3,8 @@
 use std::sync::{Arc, OnceLock};
 
 use pwart_core::{
-    Affine, AlphaType, BlendMode, Canvas, Color, FillRule, Image, Paint, Path, PathBuilder,
-    Picture, Point, RRect, Radius, Rect, Sampling, Shader, Stop, TileMode,
+    Affine, AlphaType, BlendMode, Canvas, Color, FillRule, Image, LayerPaint, Paint, Path,
+    PathBuilder, Picture, Point, RRect, Radius, Rect, Sampling, Shader, Stop, TileMode,
 };
 
 pub const WIDTH: u32 = 400;
@@ -64,6 +64,13 @@ pub const ALL: &[Scene] = scenes![
     text_transformed,
     text_paints,
     text_emoji,
+    layer_opacity,
+    layer_nested,
+    layer_clipped,
+    layer_mask,
+    blend_porter_duff,
+    blend_css,
+    blend_groups,
     grid_10000,
 ];
 
@@ -966,6 +973,164 @@ fn text_emoji(c: &mut Canvas) {
         Point::new(0.0, 0.0),
         &Paint::fill(Color::new(0.9, 0.2, 0.25, 0.5)),
     );
+}
+
+/// Three overlapping circles around the origin, about 60 wide.
+fn circles(c: &mut Canvas, alpha: f32) {
+    for (x, y, color) in [(0.0, -12.0, RED), (-12.0, 8.0, GREEN), (12.0, 8.0, BLUE)] {
+        let rect = Rect::from_xywh(x - 18.0, y - 18.0, 36.0, 36.0);
+        let circle = RRect::uniform(rect, 18.0);
+        c.draw_rrect(&circle, &Paint::fill(color).with_alpha(alpha));
+    }
+}
+
+/// Left: every shape is translucent, so they show through each other. Right: the
+/// group is, as with CSS `opacity`.
+fn layer_opacity(c: &mut Canvas) {
+    stripes(c);
+    for (row, alpha) in [0.3, 0.6, 0.9].into_iter().enumerate() {
+        let y = 52.0 + 98.0 * row as f32;
+        c.with_save(|c| {
+            c.concat(Affine::scale(1.4, 1.4).then(Affine::translate(110.0, y)));
+            circles(c, alpha);
+        });
+        c.with_save(|c| {
+            c.concat(Affine::scale(1.4, 1.4).then(Affine::translate(290.0, y)));
+            c.with_layer(None, &LayerPaint::new().with_alpha(alpha), |c| {
+                circles(c, 1.0)
+            });
+        });
+    }
+}
+
+fn layer_nested(c: &mut Canvas) {
+    let layer = LayerPaint::new().with_alpha(0.7);
+    c.concat(Affine::translate(200.0, 150.0));
+    fn nest(c: &mut Canvas, layer: &LayerPaint, depth: usize) {
+        c.with_layer(None, layer, |c| {
+            let rect = Rect::from_ltrb(-150.0, -100.0, 150.0, 100.0);
+            let color = [BLUE, RED, GREEN][depth % 3];
+            c.draw_rrect(&RRect::uniform(rect, 30.0), &Paint::fill(color));
+            circles(c, 1.0);
+            if depth < 5 {
+                c.concat(Affine::scale(0.8, 0.8).then(Affine::rotate(0.15)));
+                nest(c, layer, depth + 1);
+            }
+        });
+    }
+    nest(c, &layer, 0);
+}
+
+/// Clips outside, inside and both, with soft edges, and limited bounds.
+fn layer_clipped(c: &mut Canvas) {
+    let layer = LayerPaint::new().with_alpha(0.75);
+    let clip = RRect::uniform(Rect::from_ltrb(-55.3, -40.6, 55.2, 40.7), 25.0);
+    for i in 0..6 {
+        let (column, row) = ((i % 3) as f32, (i / 3) as f32);
+        c.with_save(|c| {
+            c.concat(Affine::translate(70.0 + 130.0 * column, 80.0 + 140.0 * row));
+            if i & 1 != 0 {
+                c.concat(Affine::rotate(0.3));
+                c.clip_rrect(&clip);
+            }
+            let bounds = (i >= 3).then_some(Rect::from_ltrb(-40.0, -60.0, 60.0, 30.0));
+            c.with_layer(bounds, &layer, |c| {
+                c.with_save(|c| {
+                    if i & 2 != 0 {
+                        c.clip_rect(Rect::from_ltrb(-30.5, -50.0, 50.0, 50.0));
+                    }
+                    c.concat(Affine::translate(-200.0, -150.0));
+                    stripes(c);
+                });
+                circles(c, 1.0);
+            });
+        });
+    }
+}
+
+/// CSS `mask`: a layer that keeps only what the mask covers.
+fn layer_mask(c: &mut Canvas) {
+    let mask = LayerPaint::new().with_blend(BlendMode::DstIn);
+    let fade = Shader::LinearGradient {
+        start: Point::new(20.0, 0.0),
+        end: Point::new(380.0, 0.0),
+        stops: stops(&[(0.0, Color::BLACK), (1.0, Color::TRANSPARENT)]),
+        tile: TileMode::Clamp,
+    };
+    c.with_layer(None, &LayerPaint::new(), |c| {
+        stripes(c);
+        c.with_layer(None, &mask, |c| {
+            let word = shape(sans(), "Mặt nạ", 110.0);
+            c.draw_glyphs(
+                &word.run,
+                Point::new(15.0, 120.0),
+                &Paint::fill(Color::BLACK),
+            );
+            c.draw_rect(
+                Rect::from_ltrb(20.0, 170.0, 380.0, 280.0),
+                &Paint::new(fade),
+            );
+        });
+    });
+}
+
+/// One tile per mode: a translucent backdrop on the left, a translucent source on
+/// top, overlapping in the middle.
+fn blend_tiles(c: &mut Canvas, modes: &[BlendMode], columns: usize) {
+    let size = 400.0 / columns as f32;
+    for (i, mode) in modes.iter().enumerate() {
+        let (column, row) = ((i % columns) as f32, (i / columns) as f32);
+        c.with_save(|c| {
+            c.concat(Affine::translate(column * size, row * 74.0));
+            c.with_layer(None, &LayerPaint::new(), |c| {
+                let ramp = |from, to, end: Point| {
+                    Paint::new(Shader::LinearGradient {
+                        start: Point::new(0.0, 0.0),
+                        end,
+                        stops: stops(&[(0.0, from), (1.0, to)]),
+                        tile: TileMode::Clamp,
+                    })
+                };
+                let orange = Color::from_rgba8(0xf5, 0x9e, 0x0b, 0xff);
+                let below = ramp(orange, BLUE, Point::new(0.0, 56.0)).with_alpha(0.9);
+                let rect = Rect::from_xywh(5.0, 4.0, size - 25.0, 48.0);
+                c.draw_rect(rect, &below);
+                let top = ramp(GREEN, RED, Point::new(size, 0.0)).with_alpha(0.8);
+                let circle = Rect::from_xywh(size - 54.0, 6.3, 48.0, 44.0);
+                c.draw_rrect(&RRect::uniform(circle, 22.0), &top.with_blend(*mode));
+            });
+            text(c, 5.0, 66.0, 8.0, &format!("{mode:?}"), Color::BLACK);
+        });
+    }
+}
+
+fn blend_porter_duff(c: &mut Canvas) {
+    blend_tiles(c, &BlendMode::ALL[..13], 4);
+}
+
+fn blend_css(c: &mut Canvas) {
+    blend_tiles(c, &BlendMode::ALL[13..], 4);
+}
+
+/// CSS `mix-blend-mode` on groups, over an opaque page.
+fn blend_groups(c: &mut Canvas) {
+    let whole = Rect::from_ltrb(0.0, 0.0, 300.0, 200.0);
+    c.draw_image(
+        &large_image(),
+        whole,
+        Rect::from_ltrb(0.0, 0.0, 400.0, 300.0),
+        Sampling::Linear,
+        &Paint::fill(Color::BLACK),
+    );
+    for (i, mode) in BlendMode::ALL[13..].iter().enumerate() {
+        let (column, row) = ((i % 5) as f32, (i / 5) as f32);
+        c.with_save(|c| {
+            c.concat(Affine::translate(42.0 + 79.0 * column, 52.0 + 98.0 * row));
+            c.concat(Affine::rotate(0.2 * i as f32));
+            let layer = LayerPaint::new().with_blend(*mode).with_alpha(0.9);
+            c.with_layer(None, &layer, |c| circles(c, 1.0));
+        });
+    }
 }
 
 #[cfg(test)]

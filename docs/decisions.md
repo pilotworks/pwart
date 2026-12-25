@@ -127,3 +127,21 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 **Cost:** a virtual call and a locked lookup per glyph.
 
 **Revisit when:** M8 shows that this lookup matters on pages full of text.
+
+## D16. Copy the backdrop instead of using framebuffer fetch
+
+**Considered:** Metal and many mobile GPUs can read the current pixel in the shader, with no copy at all. WebGPU does not offer it. Drawing everything that needs blending into layers would avoid copies of the target, but needs even more memory and passes.
+
+**Why copies:** they work everywhere, and only for the area that is needed. Typical pages use these modes rarely.
+
+**Cost:** a new render pass per copy, which is expensive on GPUs that render in tiles.
+
+**Revisit when:** M8 measures it on mobile, or `wgpu` gains framebuffer fetch.
+
+## D17. Layers have 8 bits per channel
+
+**Why:** the same format as the target, half the memory of 16-bit formats, and the same rounding as other browsers.
+
+**Cost:** soft edges inside a layer are rounded before blending. Modes that divide by small values, such as `ColorBurn`, `ColorDodge` and `Saturation`, magnify this to a few units.
+
+**Revisit when:** wide gamut or HDR is added in M10.

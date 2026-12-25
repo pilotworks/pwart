@@ -2,7 +2,7 @@
 
 pwart is a general-purpose, cross-platform 2D graphics library on the GPU, written in Rust and following Skia's architecture. A custom browser is its first user, but nothing browser-specific belongs in the library.
 
-**Status: M1 to M4 are written and pass on macOS; CI has never run. Next is the first real use (see the roadmap), then M5.** Update this line when a milestone is done.
+**Status: M1 to M5 are written and pass on macOS; CI has never run. Open: the first real use described after M4 in the roadmap. M6 is next.** Update this line when a milestone is done.
 
 ## How to work here
 

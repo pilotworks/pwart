@@ -12,3 +12,4 @@ pwart_core.workspace = true
 
 [dev-dependencies]
 pwart_testing.workspace = true
+tiny-skia.workspace = true

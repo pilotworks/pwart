@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Affine, Color, Image, Point, Radius, Rect, color::unit};
+use crate::{Affine, BlendMode, Color, Image, Point, Radius, Rect, color::unit};
 
 /// Gradients shorter than this have no usable direction or size.
 const MIN_GRADIENT_SIZE: f32 = 1e-6;
@@ -178,16 +178,6 @@ fn sorted(stops: &[Stop]) -> Arc<[Stop]> {
         .collect()
 }
 
-/// How a color is combined with what is already there. More modes arrive in M5.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum BlendMode {
-    /// `src + dst * (1 - src.a)`
-    #[default]
-    SrcOver,
-    /// `min(src + dst, 1)`, CSS `plus-lighter`.
-    Plus,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paint {
     pub shader: Shader,
@@ -221,11 +211,51 @@ impl Paint {
 
     /// Resolves edge cases. `None` means there is nothing to draw.
     pub(crate) fn canonical(&self) -> Option<Self> {
+        if self.blend == BlendMode::Dst {
+            return None;
+        }
         Some(Self {
             shader: self.shader.canonical()?,
             alpha: unit(self.alpha),
             blend: self.blend,
         })
+    }
+}
+
+/// How a finished layer is put on what is below it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerPaint {
+    /// Applies to the layer as a whole, unlike the alpha of single shapes.
+    pub alpha: f32,
+    pub blend: BlendMode,
+}
+
+impl LayerPaint {
+    pub const fn new() -> Self {
+        Self {
+            alpha: 1.0,
+            blend: BlendMode::SrcOver,
+        }
+    }
+
+    pub const fn with_alpha(mut self, alpha: f32) -> Self {
+        self.alpha = alpha;
+        self
+    }
+
+    pub const fn with_blend(mut self, blend: BlendMode) -> Self {
+        self.blend = blend;
+        self
+    }
+
+    pub(crate) fn canonical(self) -> Self {
+        self.with_alpha(unit(self.alpha))
+    }
+}
+
+impl Default for LayerPaint {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

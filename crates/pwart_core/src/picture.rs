@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Affine, GlyphRun, Paint, Path, Point, RRect, Rect};
+use crate::{Affine, GlyphRun, LayerPaint, Paint, Path, Point, RRect, Rect};
 
 /// Index into [`Picture::paints`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,17 @@ pub struct GlyphRunId(pub u32);
 #[non_exhaustive]
 pub enum Op {
     Save,
+    /// Like `Save`, but everything until the matching `Restore` is drawn on its
+    /// own first, and then put down as a whole.
+    ///
+    /// Clips and transforms from outside apply to the finished layer and to the
+    /// content, respectively. Content outside of `bounds`, rounded out to whole
+    /// device pixels, is cut off.
+    SaveLayer {
+        bounds: Option<Rect>,
+        paint: LayerPaint,
+    },
+    /// Ends a `Save` or a `SaveLayer`.
     Restore,
     /// Applied inside the current transform.
     Concat(Affine),
@@ -85,7 +96,8 @@ impl Picture {
         self.inner.cull_rect
     }
 
-    /// Commands in drawing order. Every `Save` has a matching `Restore`.
+    /// Commands in drawing order. Every `Save` and `SaveLayer` has a matching
+    /// `Restore`.
     pub fn ops(&self) -> &[Op] {
         &self.inner.ops
     }

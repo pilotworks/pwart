@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use pwart_core::{
-    Affine, BlendMode, GlyphRun, Image, Op, Paint, Path, Picture, Point, RRect, RRectId, Rect,
-    Sampling, Shader, TileMode,
+    Affine, BlendMode, GlyphRun, Image, LayerPaint, Op, Paint, Path, Picture, Point, RRect,
+    RRectId, Rect, Sampling, Shader, TileMode,
 };
 
 use pwart_raster::{GlyphPlacement, image_alpha, place_glyphs};
@@ -81,7 +81,7 @@ pub(crate) struct GpuPaint {
     pub stop_count: u32,
     pub atlas: [i32; 2],
     pub page: i32,
-    pub padding: u32,
+    pub blend: u32,
 }
 
 #[repr(C)]
@@ -109,16 +109,59 @@ pub(crate) struct Instance {
     pub inner_id: u32,
 }
 
+/// How a batch gets onto the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BatchBlend {
+    /// By the hardware. See `BlendMode::fades_with_source`.
+    Fixed(BlendMode),
+    /// By the shader, which needs a copy of the target taken right before. Each
+    /// instance has a mode of its own, and none of them may overlap: they could
+    /// not see each other.
+    Backdrop,
+}
+
+impl From<BlendMode> for BatchBlend {
+    fn from(mode: BlendMode) -> Self {
+        if mode.fades_with_source() {
+            Self::Fixed(mode)
+        } else {
+            Self::Backdrop
+        }
+    }
+}
+
+/// A texture bound for a whole batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BatchTexture {
+    /// Index into `Plan::images`.
+    Image(u32),
+    /// Index into `Plan::layers`.
+    Layer(u32),
+}
+
 /// Instances drawn with a single draw call.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Batch {
-    pub blend: BlendMode,
-    /// Index into `Plan::images` of the texture this batch needs. Batches
-    /// without one accept commands with any image.
-    pub image: Option<u32>,
+    pub blend: BatchBlend,
+    /// Batches without a texture accept commands with any texture.
+    pub texture: Option<BatchTexture>,
     pub instances: Range<u32>,
     /// Union of the bounds of all its instances, in device pixels.
-    bounds: Rect,
+    pub bounds: Rect,
+}
+
+/// Something to draw into: a layer, or in the end the target.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LayerPlan {
+    /// Whole device pixels. The texture begins at its top left corner.
+    pub region: Rect,
+    /// Indices into `Plan::batches`, in drawing order.
+    pub batches: Vec<u32>,
+    /// Layers that are read while drawing this one, and not needed afterwards.
+    pub children: Vec<u32>,
+    /// Starts with the color or the content the caller asked for, instead of
+    /// transparent.
+    pub starts_like_target: bool,
 }
 
 /// Everything needed to draw one picture. Reused between frames so that its
@@ -136,9 +179,26 @@ pub(crate) struct Plan {
     /// Grouped by batch.
     pub instances: Vec<Instance>,
     pub batches: Vec<Batch>,
+    /// In the order they have to be drawn. The last one is the target itself.
+    pub layers: Vec<LayerPlan>,
     /// In drawing order.
     ordered: Vec<Placed>,
-    saved: Vec<State>,
+    saved: Vec<Saved>,
+    /// Layers being drawn at the moment, from the outside in. The first one is the
+    /// target.
+    open: Vec<OpenLayer>,
+}
+
+struct Saved {
+    state: State,
+    /// Set if a layer began here.
+    layer: Option<(Rect, LayerPaint)>,
+}
+
+#[derive(Default)]
+struct OpenLayer {
+    batches: Vec<u32>,
+    children: Vec<u32>,
 }
 
 struct Placed {
@@ -170,6 +230,17 @@ enum Prepared {
 }
 
 impl State {
+    /// Without any clips other than the edge of a layer.
+    fn new(transform: Affine, region: Rect) -> Self {
+        Self {
+            transform,
+            prepared: None,
+            clip_device: region,
+            clip_id: NONE,
+            clip_bounds: region,
+        }
+    }
+
     /// Clips everything away.
     fn hide_all(&mut self) {
         self.clip_device = Rect::default();
@@ -189,9 +260,8 @@ struct Shape {
 struct PaintUse {
     /// Index into `Plan::paints`.
     id: u32,
-    blend: BlendMode,
-    /// Index into `Plan::images`.
-    image: Option<u32>,
+    blend: BatchBlend,
+    texture: Option<BatchTexture>,
 }
 
 /// Outlives single frames.
@@ -218,6 +288,9 @@ impl Caches {
 impl Plan {
     /// With `merge` off, every command becomes its own batch.
     ///
+    /// If `is_readable` is off, the target cannot be copied. A picture that needs
+    /// that is drawn into a layer first.
+    ///
     /// Fails when everything visible does not fit into the atlases.
     pub fn build(
         &mut self,
@@ -225,6 +298,7 @@ impl Plan {
         viewport: Rect,
         caches: &mut Caches,
         merge: bool,
+        is_readable: bool,
     ) -> Result<(), Error> {
         self.transforms.clear();
         self.paints.clear();
@@ -236,7 +310,10 @@ impl Plan {
         self.instances.clear();
         self.batches.clear();
         self.ordered.clear();
+        self.layers.clear();
         self.saved.clear();
+        self.open.clear();
+        self.open.push(OpenLayer::default());
 
         // Ids of paints and rrects are the same as in the picture.
         for paint in picture.paints() {
@@ -247,23 +324,54 @@ impl Plan {
         let mut uses: Vec<Option<PaintUse>> = vec![None; picture.paints().len()];
         self.rrects.extend(picture.rrects().iter().map(gpu_rrect));
 
-        let mut state = State {
-            transform: Affine::IDENTITY,
-            prepared: None,
-            clip_device: viewport,
-            clip_id: NONE,
-            clip_bounds: viewport,
-        };
+        let mut state = State::new(Affine::IDENTITY, viewport);
         let rrect = |id: RRectId| picture.rrects()[id.0 as usize].rect;
-        for op in picture.ops() {
+        // Counts the open saves inside a layer that cannot be seen.
+        let mut hidden_depth = 0;
+        // Set when the next command stands for a whole layer.
+        let mut folded: Option<LayerPaint> = None;
+        let ops = picture.ops();
+        for (index, op) in ops.iter().enumerate() {
+            if hidden_depth > 0 {
+                match op {
+                    Op::Save | Op::SaveLayer { .. } => hidden_depth += 1,
+                    Op::Restore => hidden_depth -= 1,
+                    _ => {}
+                }
+                continue;
+            }
             let (shape, paint) = match *op {
                 Op::Save => {
-                    self.saved.push(state);
+                    self.saved.push(Saved { state, layer: None });
+                    continue;
+                }
+                Op::SaveLayer { bounds, paint } => {
+                    if bounds.is_none() && is_single_command(&ops[index + 1..], picture, paint) {
+                        folded = Some(paint);
+                        self.saved.push(Saved { state, layer: None });
+                        continue;
+                    }
+                    let region = layer_region(&state, bounds);
+                    let changes_nothing = paint.blend == BlendMode::Dst
+                        || (paint.alpha == 0.0 && paint.blend.ignores_transparent_source());
+                    if region.is_empty() || changes_nothing {
+                        hidden_depth = 1;
+                        continue;
+                    }
+                    let layer = Some((region, paint));
+                    self.saved.push(Saved { state, layer });
+                    self.open.push(OpenLayer::default());
+                    // The clips so far apply to the finished layer, not to its content.
+                    state = State::new(state.transform, region);
                     continue;
                 }
                 Op::Restore => {
-                    if let Some(previous) = self.saved.pop() {
-                        state = previous;
+                    folded = None;
+                    if let Some(saved) = self.saved.pop() {
+                        state = saved.state;
+                        if let Some((region, paint)) = saved.layer {
+                            self.put_down(&state, region, paint, false, merge);
+                        }
                     }
                     continue;
                 }
@@ -287,7 +395,10 @@ impl Plan {
                 }
                 Op::DrawPath { path, paint } => {
                     let path = &picture.paths()[path.0 as usize];
-                    let paint = self.use_paint(paint.0, picture, &mut uses, caches)?;
+                    let mut paint = self.use_paint(paint.0, picture, &mut uses, caches)?;
+                    if let Some(layer) = folded.take() {
+                        paint = self.fold_into(paint, layer);
+                    }
                     let to_device = state.transform;
                     let masks = &mut caches.masks;
                     self.draw_path(&mut state, path, to_device, paint, masks, merge)?;
@@ -330,11 +441,123 @@ impl Plan {
                 }
                 _ => unimplemented!("{op:?}"),
             };
-            let paint = self.use_paint(paint.0, picture, &mut uses, caches)?;
+            let mut paint = self.use_paint(paint.0, picture, &mut uses, caches)?;
+            if let Some(layer) = folded.take() {
+                paint = self.fold_into(paint, layer);
+            }
             self.draw(&mut state, &shape, paint, merge);
         }
+        let reads_target = self.open[0]
+            .batches
+            .iter()
+            .any(|i| self.batches[*i as usize].blend == BatchBlend::Backdrop);
+        if reads_target && !is_readable {
+            self.open.insert(0, OpenLayer::default());
+            let state = State::new(Affine::IDENTITY, viewport);
+            self.put_down(&state, viewport, LayerPaint::new(), true, merge);
+        }
+        let target = self.open.pop().unwrap_or_default();
+        self.layers.push(LayerPlan {
+            region: viewport,
+            batches: target.batches,
+            children: target.children,
+            starts_like_target: !(reads_target && !is_readable),
+        });
         self.group_instances();
         Ok(())
+    }
+
+    /// Whether the picture had to be drawn into a layer, because the target
+    /// cannot be read.
+    pub fn avoids_reading_target(&self) -> bool {
+        self.layers.last().is_some_and(|l| !l.starts_like_target)
+    }
+
+    /// Finishes the innermost open layer, and draws it into the one around it.
+    ///
+    /// `state` is the one outside of the layer. `replaces_target` is set for the
+    /// layer that stands in for the target.
+    fn put_down(
+        &mut self,
+        state: &State,
+        region: Rect,
+        paint: LayerPaint,
+        replaces_target: bool,
+        merge: bool,
+    ) {
+        let Some(layer) = self.open.pop() else {
+            return;
+        };
+        let mut region = region;
+        if paint.blend.ignores_transparent_source() && !replaces_target {
+            // Often much smaller than what the clips would allow.
+            let used = layer
+                .batches
+                .iter()
+                .map(|i| self.batches[*i as usize].bounds);
+            let Some(used) = used.reduce(Rect::union) else {
+                return;
+            };
+            region = region.intersection(used.round_out());
+        }
+        let index = self.layers.len() as u32;
+        self.layers.push(LayerPlan {
+            region,
+            batches: layer.batches,
+            children: layer.children,
+            starts_like_target: replaces_target,
+        });
+        if let Some(parent) = self.open.last_mut() {
+            parent.children.push(index);
+        }
+
+        let id = self.paints.len() as u32;
+        // Reads exactly the pixel at the same place.
+        self.paints.push(GpuPaint {
+            color: [paint.alpha; 4],
+            matrix: [1.0, 0.0, 0.0, 1.0],
+            origin: [region.left, region.top],
+            kind: 4,
+            sampling: 0,
+            source: [0, 0, region.width() as i32, region.height() as i32],
+            page: -1,
+            blend: paint.blend as u32,
+            ..Default::default()
+        });
+        let used = PaintUse {
+            id,
+            blend: paint.blend.into(),
+            texture: Some(BatchTexture::Layer(index)),
+        };
+        let shape = Shape {
+            rect: region,
+            outer_id: NONE,
+            inner_id: NONE,
+        };
+        let mut state = State {
+            transform: Affine::IDENTITY,
+            prepared: None,
+            ..*state
+        };
+        // Whole pixels need no margin for antialiasing.
+        if let Some((transform_id, _)) = self.prepare(&mut state) {
+            self.add_instance(&state, &shape, transform_id, region, used, merge);
+        }
+    }
+
+    /// Paint for the only command of a layer, so that it can be drawn directly.
+    fn fold_into(&mut self, paint: PaintUse, layer: LayerPaint) -> PaintUse {
+        let original = self.paints[paint.id as usize];
+        self.paints.push(GpuPaint {
+            color: original.color.map(|v| v * layer.alpha),
+            blend: layer.blend as u32,
+            ..original
+        });
+        PaintUse {
+            id: (self.paints.len() - 1) as u32,
+            blend: layer.blend.into(),
+            ..paint
+        }
     }
 
     fn clip(&mut self, state: &mut State, rect: Rect, rounded: Option<RRectId>) {
@@ -434,27 +657,27 @@ impl Plan {
             return Ok(found);
         }
         let paint = &picture.paints()[id as usize];
-        let image = match &paint.shader {
+        let texture = match &paint.shader {
             Shader::Image { image, .. } => self.place_image(id, image, caches)?,
             _ => None,
         };
         let found = PaintUse {
             id,
-            blend: paint.blend,
-            image,
+            blend: paint.blend.into(),
+            texture,
         };
         uses[id as usize] = Some(found);
         Ok(found)
     }
 
-    /// Puts a small image into the atlas. For others, returns the index of the
-    /// texture that the batch has to bind.
+    /// Puts a small image into the atlas. For others, returns the texture
+    /// that the batch has to bind.
     fn place_image(
         &mut self,
         paint_id: u32,
         image: &Image,
         caches: &mut Caches,
-    ) -> Result<Option<u32>, Error> {
+    ) -> Result<Option<BatchTexture>, Error> {
         if fits_atlas(image) {
             let (width, height) = (image.width(), image.height());
             let pixels = || image.pixels().data().to_vec();
@@ -471,7 +694,7 @@ impl Plan {
             self.images.push(image.clone());
             self.images.len() - 1
         });
-        Ok(Some(index as u32))
+        Ok(Some(BatchTexture::Image(index as u32)))
     }
 
     /// `to_device` places the path. Colors still follow `state.transform`.
@@ -555,8 +778,8 @@ impl Plan {
         let texture = self.place_image(id, image, caches)?;
         let used = PaintUse {
             id,
-            blend,
-            image: texture,
+            blend: blend.into(),
+            texture,
         };
         let shape = Shape {
             rect,
@@ -634,32 +857,38 @@ impl Plan {
     ///
     /// The command may only join an older batch if it touches nothing in the
     /// batches it would jump over, so the picture looks as if drawn in order.
+    /// Batches of other layers do not matter.
     fn assign_batch(&mut self, paint: PaintUse, bounds: Rect, merge: bool) -> u32 {
+        let layer = self.open.last_mut().expect("the target is always open");
         if merge {
-            let recent = self.batches.iter_mut().enumerate().rev();
-            for (index, batch) in recent.take(MAX_LOOKBACK) {
-                let images_fit = match (batch.image, paint.image) {
+            for index in layer.batches.iter().rev().take(MAX_LOOKBACK) {
+                let batch = &mut self.batches[*index as usize];
+                let textures_fit = match (batch.texture, paint.texture) {
                     (Some(a), Some(b)) => a == b,
                     _ => true,
                 };
-                if batch.blend == paint.blend && images_fit {
+                let overlaps = batch.bounds.intersects(bounds);
+                let sees_everything = batch.blend != BatchBlend::Backdrop || !overlaps;
+                if batch.blend == paint.blend && textures_fit && sees_everything {
                     batch.bounds = batch.bounds.union(bounds);
                     batch.instances.end += 1;
-                    batch.image = batch.image.or(paint.image);
-                    return index as u32;
+                    batch.texture = batch.texture.or(paint.texture);
+                    return *index;
                 }
-                if batch.bounds.intersects(bounds) {
+                if overlaps {
                     break;
                 }
             }
         }
+        let index = self.batches.len() as u32;
         self.batches.push(Batch {
             blend: paint.blend,
-            image: paint.image,
+            texture: paint.texture,
             instances: 0..1,
             bounds,
         });
-        (self.batches.len() - 1) as u32
+        layer.batches.push(index);
+        index
     }
 
     /// Counting sort: groups instances by batch, keeping drawing order inside
@@ -679,6 +908,45 @@ impl Plan {
             self.instances[range.end as usize] = placed.instance;
             range.end += 1;
         }
+    }
+}
+
+/// Device pixels that a layer may use: its own bounds, as far as visible.
+fn layer_region(state: &State, bounds: Option<Rect>) -> Rect {
+    // Clip bounds have a margin, so this includes every pixel they let through.
+    let visible = state.clip_bounds.round_out();
+    match bounds {
+        None => visible,
+        Some(rect) if rect.is_empty() || state.transform.inverse().is_none() => Rect::default(),
+        Some(rect) => {
+            let wanted = state.transform.map_rect_bounds(rect).round_out();
+            wanted.intersection(visible)
+        }
+    }
+}
+
+/// Whether a layer consists of one shape that can just as well be drawn directly
+/// with the alpha and the blend mode of the layer. `ops` are those that follow
+/// the `SaveLayer`.
+///
+/// Not for glyphs, which may overlap each other. Not with clips inside, because
+/// merging them with those outside could change soft edges.
+fn is_single_command(ops: &[Op], picture: &Picture, layer: LayerPaint) -> bool {
+    if !layer.blend.ignores_transparent_source() {
+        return false;
+    }
+    let start = ops.iter().position(|op| !matches!(op, Op::Concat(_)));
+    let Some([first, Op::Restore, ..]) = start.map(|i| &ops[i..]) else {
+        return false;
+    };
+    match first {
+        Op::DrawRect { paint, .. }
+        | Op::DrawRRect { paint, .. }
+        | Op::DrawDRRect { paint, .. }
+        | Op::DrawPath { paint, .. } => {
+            picture.paints()[paint.0 as usize].blend == BlendMode::SrcOver
+        }
+        _ => false,
     }
 }
 
@@ -717,6 +985,7 @@ fn gpu_paint(paint: &Paint, gpu_stops: &mut Vec<GpuStop>) -> GpuPaint {
     let base = GpuPaint {
         color: [paint.alpha; 4],
         page: -1,
+        blend: paint.blend as u32,
         ..Default::default()
     };
     let (gradient, stops) = match &paint.shader {
@@ -834,9 +1103,18 @@ mod tests {
     const OVER: Paint = Paint::fill(Color::BLACK);
     const PLUS: Paint = OVER.with_blend(BlendMode::Plus);
 
+    impl Plan {
+        fn layer_of(&self, placed: &Placed) -> usize {
+            let mut layers = self.layers.iter();
+            layers
+                .position(|l| l.batches.contains(&placed.batch))
+                .unwrap()
+        }
+    }
+
     fn plan(picture: &Picture) -> Plan {
         let mut plan = Plan::default();
-        plan.build(picture, VIEWPORT, &mut Caches::new(8192, 256), true)
+        plan.build(picture, VIEWPORT, &mut Caches::new(8192, 256), true, true)
             .unwrap();
         plan
     }
@@ -870,6 +1148,7 @@ mod tests {
         assert_eq!(offset_of!(GpuPaint, first_stop), 72);
         assert_eq!(offset_of!(GpuPaint, atlas), 80);
         assert_eq!(offset_of!(GpuPaint, page), 88);
+        assert_eq!(offset_of!(GpuPaint, blend), 92);
         assert_eq!(size_of::<GpuPaint>(), 96);
         assert_eq!(offset_of!(GpuStop, offset), 16);
         assert_eq!(size_of::<GpuStop>(), 32);
@@ -970,6 +1249,9 @@ mod tests {
 
             for (i, first) in merged.ordered.iter().enumerate() {
                 for second in &merged.ordered[i + 1..] {
+                    if merged.layer_of(first) != merged.layer_of(second) {
+                        continue;
+                    }
                     assert!(
                         first.batch <= second.batch || !first.bounds.intersects(second.bounds),
                         "seed {seed}: {:?} is drawn after {:?}",
@@ -999,7 +1281,7 @@ mod tests {
             c.draw_rect(square(10.0), &image_paint(300));
         });
         assert_eq!(batch_sizes(&plan), [3]);
-        assert!(plan.batches[0].image.is_some());
+        assert!(plan.batches[0].texture.is_some());
     }
 
     #[test]
@@ -1069,5 +1351,106 @@ mod tests {
             c.draw_rect(VIEWPORT, &OVER);
         });
         assert!(plan.instances.is_empty());
+    }
+
+    const HALF: LayerPaint = LayerPaint::new().with_alpha(0.5);
+
+    #[test]
+    fn layers_are_drawn_before_what_is_around_them() {
+        let plan = record(|c| {
+            c.with_layer(None, &HALF, |c| {
+                c.draw_rect(square(0.0), &OVER);
+                c.with_layer(None, &HALF, |c| {
+                    c.draw_rect(square(50.0), &OVER);
+                    c.draw_rect(square(60.0), &OVER);
+                });
+            });
+        });
+        let [inner, outer, target] = &plan.layers[..] else {
+            panic!("expected three layers");
+        };
+        assert_eq!(outer.children, [0]);
+        assert_eq!(target.children, [1]);
+        // As small as the content, with a pixel of margin.
+        assert_eq!(inner.region, Rect::from_ltrb(49.0, 9.0, 81.0, 31.0));
+        assert_eq!(outer.region, Rect::from_ltrb(0.0, 9.0, 81.0, 31.0));
+        assert_eq!(target.region, VIEWPORT);
+    }
+
+    #[test]
+    fn a_layer_with_a_single_shape_is_drawn_directly() {
+        let plan = record(|c| {
+            c.with_layer(None, &HALF, |c| {
+                c.concat(Affine::rotate(0.1));
+                c.draw_rrect(
+                    &RRect::uniform(square(50.0), 5.0),
+                    &OVER.clone().with_alpha(0.5),
+                );
+            });
+        });
+        assert_eq!(plan.layers.len(), 1);
+        let paint = &plan.paints[plan.instances[0].paint_id as usize];
+        assert_eq!(paint.color, [0.0, 0.0, 0.0, 0.25]);
+    }
+
+    #[test]
+    fn layers_that_change_nothing_are_skipped_with_their_content() {
+        let content = |c: &mut Canvas| {
+            c.with_save(|c| c.draw_rect(square(0.0), &OVER));
+            c.draw_rect(square(9.0), &OVER);
+        };
+        let plan = record(|c| {
+            c.with_layer(None, &LayerPaint::new().with_alpha(0.0), content);
+            c.with_layer(None, &LayerPaint::new().with_blend(BlendMode::Dst), content);
+            c.with_layer(Some(square(5000.0)), &HALF, content);
+            c.with_layer(None, &HALF, |_| {});
+            c.draw_rect(square(100.0), &OVER);
+        });
+        assert_eq!(plan.instances.len(), 1);
+        assert_eq!(plan.layers.len(), 1);
+    }
+
+    #[test]
+    fn an_empty_layer_still_erases_if_the_mode_says_so() {
+        let plan = record(|c| {
+            let mask = LayerPaint::new().with_blend(BlendMode::DstIn);
+            c.with_layer(Some(square(100.0)), &mask, |_| {});
+        });
+        assert_eq!(plan.layers.len(), 2);
+        assert_eq!(plan.layers[0].region, square(100.0));
+    }
+
+    #[test]
+    fn commands_that_read_the_backdrop_share_a_copy_only_if_apart() {
+        let multiply = OVER.clone().with_blend(BlendMode::Multiply);
+        let screen = OVER.clone().with_blend(BlendMode::Screen);
+        let plan = record(|c| {
+            c.draw_rect(square(0.0), &multiply);
+            c.draw_rect(square(50.0), &screen);
+            c.draw_rect(square(100.0), &multiply);
+            // Overlaps the first, and has to see it.
+            c.draw_rect(square(10.0), &multiply);
+        });
+        assert_eq!(batch_sizes(&plan), [3, 1]);
+        assert!(plan.batches.iter().all(|b| b.blend == BatchBlend::Backdrop));
+    }
+
+    #[test]
+    fn unreadable_targets_are_replaced_by_a_layer_only_if_needed() {
+        let build = |blend| {
+            let mut canvas = Canvas::new(VIEWPORT);
+            canvas.draw_rect(square(0.0), &OVER.clone().with_blend(blend));
+            let mut plan = Plan::default();
+            let caches = &mut Caches::new(8192, 256);
+            plan.build(&canvas.finish(), VIEWPORT, caches, true, false)
+                .unwrap();
+            plan
+        };
+        let plain = build(BlendMode::Plus);
+        assert!(!plain.avoids_reading_target() && plain.layers.len() == 1);
+        let multiply = build(BlendMode::Multiply);
+        assert!(multiply.avoids_reading_target());
+        assert!(multiply.layers[0].starts_like_target);
+        assert_eq!(multiply.layers[0].region, VIEWPORT);
     }
 }

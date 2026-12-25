@@ -135,6 +135,9 @@ impl WindowState {
                 )
             })
             .ok_or("the window supports no 8-bit Unorm format")?;
+        // Speeds up blend modes that read what is below, where it is supported.
+        let copyable = wgpu::TextureUsages::COPY_SRC;
+        config.usage |= surface.get_capabilities(&gpu.adapter).usages & copyable;
         surface.configure(&gpu.device, &config);
 
         let options = RendererOptions {

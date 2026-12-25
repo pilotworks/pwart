@@ -75,6 +75,8 @@ struct Paint {
     // The page is -1 for images with a texture of their own.
     atlas: vec2<i32>,
     page: i32,
+    // Only used by `fs_backdrop`. The numbers are those of `BlendMode`.
+    blend: u32,
 }
 
 struct Stop {
@@ -83,7 +85,8 @@ struct Stop {
 }
 
 struct Frame {
-    viewport: vec2<f32>, // target size in device pixels
+    viewport: vec2<f32>, // size of the texture being drawn into
+    origin: vec2<f32>,   // device position of its top left corner
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -97,6 +100,9 @@ struct Frame {
 @group(0) @binding(8) var small_images: texture_2d_array<f32>; // premultiplied
 
 @group(1) @binding(0) var image: texture_2d<f32>; // premultiplied
+
+// Copy of the target, with pixels at the same position. Only for `fs_backdrop`.
+@group(2) @binding(0) var backdrop: texture_2d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -141,7 +147,7 @@ fn vs_main(
         position_device = apply(transform.matrix, position_local) + transform.translation;
     }
     // Device pixels have y pointing down, NDC has y pointing up.
-    let normalized = position_device / frame.viewport;
+    let normalized = (position_device - frame.origin) / frame.viewport;
     let ndc = vec2<f32>(normalized.x * 2.0 - 1.0, 1.0 - normalized.y * 2.0);
 
     var out: VertexOutput;
@@ -354,11 +360,15 @@ fn paint_color(id: u32, position_local: vec2<f32>) -> vec4<f32> {
     }
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+struct Shaded {
+    color: vec4<f32>,
+    coverage: f32,
+}
+
+fn shade(in: VertexOutput) -> Shaded {
     // The center of the pixel. Going back to local space from here is more
     // precise than interpolating across a shape that may be huge.
-    let device = in.position.xy;
+    let device = in.position.xy + frame.origin;
     let transform = transforms[in.ids.x];
     let units = transform.units_per_pixel;
     let position_local = apply(transform.inverse, device - transform.translation);
@@ -381,7 +391,209 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         coverage *= clip_coverage(device, in.clip_device, in.ids.z);
     }
     if coverage <= 0.0 {
-        return vec4<f32>(0.0);
+        return Shaded(vec4<f32>(0.0), 0.0);
     }
-    return paint_color(in.ids.y, position_local) * coverage;
+    return Shaded(paint_color(in.ids.y, position_local), coverage);
+}
+
+// For blend modes that the hardware can do.
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let shaded = shade(in);
+    return shaded.color * shaded.coverage;
+}
+
+// For all other blend modes. Replaces the target with the finished result.
+@fragment
+fn fs_backdrop(in: VertexOutput) -> @location(0) vec4<f32> {
+    let shaded = shade(in);
+    if shaded.coverage <= 0.0 {
+        // Must not write anything: the copy only includes pixels that the clips
+        // let through, so what it has here is out of date.
+        discard;
+    }
+    let below = textureLoad(backdrop, vec2<i32>(in.position.xy), 0);
+    return mix(below, blended(shaded.color, below, paints[in.ids.y].blend), shaded.coverage);
+}
+
+// ---- Blending, as in blend.rs of pwart_raster. See there for the source of the
+// formulas. `cs` and `cb` are the colors of source and backdrop.
+
+const BLEND_CLEAR: u32 = 0u;
+const BLEND_SRC: u32 = 1u;
+const BLEND_SRC_IN: u32 = 5u;
+const BLEND_DST_IN: u32 = 6u;
+const BLEND_SRC_OUT: u32 = 7u;
+const BLEND_DST_ATOP: u32 = 10u;
+const BLEND_MULTIPLY: u32 = 13u;
+const BLEND_SCREEN: u32 = 14u;
+const BLEND_OVERLAY: u32 = 15u;
+const BLEND_DARKEN: u32 = 16u;
+const BLEND_LIGHTEN: u32 = 17u;
+const BLEND_COLOR_DODGE: u32 = 18u;
+const BLEND_COLOR_BURN: u32 = 19u;
+const BLEND_HARD_LIGHT: u32 = 20u;
+const BLEND_SOFT_LIGHT: u32 = 21u;
+const BLEND_DIFFERENCE: u32 = 22u;
+const BLEND_EXCLUSION: u32 = 23u;
+const BLEND_HUE: u32 = 24u;
+const BLEND_SATURATION: u32 = 25u;
+const BLEND_COLOR: u32 = 26u;
+const BLEND_LUMINOSITY: u32 = 27u;
+
+// Closer to a limit than this counts as being at it.
+const EPSILON: f32 = 1e-4;
+
+// All colors are premultiplied.
+fn blended(src: vec4<f32>, below: vec4<f32>, mode: u32) -> vec4<f32> {
+    switch mode {
+        case BLEND_CLEAR: {
+            return vec4<f32>(0.0);
+        }
+        case BLEND_SRC: {
+            return src;
+        }
+        case BLEND_SRC_IN: {
+            return src * below.a;
+        }
+        case BLEND_DST_IN: {
+            return below * src.a;
+        }
+        case BLEND_SRC_OUT: {
+            return src * (1.0 - below.a);
+        }
+        case BLEND_DST_ATOP: {
+            return src * (1.0 - below.a) + below * src.a;
+        }
+        default: {}
+    }
+    let mixed = blend_mix(straight(below), straight(src), mode);
+    // Source-over, with the source replaced by the blended color where there is
+    // a backdrop.
+    let color = src.rgb * (1.0 - below.a) + below.rgb * (1.0 - src.a)
+        + src.a * below.a * mixed;
+    return vec4<f32>(color, src.a + below.a * (1.0 - src.a));
+}
+
+fn straight(c: vec4<f32>) -> vec3<f32> {
+    if c.a <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    return min(c.rgb / c.a, vec3<f32>(1.0));
+}
+
+// `B(Cb, Cs)`
+fn blend_mix(cb: vec3<f32>, cs: vec3<f32>, mode: u32) -> vec3<f32> {
+    let one = vec3<f32>(1.0);
+    switch mode {
+        case BLEND_MULTIPLY: {
+            return cb * cs;
+        }
+        case BLEND_SCREEN: {
+            return screen(cb, cs);
+        }
+        case BLEND_OVERLAY: {
+            return hard_light(cs, cb);
+        }
+        case BLEND_DARKEN: {
+            return min(cb, cs);
+        }
+        case BLEND_LIGHTEN: {
+            return max(cb, cs);
+        }
+        case BLEND_COLOR_DODGE: {
+            // Checked in reverse order, because the last `select` wins.
+            var c = min(cb / max(one - cs, vec3<f32>(EPSILON)), one);
+            c = select(c, one, cs >= one - EPSILON);
+            return select(c, vec3<f32>(0.0), cb <= vec3<f32>(EPSILON));
+        }
+        case BLEND_COLOR_BURN: {
+            var c = one - min((one - cb) / max(cs, vec3<f32>(EPSILON)), one);
+            c = select(c, vec3<f32>(0.0), cs <= vec3<f32>(EPSILON));
+            return select(c, one, cb >= one - EPSILON);
+        }
+        case BLEND_HARD_LIGHT: {
+            return hard_light(cb, cs);
+        }
+        case BLEND_SOFT_LIGHT: {
+            let dark = cb - (one - 2.0 * cs) * cb * (one - cb);
+            let polynomial = ((16.0 * cb - 12.0) * cb + 4.0) * cb;
+            let d = select(sqrt(cb), polynomial, cb <= vec3<f32>(0.25));
+            let light = cb + (2.0 * cs - one) * (d - cb);
+            return select(light, dark, cs <= vec3<f32>(0.5));
+        }
+        case BLEND_DIFFERENCE: {
+            return abs(cb - cs);
+        }
+        case BLEND_EXCLUSION: {
+            return cb + cs - 2.0 * cb * cs;
+        }
+        case BLEND_HUE: {
+            return set_lum(set_sat(cs, sat(cb)), lum(cb));
+        }
+        case BLEND_SATURATION: {
+            return set_lum(set_sat(cb, sat(cs)), lum(cb));
+        }
+        case BLEND_COLOR: {
+            return set_lum(cs, lum(cb));
+        }
+        case BLEND_LUMINOSITY: {
+            return set_lum(cb, lum(cs));
+        }
+        default: {
+            return cs;
+        }
+    }
+}
+
+fn screen(cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
+    return cb + cs - cb * cs;
+}
+
+fn hard_light(cb: vec3<f32>, cs: vec3<f32>) -> vec3<f32> {
+    let dark = cb * (2.0 * cs);
+    return select(screen(cb, 2.0 * cs - 1.0), dark, cs <= vec3<f32>(0.5));
+}
+
+fn lum(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.3, 0.59, 0.11));
+}
+
+fn min_channel(c: vec3<f32>) -> f32 {
+    return min(c.r, min(c.g, c.b));
+}
+
+fn max_channel(c: vec3<f32>) -> f32 {
+    return max(c.r, max(c.g, c.b));
+}
+
+fn sat(c: vec3<f32>) -> f32 {
+    return max_channel(c) - min_channel(c);
+}
+
+fn set_lum(c: vec3<f32>, l: f32) -> vec3<f32> {
+    return clip_color(c + (l - lum(c)));
+}
+
+fn clip_color(color: vec3<f32>) -> vec3<f32> {
+    let l = lum(color);
+    let n = min_channel(color);
+    let x = max_channel(color);
+    var c = color;
+    if n < 0.0 {
+        c = l + (c - l) * l / (l - n);
+    }
+    if x > 1.0 {
+        c = l + (c - l) * (1.0 - l) / (x - l);
+    }
+    return c;
+}
+
+fn set_sat(c: vec3<f32>, s: f32) -> vec3<f32> {
+    let low = min_channel(c);
+    let range = max_channel(c) - low;
+    if range <= EPSILON {
+        return vec3<f32>(0.0);
+    }
+    return (c - low) * s / range;
 }
