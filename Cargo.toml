@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/pwart_viewer"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+pwart = { path = "crates/pwart" }
+pwart_core = { path = "crates/pwart_core" }
+pwart_gpu = { path = "crates/pwart_gpu" }
+pwart_raster = { path = "crates/pwart_raster" }
+pwart_text = { path = "crates/pwart_text" }
+
+bytemuck = { version = "1.25", features = ["derive"] }
+png = "0.18"
+pollster = "1.0"
+wgpu = "31.0.1"
+winit = "0.30.13"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"

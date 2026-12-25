@@ -1,0 +1,11 @@
+[package]
+name = "pwart_text"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pwart_core.workspace = true
