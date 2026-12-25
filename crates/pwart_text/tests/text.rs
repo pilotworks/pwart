@@ -149,6 +149,21 @@ fn emoji_come_as_images_close_to_the_wanted_size() {
     assert!(top < -0.5 && bottom.abs() < 0.3, "{top} {bottom}");
 }
 
+/// The font says that its images stand on the baseline, but macOS does not.
+#[test]
+#[cfg(target_os = "macos")]
+fn emoji_of_apple_are_as_low_as_in_browsers() {
+    let data = std::fs::read("/System/Library/Fonts/Apple Color Emoji.ttc").unwrap();
+    let face = FontFace::from_bytes(data, 0).unwrap();
+    let glyph = shape(&face, "\u{1f600}").run.glyphs[0].id;
+    for size in [13.0, 32.0, 200.0] {
+        let found = face.font().image(glyph, size).unwrap();
+        let height = found.image.height() as f32;
+        let bottom = found.transform.map_point(Point::new(0.0, height)).y;
+        assert!((bottom - 0.125).abs() < 1e-3, "{size}: {bottom}");
+    }
+}
+
 #[test]
 fn fonts_without_color_have_no_images() {
     let face = noto();

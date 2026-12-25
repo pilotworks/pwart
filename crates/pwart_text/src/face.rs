@@ -16,6 +16,7 @@ use pwart_core::{
     Affine, Canvas, Color, FillRule, Font, GlyphImage, GlyphSource, Path, PathBuilder, Picture,
     Point,
 };
+use read_fonts::types::NameId;
 
 use crate::{bitmap, color};
 
@@ -87,6 +88,7 @@ impl FontFace {
         let source = Source {
             has_images: !parsed.bitmap_strikes().is_empty(),
             has_colors: !parsed.color_glyphs().is_empty(),
+            image_drop: if is_apple_emoji(&parsed) { 0.125 } else { 0.0 },
             parsed: parsed.clone(),
             palette,
             lean,
@@ -209,6 +211,8 @@ struct Source {
     /// Saves looking for images in the vast majority of fonts.
     has_images: bool,
     has_colors: bool,
+    /// How much lower images are than the font says, in em units.
+    image_drop: f32,
     palette: u32,
     /// See `FontFace`.
     lean: f32,
@@ -252,7 +256,8 @@ impl GlyphSource for Source {
         let units_per_em = self.parsed.units_per_em();
         self.images.get_or_insert(key, || {
             let GlyphImage { image, transform } = bitmap::read(&bitmap, halvings, units_per_em)?;
-            let transform = transform.then(self.slant());
+            let lowered = transform.then(Affine::translate(0.0, self.image_drop));
+            let transform = lowered.then(self.slant());
             Some(GlyphImage { image, transform })
         })
     }
@@ -263,6 +268,19 @@ impl Source {
     fn slant(&self) -> Affine {
         Affine::skew(-self.lean, 0.0)
     }
+}
+
+/// macOS draws the images of this font 1/8 of the font size lower than its tables say, and
+/// so do all browsers there. Otherwise, emoji are too high next to text. The font does not
+/// mention it anywhere, so its name is all there is to go by.
+fn is_apple_emoji(font: &harfrust::Font) -> bool {
+    let name = font.names().get(NameId::POSTSCRIPT_NAME);
+    let name = name.and_then(|name| name.english_or_first());
+    name.is_some_and(|name| {
+        let name = name.name();
+        // The second one is for windows of the system.
+        name.starts_with("AppleColorEmoji") || name.starts_with(".AppleColorEmoji")
+    })
 }
 
 /// Remembers results, including that there is none. Starts over when full, which
