@@ -17,8 +17,8 @@ This table is the only place that records which features actually work.
 | Linear, radial, conic gradients | `SkGradientShader` | ✅ | ✅ | M2 |
 | Images (no mipmaps yet) | `drawImageRect` | 🟨 | 🟨 | M2, M8 |
 | Rect and rrect clips | `clipRect`, `clipRRect` | ✅ | ✅ | M2 |
-| Path fill | `drawPath` | ⬜ | ⬜ | M3 |
-| Path clip | `clipPath` | ⬜ | ⬜ | M3 |
+| Path fill | `drawPath` | ✅ | ✅ | M3 |
+| Path clip | `clipPath` | ✅ | ✅ | M3 |
 | Glyphs | `drawGlyphs` | ⬜ | ⬜ | M4 |
 | Layers | `saveLayer` | ⬜ | ⬜ | M5 |
 | Blend modes (only `SrcOver` and `Plus` so far) | `SkBlendMode` | 🟨 | 🟨 | M5 |
@@ -37,12 +37,12 @@ This table is the only place that records which features actually work.
 |---|---|---|---|
 | `background-color` | `draw_rect`, `draw_rrect` | ✅ | M2 |
 | `border`, one color, solid | `draw_drrect` | ✅ | M2 |
-| `border`, different color per side | path clip + `draw_drrect` | ⬜ | M3 |
+| `border`, different color per side | path clip + `draw_drrect` | ✅ | M3 |
 | `border-style: dashed`, `dotted` | stroke + dash | ⬜ | M6 |
 | `background-image`, `<img>` (no mipmaps yet) | `Shader::Image`, `draw_image` | 🟨 | M2, M8 |
 | `linear-gradient`, `radial-gradient`, `conic-gradient` | `Shader` | ✅ | M2 |
 | `overflow: hidden` | `clip_rect`, `clip_rrect` | ✅ | M2 |
-| `clip-path` | `clip_path` | ⬜ | M3 |
+| `clip-path` | `clip_path` | ✅ | M3 |
 | Text | `draw_glyphs` | ⬜ | M4 |
 | `text-decoration` | `draw_rect`, `draw_path` | ⬜ | M4 |
 | `opacity` | `save_layer` | ⬜ | M5 |
@@ -53,4 +53,4 @@ This table is the only place that records which features actually work.
 | `mask-image` | needs its own API, not designed yet | ⬜ | unscheduled |
 | `transform` 2D | `concat` | ✅ | M1 |
 | `transform` 3D | layer compositing | ⬜ | M10 |
-| SVG paths | `draw_path` | ⬜ | M3, M6 |
+| SVG paths (no strokes yet) | `draw_path` | 🟨 | M3, M6 |

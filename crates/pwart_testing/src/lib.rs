@@ -8,4 +8,4 @@ pub mod scenes;
 
 pub use compare::{Difference, Tolerance, assert_images_match, difference};
 pub use png_file::write_png;
-pub use random::{Random, random_picture, strange_picture};
+pub use random::{Random, random_path, random_picture, strange_picture};

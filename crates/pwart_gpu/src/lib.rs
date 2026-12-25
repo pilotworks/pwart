@@ -1,9 +1,11 @@
 //! GPU renderer. The only library crate allowed to use `wgpu` types.
 
+mod atlas;
 mod buffer;
 mod context;
 mod error;
 mod images;
+mod masks;
 mod offscreen;
 mod plan;
 mod renderer;

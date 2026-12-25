@@ -1,9 +1,13 @@
 // Draws instanced rounded rects, with or without a hole, under any affine
-// transform, filled with a color, a gradient or an image.
+// transform, and paths from the mask atlas. Fills them with a color, a gradient
+// or an image.
 //
 // Must give the same result as the CPU renderer in pwart_raster.
 
 const NONE: u32 = 0xffffffffu;
+// Shape ids are indices into `rrects`, or into `masks` with this bit set. Check
+// for NONE first.
+const MASK_BIT: u32 = 0x80000000u;
 const TAU: f32 = 6.283185307179586;
 
 const KIND_SOLID: u32 = 0u;
@@ -42,9 +46,17 @@ struct Clip {
     inverse: vec4<f32>,
     translation: vec2<f32>,
     units_per_pixel: vec2<f32>,
-    rrect_id: u32,
+    shape_id: u32,
     // The clip outside this one, or NONE.
     parent_id: u32,
+}
+
+struct Mask {
+    // Device pixels covered by the mask: x, y, width, height.
+    device: vec4<i32>,
+    // Where it starts in the atlas.
+    atlas: vec2<i32>,
+    page: u32,
 }
 
 struct Paint {
@@ -76,6 +88,8 @@ struct Frame {
 @group(0) @binding(3) var<storage, read> stops: array<Stop>;
 @group(0) @binding(4) var<storage, read> rrects: array<RRect>;
 @group(0) @binding(5) var<storage, read> clips: array<Clip>;
+@group(0) @binding(6) var<storage, read> masks: array<Mask>;
+@group(0) @binding(7) var atlas: texture_2d_array<f32>;
 
 @group(1) @binding(0) var image: texture_2d<f32>; // premultiplied
 
@@ -83,9 +97,13 @@ struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) @interpolate(flat) rect_local: vec4<f32>,
     @location(1) @interpolate(flat) clip_device: vec4<f32>,
-    // transform, paint, clip, outer rrect
+    // transform, paint, clip, outer shape
     @location(2) @interpolate(flat) ids: vec4<u32>,
     @location(3) @interpolate(flat) inner_id: u32,
+}
+
+fn is_mask(shape_id: u32) -> bool {
+    return shape_id != NONE && (shape_id & MASK_BIT) != 0u;
 }
 
 fn apply(matrix: vec4<f32>, p: vec2<f32>) -> vec2<f32> {
@@ -107,10 +125,16 @@ fn vs_main(
     );
     let transform = transforms[ids.x];
 
-    // Grow by one pixel, so pixels that are only partly covered are shaded too.
-    let grow = transform.units_per_pixel;
-    let position_local = mix(rect_local.xy - grow, rect_local.zw + grow, corners[index]);
-    let position_device = apply(transform.matrix, position_local) + transform.translation;
+    var position_device: vec2<f32>;
+    if is_mask(ids.w) {
+        let device = vec4<f32>(masks[ids.w & ~MASK_BIT].device);
+        position_device = device.xy + device.zw * corners[index];
+    } else {
+        // Grow by one pixel, so pixels that are only partly covered are shaded too.
+        let grow = transform.units_per_pixel;
+        let position_local = mix(rect_local.xy - grow, rect_local.zw + grow, corners[index]);
+        position_device = apply(transform.matrix, position_local) + transform.translation;
+    }
     // Device pixels have y pointing down, NDC has y pointing up.
     let normalized = position_device / frame.viewport;
     let ndc = vec2<f32>(normalized.x * 2.0 - 1.0, 1.0 - normalized.y * 2.0);
@@ -174,13 +198,28 @@ fn rrect_coverage(id: u32, p: vec2<f32>, inverse: vec4<f32>, units: vec2<f32>) -
     return coverage;
 }
 
+// Masks line up with device pixels, so there is exactly one texel to read. That
+// also means neighbors in the atlas can never bleed in.
+fn mask_coverage(id: u32, device: vec2<f32>) -> f32 {
+    let mask = masks[id];
+    let offset = vec2<i32>(floor(device)) - mask.device.xy;
+    if any(offset < vec2<i32>(0)) || any(offset >= mask.device.zw) {
+        return 0.0;
+    }
+    return textureLoad(atlas, mask.atlas + offset, mask.page, 0).r;
+}
+
 fn clip_coverage(device: vec2<f32>, clip_device: vec4<f32>, first_id: u32) -> f32 {
     var coverage = box_coverage(clip_device, device, vec2<f32>(1.0));
     var id = first_id;
     while id != NONE && coverage > 0.0 {
         let clip = clips[id];
-        let p = apply(clip.inverse, device - clip.translation);
-        coverage *= rrect_coverage(clip.rrect_id, p, clip.inverse, clip.units_per_pixel);
+        if is_mask(clip.shape_id) {
+            coverage *= mask_coverage(clip.shape_id & ~MASK_BIT, device);
+        } else {
+            let p = apply(clip.inverse, device - clip.translation);
+            coverage *= rrect_coverage(clip.shape_id, p, clip.inverse, clip.units_per_pixel);
+        }
         id = clip.parent_id;
     }
     return coverage;
@@ -318,6 +357,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var coverage: f32;
     if in.ids.w == NONE {
         coverage = box_coverage(in.rect_local, position_local, units);
+    } else if is_mask(in.ids.w) {
+        coverage = mask_coverage(in.ids.w & ~MASK_BIT, device);
     } else {
         coverage = rrect_coverage(in.ids.w, position_local, transform.inverse, units);
     }

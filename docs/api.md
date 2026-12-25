@@ -1,6 +1,6 @@
 # API
 
-> **Design draft, partly implemented.** Working as described: Geometry, Color, Image, Rendering, and on `Canvas` everything except `save_layer`, `clip_path`, `draw_path`, `draw_glyphs`, `draw_box_shadow` and `draw_picture`. `Paint` has no `style` and no `anti_alias` yet, and `blend` only offers `SrcOver` and `Plus`. Path and Text do not exist, and their snippets have not been compiled. Signatures may change during implementation; when they do, update this document in the same commit.
+> **Design draft, partly implemented.** Working as described: Geometry, Color, Path, Image, Rendering, and on `Canvas` everything except `save_layer`, `draw_glyphs`, `draw_box_shadow` and `draw_picture`. `Paint` has no `style` and no `anti_alias` yet, and `blend` only offers `SrcOver` and `Plus`. Text does not exist, and its snippets have not been compiled. Signatures may change during implementation; when they do, update this document in the same commit.
 
 ## Example
 
@@ -94,10 +94,13 @@ pub enum Sampling { Nearest, Linear }                // default: Linear
 ```rust
 let mut b = PathBuilder::new();
 b.move_to(p0).line_to(p1).quad_to(c, p2).cubic_to(c1, c2, p3).close();
+b.add_rect(rect).add_rrect(&rrect); // whole contours, clockwise on screen
 let path: Path = b.finish(FillRule::NonZero); // or EvenOdd
 ```
 
-`Path` is immutable, cheap to clone, and has a stable id for use as a cache key. Open contours are implicitly closed when filling, but not when stroking.
+`Path` is immutable, cheap to clone, and has a stable id for use as a cache key. Open contours are implicitly closed when filling, but not when stroking. A segment without a current point starts at its own first point, and after `close` the next contour starts where the closed one did, both as in the HTML canvas.
+
+Path positions are rounded to 1/1024 of a pixel in device space, so that scrolling can reuse cached masks. Keep a `Path` and draw it again instead of rebuilding it every frame: the cache recognizes paths by id, not by content.
 
 ## Canvas
 
@@ -194,6 +197,7 @@ let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 | Gradient with no stops / one stop | Draw nothing / solid color |
 | Gradient with zero length or radius | Solid color of the last stop |
 | Image larger than the device allows | `render` returns an error |
+| Path without segments, or with NaN or infinity | Draw nothing. Clip: the clip becomes empty |
 | Extra `restore` | Ignored, with a `debug_assert!` |
 | `save` without `restore` | Closed automatically by `finish` |
 

@@ -4,15 +4,20 @@ use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use pwart_core::{
-    Affine, BlendMode, Image, Op, Paint, PaintId, Picture, RRect, RRectId, Rect, Sampling, Shader,
-    TileMode,
+    Affine, BlendMode, Image, Op, Paint, PaintId, Path, Picture, RRect, RRectId, Rect, Sampling,
+    Shader, TileMode,
 };
+
+use crate::{Error, masks::MaskCache};
 
 /// How many batches a command may look back through. Keeps planning linear.
 const MAX_LOOKBACK: usize = 32;
 
-/// Stands for "no rrect" or "no clip" in the ids below.
+/// Stands for "no shape" or "no clip" in the ids below.
 const NONE: u32 = u32::MAX;
+
+/// Marks a shape id as an index into `masks` instead of `rrects`.
+const MASK_BIT: u32 = 1 << 31;
 
 // The structs below mirror `shape.wgsl`.
 
@@ -39,10 +44,20 @@ pub(crate) struct GpuClip {
     pub inverse: [f32; 4],
     pub translation: [f32; 2],
     pub units_per_pixel: [f32; 2],
-    pub rrect_id: u32,
+    pub shape_id: u32,
     pub parent_id: u32,
     /// WGSL rounds the size up to a multiple of 16.
     pub padding: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct GpuMask {
+    /// x, y, width, height
+    pub device: [i32; 4],
+    pub atlas: [i32; 2],
+    pub page: u32,
+    pub padding: u32,
 }
 
 #[repr(C)]
@@ -70,6 +85,7 @@ pub(crate) struct GpuStop {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct Instance {
+    /// Not used by masks.
     pub rect_local: [f32; 4],
     /// Intersection of all axis-aligned clips, in device pixels.
     pub clip_device: [f32; 4],
@@ -104,6 +120,7 @@ pub(crate) struct Plan {
     pub stops: Vec<GpuStop>,
     pub rrects: Vec<GpuRRect>,
     pub clips: Vec<GpuClip>,
+    pub masks: Vec<GpuMask>,
     /// Grouped by batch.
     pub instances: Vec<Instance>,
     pub batches: Vec<Batch>,
@@ -140,6 +157,14 @@ enum Prepared {
     },
 }
 
+impl State {
+    /// Clips everything away.
+    fn hide_all(&mut self) {
+        self.clip_device = Rect::default();
+        self.clip_bounds = Rect::default();
+    }
+}
+
 /// What to draw, before transform and clip are applied.
 struct Shape {
     rect: Rect,
@@ -149,12 +174,21 @@ struct Shape {
 
 impl Plan {
     /// With `merge` off, every command becomes its own batch.
-    pub fn build(&mut self, picture: &Picture, viewport: Rect, merge: bool) {
+    ///
+    /// Fails when the masks of all visible paths do not fit into the atlas.
+    pub fn build(
+        &mut self,
+        picture: &Picture,
+        viewport: Rect,
+        cache: &mut MaskCache,
+        merge: bool,
+    ) -> Result<(), Error> {
         self.transforms.clear();
         self.paints.clear();
         self.stops.clear();
         self.rrects.clear();
         self.clips.clear();
+        self.masks.clear();
         self.instances.clear();
         self.batches.clear();
         self.ordered.clear();
@@ -200,6 +234,16 @@ impl Plan {
                     self.clip(&mut state, rrect(id), Some(id));
                     continue;
                 }
+                Op::ClipPath(id) => {
+                    let path = &picture.paths()[id.0 as usize];
+                    self.clip_path(&mut state, path, cache)?;
+                    continue;
+                }
+                Op::DrawPath { path, paint } => {
+                    let path = &picture.paths()[path.0 as usize];
+                    self.draw_path(&mut state, path, paint, picture.paints(), cache, merge)?;
+                    continue;
+                }
                 Op::DrawRect { rect, paint } => {
                     let shape = Shape {
                         rect,
@@ -233,13 +277,12 @@ impl Plan {
             self.draw(&mut state, &shape, paint, picture.paints(), merge);
         }
         self.group_instances();
+        Ok(())
     }
 
     fn clip(&mut self, state: &mut State, rect: Rect, rounded: Option<RRectId>) {
         let Some(inverse) = state.transform.inverse().filter(|_| !rect.is_empty()) else {
-            state.clip_device = Rect::default();
-            state.clip_bounds = Rect::default();
-            return;
+            return state.hide_all();
         };
         let units_per_pixel = inverse.row_lengths();
         let [dx, dy] = units_per_pixel;
@@ -252,7 +295,7 @@ impl Plan {
             state.clip_device = state.clip_device.intersection(device);
             return;
         }
-        let rrect_id = rounded.map_or_else(
+        let shape_id = rounded.map_or_else(
             || {
                 self.rrects.push(gpu_rrect(&RRect::uniform(rect, 0.0)));
                 (self.rrects.len() - 1) as u32
@@ -263,11 +306,87 @@ impl Plan {
             inverse: [inverse.a, inverse.b, inverse.c, inverse.d],
             translation: [state.transform.e, state.transform.f],
             units_per_pixel,
-            rrect_id,
+            shape_id,
             parent_id: state.clip_id,
             padding: [0; 2],
         });
         state.clip_id = (self.clips.len() - 1) as u32;
+    }
+
+    fn clip_path(
+        &mut self,
+        state: &mut State,
+        path: &Path,
+        cache: &mut MaskCache,
+    ) -> Result<(), Error> {
+        let Some((shape_id, bounds)) = self.mask(state, path, cache)? else {
+            state.hide_all();
+            return Ok(());
+        };
+        state.clip_bounds = state.clip_bounds.intersection(bounds);
+        self.clips.push(GpuClip {
+            shape_id,
+            parent_id: state.clip_id,
+            ..GpuClip::zeroed()
+        });
+        state.clip_id = (self.clips.len() - 1) as u32;
+        Ok(())
+    }
+
+    /// Shape id and device bounds of a path. `None` when it is not visible.
+    fn mask(
+        &mut self,
+        state: &State,
+        path: &Path,
+        cache: &mut MaskCache,
+    ) -> Result<Option<(u32, Rect)>, Error> {
+        if state.clip_bounds.is_empty() || state.transform.inverse().is_none() {
+            return Ok(None);
+        }
+        let Some(placed) = cache.place(path, state.transform, state.clip_bounds)? else {
+            return Ok(None);
+        };
+        let (device, slot) = (placed.device, placed.slot);
+        self.masks.push(GpuMask {
+            device: [
+                device.left,
+                device.top,
+                device.width() as i32,
+                device.height() as i32,
+            ],
+            atlas: [slot.x as i32, slot.y as i32],
+            page: slot.page,
+            padding: 0,
+        });
+        let [left, top, right, bottom] =
+            [device.left, device.top, device.right, device.bottom].map(|v| v as f32);
+        let id = (self.masks.len() - 1) as u32 | MASK_BIT;
+        Ok(Some((id, Rect::from_ltrb(left, top, right, bottom))))
+    }
+
+    fn draw_path(
+        &mut self,
+        state: &mut State,
+        path: &Path,
+        paint: PaintId,
+        paints: &[Paint],
+        cache: &mut MaskCache,
+        merge: bool,
+    ) -> Result<(), Error> {
+        let Some((outer_id, bounds)) = self.mask(state, path, cache)? else {
+            return Ok(());
+        };
+        // Still needed to find the color of each pixel.
+        let Some((transform_id, _)) = self.prepare(state) else {
+            return Ok(());
+        };
+        let shape = Shape {
+            rect: Rect::default(),
+            outer_id,
+            inner_id: NONE,
+        };
+        self.add_instance(state, &shape, transform_id, bounds, paint, paints, merge);
+        Ok(())
     }
 
     fn draw(
@@ -278,27 +397,50 @@ impl Plan {
         paints: &[Paint],
         merge: bool,
     ) {
-        let prepared = *state
-            .prepared
-            .get_or_insert_with(|| prepare(&mut self.transforms, state.transform));
-        let Prepared::Ready {
-            id: transform_id,
-            units_per_pixel: [dx, dy],
-        } = prepared
-        else {
+        let Some((transform_id, [dx, dy])) = self.prepare(state) else {
             return;
         };
-        let rect = shape.rect;
         // Must match how far the vertex shader grows the quad.
-        let bounds = state.transform.map_rect_bounds(rect.outset(dx, dy));
-        if !bounds.is_finite() {
-            return;
+        let bounds = state.transform.map_rect_bounds(shape.rect.outset(dx, dy));
+        if bounds.is_finite() {
+            self.add_instance(state, shape, transform_id, bounds, paint, paints, merge);
         }
+    }
+
+    /// Id and local units per pixel of the current transform, adding it to the
+    /// table when it is new. `None` when nothing can be drawn with it.
+    fn prepare(&mut self, state: &mut State) -> Option<(u32, [f32; 2])> {
+        let prepared = state
+            .prepared
+            .get_or_insert_with(|| prepare(&mut self.transforms, state.transform));
+        match *prepared {
+            Prepared::Unusable => None,
+            Prepared::Ready {
+                id,
+                units_per_pixel,
+            } => Some((id, units_per_pixel)),
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "only passes on what callers have"
+    )]
+    fn add_instance(
+        &mut self,
+        state: &State,
+        shape: &Shape,
+        transform_id: u32,
+        bounds: Rect,
+        paint: PaintId,
+        paints: &[Paint],
+        merge: bool,
+    ) {
         let bounds = bounds.intersection(state.clip_bounds);
         if bounds.is_empty() {
             return;
         }
-        let clip = state.clip_device;
+        let (rect, clip) = (shape.rect, state.clip_device);
         let instance = Instance {
             rect_local: [rect.left, rect.top, rect.right, rect.bottom],
             clip_device: [clip.left, clip.top, clip.right, clip.bottom],
@@ -535,7 +677,8 @@ mod tests {
 
     fn plan(picture: &Picture) -> Plan {
         let mut plan = Plan::default();
-        plan.build(picture, VIEWPORT, true);
+        plan.build(picture, VIEWPORT, &mut MaskCache::new(8192, 256), true)
+            .unwrap();
         plan
     }
 
@@ -558,7 +701,9 @@ mod tests {
         assert_eq!(offset_of!(GpuTransform, translation), 32);
         assert_eq!(size_of::<GpuTransform>(), 48);
         assert_eq!(size_of::<GpuRRect>(), 48);
-        assert_eq!(offset_of!(GpuClip, rrect_id), 32);
+        assert_eq!(offset_of!(GpuClip, shape_id), 32);
+        assert_eq!(offset_of!(GpuMask, page), 24);
+        assert_eq!(size_of::<GpuMask>(), 32);
         assert_eq!(size_of::<GpuClip>(), 48);
         assert_eq!(offset_of!(GpuPaint, kind), 40);
         assert_eq!(offset_of!(GpuPaint, source), 48);

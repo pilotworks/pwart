@@ -1,6 +1,6 @@
 # Testing
 
-Unit tests, CPU vs GPU comparison and randomized tests exist. Reference images, fuzzing and benchmarks are still a plan.
+Unit tests, CPU vs GPU comparison and randomized tests exist. Random and hostile input is tested, but not yet with coverage-guided fuzzing. Reference images and benchmarks are still a plan.
 
 ## Test layers
 
@@ -32,16 +32,20 @@ On the same GPU, two ways of rendering the same `Picture` (with or without batch
 
 ## Measured accuracy
 
-Measured for M2 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
+Measured for M3 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
 
 | Comparison | Result |
 |---|---|
-| CPU vs GPU, 23 scenes at 1x and 1.5x | at most 1 per channel |
-| CPU vs GPU, 100 random pictures | at most 1 per channel (2 in M1, with other pictures) |
+| CPU vs GPU, 29 scenes at 1x and 1.5x | at most 1 per channel |
+| CPU vs GPU, 100 random pictures, and once with 1500 | at most 1 per channel (2 in M1, with other pictures) |
 | With vs without batching, 100 random pictures | identical |
 | CPU vs exact area, axis-aligned rects | rounding only |
 | CPU vs exact area, 3000 rotated rects | at most 0.08 per pixel; no bias (0.002 pixels on average) |
 | CPU vs 32x32 supersampling, rounded corners under 6 transforms | at most 0.1 per pixel; at most 0.01 on average |
+| CPU vs 24x24 supersampling, 60 random paths | at most 0.032 per pixel, part of it from the sampling itself; at most 0.0004 on average |
+| Hostile input (NaN, infinities, huge values), 2000 pictures, and once 108,000 | no panics |
+
+CPU and GPU share the rasterizer for path masks, so comparing them does not check the masks themselves. The supersampling tests do.
 
 The CPU and the GPU round to 8 bits after every blend, not always in the same direction, so stacks of translucent shapes can drift apart by more than 1.
 
@@ -54,8 +58,8 @@ Where a color jumps, such as hard gradient stops or nearest sampling, rounding d
 
 ## Independent sources
 
-- `tiny-skia` (dev-dependency) for fills, strokes and blending.
-- `kurbo` (dev-dependency) for curve area, length and flattening.
+- Supersampling written inside the tests, for rounded corners and path fills. More precise than comparing with another rasterizer, which would have its own errors.
+- `tiny-skia` (dev-dependency) for strokes in M6, where the right shape itself is up for interpretation.
 - Screenshots from a real browser for CSS features. For visual inspection only.
 
 ## Properties worth testing with random input

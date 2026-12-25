@@ -1,6 +1,6 @@
 use crate::{
-    Affine, Image, Op, Paint, PaintId, Picture, RRect, RRectId, Rect, Sampling, Shader, TileMode,
-    picture::Inner,
+    Affine, Image, Op, Paint, PaintId, Path, PathId, Picture, RRect, RRectId, Rect, Sampling,
+    Shader, TileMode, picture::Inner,
 };
 
 /// Records drawing commands into a [`Picture`]. Never draws anything itself.
@@ -21,6 +21,7 @@ impl Canvas {
                 ops: Vec::new(),
                 paints: Vec::new(),
                 rrects: Vec::new(),
+                paths: Vec::new(),
             },
             last_paint: None,
             depth: 0,
@@ -89,6 +90,15 @@ impl Canvas {
         self.recording.ops.push(Op::ClipRRect(id));
     }
 
+    /// Like [`clip_rect`](Self::clip_rect), for the inside of a path.
+    pub fn clip_path(&mut self, path: &Path) {
+        if path.is_empty() || !path.is_finite() {
+            return self.clip_rect(Rect::default());
+        }
+        let id = self.add_path(path);
+        self.recording.ops.push(Op::ClipPath(id));
+    }
+
     pub fn draw_rect(&mut self, rect: Rect, paint: &Paint) {
         if rect.is_empty() || !rect.is_finite() {
             return;
@@ -108,6 +118,17 @@ impl Canvas {
         if let Some(paint) = self.add_paint(paint) {
             let rrect = self.add_rrect(rrect);
             self.recording.ops.push(Op::DrawRRect { rrect, paint });
+        }
+    }
+
+    /// Fills a path. Contours that are still open are closed with a line.
+    pub fn draw_path(&mut self, path: &Path, paint: &Paint) {
+        if path.is_empty() || !path.is_finite() {
+            return;
+        }
+        if let Some(paint) = self.add_paint(paint) {
+            let path = self.add_path(path);
+            self.recording.ops.push(Op::DrawPath { path, paint });
         }
     }
 
@@ -189,6 +210,13 @@ impl Canvas {
             self.last_paint = Some(paint.clone());
         }
         Some(PaintId((self.recording.paints.len() - 1) as u32))
+    }
+
+    fn add_path(&mut self, path: &Path) -> PathId {
+        if self.recording.paths.last() != Some(path) {
+            self.recording.paths.push(path.clone());
+        }
+        PathId((self.recording.paths.len() - 1) as u32)
     }
 
     fn add_rrect(&mut self, rrect: &RRect) -> RRectId {

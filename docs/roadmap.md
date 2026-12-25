@@ -4,7 +4,7 @@ Milestones are ordered by dependency and carry no dates. A milestone is done whe
 
 **Write by hand** items are the core algorithms, written in this repo instead of taken from a library. Reading for each milestone is in [learning](learning.md).
 
-**Current:** M1 and M2 are written and pass on macOS. The last criterion of M1 is open: CI has never run, because the repo has no remote yet. M3 is next.
+**Current:** M1 to M3 are written and pass on macOS. The last criterion of M1 is open: CI has never run, because the repo has no remote yet. M4 is next.
 
 ## Platform support
 
@@ -67,7 +67,7 @@ Rules that keep every platform possible from the start:
 
 **Done when:** a self-intersecting star is correct under both rules; atlas slots do not bleed into each other; fuzzing finds no panics.
 
-A `font-rs`-style accumulation buffer sums signed areas, so it does not handle `NonZero` correctly when contours overlap. General fills need to track winding per scanline.
+A `font-rs`-style accumulation buffer sums signed areas, so it does not handle `NonZero` correctly when contours overlap. General fills need to track winding per scanline. How this is done is described in [architecture](architecture.md#paths).
 
 ## M4. Text
 
@@ -75,7 +75,7 @@ A `font-rs`-style accumulation buffer sums signed areas, so it does not handle `
 - Color emoji, at least as bitmaps.
 - Choose a library for finding system fonts and record it in [decisions](decisions.md). It stays optional and outside the core: the web has no system font access, so hosts must be able to pass font bytes in.
 
-**Write by hand:** the glyph cache, the atlas page eviction policy.
+**Write by hand:** the glyph cache, the atlas page eviction policy. So far the mask cache simply starts over once it holds more than 64 MiB.
 
 **Done when:** `Tiếng Việt: ẫ ợ ỹ` renders correctly in both precomposed (NFC) and decomposed (NFD) form; scrolling a page of text does not rasterize existing glyphs again.
 

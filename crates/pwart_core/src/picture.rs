@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{Affine, Paint, RRect, Rect};
+use crate::{Affine, Paint, Path, RRect, Rect};
 
 /// Index into [`Picture::paints`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,6 +9,10 @@ pub struct PaintId(pub u32);
 /// Index into [`Picture::rrects`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RRectId(pub u32);
+
+/// Index into [`Picture::paths`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathId(pub u32);
 
 /// One recorded command. Shapes that are drawn are finite and not empty.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,12 +25,17 @@ pub enum Op {
     /// Limits drawing to the inside of a rect. An empty rect hides everything.
     ClipRect(Rect),
     ClipRRect(RRectId),
+    ClipPath(PathId),
     DrawRect {
         rect: Rect,
         paint: PaintId,
     },
     DrawRRect {
         rrect: RRectId,
+        paint: PaintId,
+    },
+    DrawPath {
+        path: PathId,
         paint: PaintId,
     },
     /// The area inside `outer` but not inside `inner`.
@@ -49,6 +58,7 @@ pub(crate) struct Inner {
     pub ops: Vec<Op>,
     pub paints: Vec<Paint>,
     pub rrects: Vec<RRect>,
+    pub paths: Vec<Path>,
 }
 
 impl Picture {
@@ -72,6 +82,11 @@ impl Picture {
     /// inside the image, and alpha is in `0..=1`.
     pub fn paints(&self) -> &[Paint] {
         &self.inner.paints
+    }
+
+    /// Finite and not empty.
+    pub fn paths(&self) -> &[Path] {
+        &self.inner.paths
     }
 
     /// Finite, not empty, and with radii that fit.

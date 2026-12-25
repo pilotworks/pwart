@@ -1,13 +1,21 @@
-//! CPU renderer. The reference that GPU output is checked against, so it favors
-//! clarity over speed. Works in `f64`, which keeps rounding far below what the
-//! 8-bit result can show.
+//! CPU renderer, and the path rasterizer it shares with the GPU renderer.
+//!
+//! The CPU renderer is the reference that GPU output is checked against, so it
+//! favors clarity over speed. Works in `f64`, which keeps rounding far below what
+//! the 8-bit result can show.
 #![forbid(unsafe_code)]
 
 mod coverage;
+mod flatten;
+mod mask;
 mod shade;
 
+use std::rc::Rc;
+
 use coverage::{Bounds, Space, box_coverage, rrect_coverage};
-use pwart_core::{Affine, BlendMode, Color, Op, Paint, Picture, Pixmap, RRect};
+pub use flatten::{TOLERANCE, flatten};
+pub use mask::{PixelRect, fill_mask, path_bounds, snap_position};
+use pwart_core::{Affine, BlendMode, Color, Op, Paint, Path, Picture, Pixmap, RRect};
 
 /// Draws `picture` on top of `clear`, or on transparent pixels when `None`.
 pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) -> Pixmap {
@@ -19,6 +27,10 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
 
     let rrect = |id: pwart_core::RRectId| picture.rrects()[id.0 as usize];
     let square = |rect| RRect::uniform(rect, 0.0);
+    let screen = PixelRect::round_out(0.0, 0.0, f64::from(width), f64::from(height));
+    let mask = |id: pwart_core::PathId, transform| {
+        Mask::new(&picture.paths()[id.0 as usize], transform, screen)
+    };
     let mut state = State {
         transform: Affine::IDENTITY,
         clip: Clip {
@@ -51,6 +63,20 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
                 state.clip.add(rrect(id), state.transform);
                 continue;
             }
+            Op::ClipPath(id) => {
+                match mask(id, state.transform) {
+                    Some(mask) => state.clip.shapes.push(ClipShape::Mask(Rc::new(mask))),
+                    None => state.clip.hide_all(),
+                }
+                continue;
+            }
+            Op::DrawPath { path, paint } => {
+                if let Some(mask) = mask(path, state.transform) {
+                    let paint = &picture.paints()[paint.0 as usize];
+                    fill(&mut pixmap, &Shape::Mask(&mask), &state, paint);
+                }
+                continue;
+            }
             Op::DrawRect { rect, paint } => (square(rect), None, paint),
             Op::DrawRRect { rrect: id, paint } => (rrect(id), None, paint),
             Op::DrawDRRect {
@@ -61,7 +87,11 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
             _ => unimplemented!("{op:?}"),
         };
         let paint = &picture.paints()[paint.0 as usize];
-        fill(&mut pixmap, &outer, inner.as_ref(), &state, paint);
+        let shape = Shape::RRect {
+            outer: &outer,
+            inner: inner.as_ref(),
+        };
+        fill(&mut pixmap, &shape, &state, paint);
     }
     pixmap
 }
@@ -78,14 +108,20 @@ struct Clip {
     /// so that clipping twice along the same edge does not fade it twice.
     bounds: Bounds,
     /// Everything else. Their coverages are multiplied.
-    shapes: Vec<(RRect, Space)>,
+    shapes: Vec<ClipShape>,
+}
+
+#[derive(Clone)]
+enum ClipShape {
+    RRect(RRect, Space),
+    Mask(Rc<Mask>),
 }
 
 impl Clip {
     fn add(&mut self, shape: RRect, transform: Affine) {
         let space = Space::new(transform);
         let Some(space) = space.filter(|_| !shape.rect.is_empty()) else {
-            self.bounds = [0.0; 4];
+            self.hide_all();
             return;
         };
         if shape.is_rect() && transform.keeps_axis_alignment() {
@@ -97,25 +133,97 @@ impl Clip {
                 self.bounds[3].min(bottom),
             ];
         } else {
-            self.shapes.push((shape, space));
+            self.shapes.push(ClipShape::RRect(shape, space));
         }
     }
 
+    fn hide_all(&mut self) {
+        self.bounds = [0.0; 4];
+    }
+
     fn coverage(&self, device: [f64; 2]) -> f64 {
-        let shapes = self.shapes.iter().map(|(shape, space)| {
-            let local = space.to_local(device);
-            rrect_coverage(shape, local, space)
+        let shapes = self.shapes.iter().map(|shape| match shape {
+            ClipShape::RRect(rrect, space) => rrect_coverage(rrect, space.to_local(device), space),
+            ClipShape::Mask(mask) => mask.coverage(device),
         });
         box_coverage(self.bounds, device, [1.0, 1.0]) * shapes.product::<f64>()
     }
 }
 
-fn fill(pixmap: &mut Pixmap, outer: &RRect, inner: Option<&RRect>, state: &State, paint: &Paint) {
+/// Coverage of a path in device space.
+struct Mask {
+    region: PixelRect,
+    data: Vec<u8>,
+}
+
+impl Mask {
+    /// `None` when nothing is visible on screen.
+    fn new(path: &Path, transform: Affine, screen: PixelRect) -> Option<Self> {
+        transform.inverse()?;
+        let transform = snap_position(transform);
+        let region = path_bounds(path, transform).intersection(screen);
+        (!region.is_empty()).then(|| Self {
+            region,
+            data: fill_mask(path, transform, region),
+        })
+    }
+
+    /// Coverage of the pixel around a point.
+    fn coverage(&self, [x, y]: [f64; 2]) -> f64 {
+        let PixelRect {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.region;
+        let (x, y) = (x as i32, y as i32);
+        if !(left..right).contains(&x) || !(top..bottom).contains(&y) {
+            return 0.0;
+        }
+        let index = (y - top) as usize * self.region.width() as usize + (x - left) as usize;
+        f64::from(self.data[index]) / 255.0
+    }
+}
+
+enum Shape<'a> {
+    RRect {
+        outer: &'a RRect,
+        inner: Option<&'a RRect>,
+    },
+    Mask(&'a Mask),
+}
+
+impl Shape<'_> {
+    /// Contains every pixel with any coverage.
+    fn bounds(&self, space: &Space) -> Bounds {
+        match self {
+            // Pixels farther than half a pixel from the shape have no coverage.
+            Self::RRect { outer, .. } => space.device_bounds(outer.rect, 1.0),
+            Self::Mask(mask) => {
+                let r = mask.region;
+                [r.left, r.top, r.right, r.bottom].map(f64::from)
+            }
+        }
+    }
+
+    fn coverage(&self, device: [f64; 2], local: [f64; 2], space: &Space) -> f64 {
+        match self {
+            Self::RRect { outer, inner } => {
+                let hole = inner.map_or(0.0, |inner| rrect_coverage(inner, local, space));
+                // Subtracting, not multiplying by the inverse: where both edges
+                // coincide, this leaves nothing behind.
+                (rrect_coverage(outer, local, space) - hole).max(0.0)
+            }
+            Self::Mask(mask) => mask.coverage(device),
+        }
+    }
+}
+
+fn fill(pixmap: &mut Pixmap, shape: &Shape<'_>, state: &State, paint: &Paint) {
     let Some(space) = Space::new(state.transform) else {
         return;
     };
-    // Pixels farther than half a pixel from the shape have no coverage.
-    let bounds = space.device_bounds(outer.rect, 1.0);
+    let bounds = shape.bounds(&space);
     let columns = pixel_range(bounds[0], bounds[2], pixmap.width());
     let rows = pixel_range(bounds[1], bounds[3], pixmap.height());
     let width = pixmap.width() as usize;
@@ -123,12 +231,7 @@ fn fill(pixmap: &mut Pixmap, outer: &RRect, inner: Option<&RRect>, state: &State
         for column in columns.clone() {
             let device = [column as f64 + 0.5, row as f64 + 0.5];
             let local = space.to_local(device);
-            let mut coverage = rrect_coverage(outer, local, &space);
-            if let Some(inner) = inner {
-                // Subtracting, not multiplying by the inverse: where both edges
-                // coincide, this leaves nothing behind.
-                coverage = (coverage - rrect_coverage(inner, local, &space)).max(0.0);
-            }
+            let mut coverage = shape.coverage(device, local, &space);
             if coverage > 0.0 {
                 coverage *= state.clip.coverage(device);
             }

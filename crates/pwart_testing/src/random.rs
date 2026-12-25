@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use pwart_core::{
-    Affine, BlendMode, Canvas, Color, Paint, Picture, Point, RRect, Radius, Rect, Sampling, Shader,
-    Stop, TileMode,
+    Affine, BlendMode, Canvas, Color, FillRule, Paint, Path, PathBuilder, Picture, Point, RRect,
+    Radius, Rect, Sampling, Shader, Stop, TileMode,
 };
 
 use crate::scenes::test_image;
@@ -45,7 +45,7 @@ pub fn random_picture(seed: u64, width: f32, height: f32, commands: usize) -> Pi
     let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, width, height));
     let mut depth = 0;
     for _ in 0..commands {
-        match random.next_u64() % 12 {
+        match random.next_u64() % 14 {
             0 => {
                 canvas.save();
                 depth += 1;
@@ -58,10 +58,10 @@ pub fn random_picture(seed: u64, width: f32, height: f32, commands: usize) -> Pi
             2 if depth > 0 => canvas.concat(random_transform(&mut random, width, height)),
             3 if depth > 0 => {
                 let rect = random_rect(&mut random, width, height, 0.4, 0.9);
-                if random.one_in(2) {
-                    canvas.clip_rect(rect);
-                } else {
-                    canvas.clip_rrect(&random_rrect(&mut random, rect));
+                match random.next_u64() % 3 {
+                    0 => canvas.clip_rect(rect),
+                    1 => canvas.clip_rrect(&random_rrect(&mut random, rect)),
+                    _ => canvas.clip_path(&path_from(&mut random, width, height)),
                 }
             }
             4 | 5 => {
@@ -76,6 +76,10 @@ pub fn random_picture(seed: u64, width: f32, height: f32, commands: usize) -> Pi
                 let inner = random_rrect(&mut random, rect.outset(-dx, -dy));
                 canvas.draw_drrect(&outer, &inner, &random_paint(&mut random, width, height));
             }
+            7 | 8 => {
+                let path = path_from(&mut random, width, height);
+                canvas.draw_path(&path, &random_paint(&mut random, width, height));
+            }
             _ => {
                 let rect = random_rect(&mut random, width, height, 0.01, 0.3);
                 canvas.draw_rect(rect, &random_paint(&mut random, width, height));
@@ -83,6 +87,46 @@ pub fn random_picture(seed: u64, width: f32, height: f32, commands: usize) -> Pi
         }
     }
     canvas.finish()
+}
+
+/// Up to three contours of lines and curves that cross each other freely.
+pub fn random_path(seed: u64, width: f32, height: f32) -> Path {
+    path_from(&mut Random::new(seed), width, height)
+}
+
+fn path_from(random: &mut Random, width: f32, height: f32) -> Path {
+    let mut builder = PathBuilder::new();
+    for _ in 0..1 + random.next_u64() % 3 {
+        let mut point = || {
+            // A little outside, too.
+            let x = random.range(-0.1, 1.1) * width;
+            let y = random.range(-0.1, 1.1) * height;
+            Point::new(x, y)
+        };
+        let points = [0; 16].map(|_| point());
+        builder.move_to(points[0]);
+        for p in points[1..]
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .take(2 + (random.next_u64() % 4) as usize)
+        {
+            match random.next_u64() % 3 {
+                0 => builder.line_to(p[0]),
+                1 => builder.quad_to(p[0], p[1]),
+                _ => builder.cubic_to(p[0], p[1], p[2]),
+            };
+        }
+        if random.one_in(2) {
+            builder.close();
+        }
+    }
+    let rule = if random.one_in(2) {
+        FillRule::NonZero
+    } else {
+        FillRule::EvenOdd
+    };
+    builder.finish(rule)
 }
 
 /// `min` and `max` limit the size, relative to the whole area.
@@ -189,7 +233,11 @@ pub fn strange_picture(seed: u64) -> Picture {
         f32::NEG_INFINITY,
     ];
     let mut random = Random::new(seed);
-    let mut pick = || VALUES[(random.next_u64() % 9) as usize];
+    // Mostly finite, because a single NaN makes a whole path invisible.
+    let mut pick = || {
+        let count = if random.one_in(8) { 9 } else { 6 };
+        VALUES[(random.next_u64() % count) as usize]
+    };
     let full = Rect::from_ltrb(0.0, 0.0, 32.0, 32.0);
     let black = Paint::fill(Color::BLACK);
     let mut canvas = Canvas::new(full);
@@ -218,7 +266,23 @@ pub fn strange_picture(seed: u64) -> Picture {
         canvas.draw_rrect(&rrect, &black);
         canvas.draw_drrect(&RRect::uniform(full, 4.0), &rrect, &black);
         canvas.draw_image(&test_image(), rect, full, Sampling::Nearest, &black);
-        canvas.clip_rrect(&rrect);
+        let mut builder = PathBuilder::new();
+        builder
+            .move_to(Point::new(pick(), pick()))
+            .line_to(Point::new(pick(), pick()))
+            .quad_to(Point::new(pick(), pick()), Point::new(pick(), pick()))
+            .cubic_to(
+                Point::new(pick(), pick()),
+                Point::new(pick(), pick()),
+                Point::new(8.0, 8.0),
+            );
+        let path = builder.finish(FillRule::EvenOdd);
+        canvas.draw_path(&path, &black);
+        if seed.is_multiple_of(2) {
+            canvas.clip_rrect(&rrect);
+        } else {
+            canvas.clip_path(&path);
+        }
         canvas.concat(transform);
     }
     canvas.finish()

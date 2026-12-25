@@ -34,6 +34,8 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 
 **Cost:** large paths that change every frame will be slow because of rasterization and upload.
 
+**Since M3:** the rasterizer computes exact areas instead of sampling, see [architecture](architecture.md#paths). Its cost per row grows with the number of edges in it.
+
 **Revisit when:** M9 is reached, with measurements from real pages.
 
 ## D4. Blend in sRGB space

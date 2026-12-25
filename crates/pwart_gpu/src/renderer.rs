@@ -1,6 +1,6 @@
 use pwart_core::{Color, Picture, Rect};
 
-use crate::{Error, plan::Plan, shape::ShapePipeline};
+use crate::{Error, masks::MaskCache, plan::Plan, shape::ShapePipeline};
 
 pub struct RendererOptions {
     pub target_format: wgpu::TextureFormat,
@@ -12,6 +12,8 @@ pub struct FrameStats {
     pub draw_calls: usize,
     /// Commands left after dropping the invisible ones.
     pub instances: usize,
+    /// Path masks that were not in the cache.
+    pub masks_rasterized: usize,
 }
 
 /// Owns every pipeline. All of them are created up front, never during a frame.
@@ -20,6 +22,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     shape: ShapePipeline,
     plan: Plan,
+    masks: MaskCache,
     /// Off only in tests, to compare against drawing one command at a time.
     merge_batches: bool,
 }
@@ -34,11 +37,16 @@ impl Renderer {
         if format != format.remove_srgb_suffix() {
             return Err(Error::SrgbTarget(format));
         }
+        let limits = device.limits();
         Ok(Self {
             device: device.clone(),
             queue: queue.clone(),
             shape: ShapePipeline::new(device, format),
             plan: Plan::default(),
+            masks: MaskCache::new(
+                limits.max_texture_dimension_2d,
+                limits.max_texture_array_layers,
+            ),
             merge_batches: true,
         })
     }
@@ -56,12 +64,15 @@ impl Renderer {
         let size = target.texture().size();
         let viewport = [size.width as f32, size.height as f32];
         let bounds = Rect::from_ltrb(0.0, 0.0, viewport[0], viewport[1]);
-        self.plan.build(picture, bounds, self.merge_batches);
+        self.masks.begin_frame();
+        self.plan
+            .build(picture, bounds, &mut self.masks, self.merge_batches)?;
         self.shape.upload(
             &self.device,
             &self.queue,
             &self.plan,
             picture.paints(),
+            &mut self.masks,
             viewport,
         )?;
 
@@ -101,6 +112,7 @@ impl Renderer {
         FrameStats {
             draw_calls: self.plan.batches.len(),
             instances: self.plan.instances.len(),
+            masks_rasterized: self.masks.rasterized,
         }
     }
 }

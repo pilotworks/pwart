@@ -4,7 +4,7 @@ A general-purpose, cross-platform 2D graphics library that runs on the GPU, writ
 
 It is meant for anything that draws in 2D: app UIs, editors, charts, 2D games, browsers. A custom browser is the first user and helps decide what gets built first, but the library knows nothing about HTML or CSS.
 
-> **Status: M2 is written.** `Canvas` draws rounded rects, borders, gradients and images, with nested clips, under any affine transform, on the GPU and on the CPU. Paths, text, layers and shadows do not exist yet. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
+> **Status: M3 is written.** `Canvas` fills rounded rects, borders and arbitrary paths with colors, gradients and images, with nested clips, under any affine transform, on the GPU and on the CPU. Text, strokes, layers and shadows do not exist yet. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
 
 ## Goals
 

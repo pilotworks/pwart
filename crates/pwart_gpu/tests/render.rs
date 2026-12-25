@@ -1,9 +1,13 @@
 //! These tests need a GPU adapter.
 
-use pwart_core::{Affine, Canvas, Color, Paint, Picture, Pixmap, Rect};
+use pwart_core::{
+    Affine, AlphaType, Canvas, Color, FillRule, Image, Paint, Path, PathBuilder, Picture, Pixmap,
+    Rect, Shader,
+};
 use pwart_gpu::{Error, FrameStats, GpuContext, Offscreen, Renderer, RendererOptions, wgpu};
 use pwart_testing::{
-    Tolerance, assert_images_match, difference, random_picture, scenes, strange_picture,
+    Tolerance, assert_images_match, difference, random_path, random_picture, scenes,
+    strange_picture,
 };
 
 const BLUE: Color = Color::new(0.0, 0.0, 1.0, 1.0);
@@ -119,6 +123,7 @@ fn ten_thousand_rects_take_one_draw_call() {
     let expected = FrameStats {
         draw_calls: 1,
         instances: 10_000,
+        masks_rasterized: 0,
     };
     assert_eq!(gpu.renderer.stats(), expected);
 }
@@ -175,6 +180,126 @@ fn random_pictures_match_the_cpu() {
         assert_images_match(&format!("random-{seed}"), &expected, &actual, CPU_GPU);
     }
     println!("largest channel difference: {largest}");
+}
+
+fn square_path(size: f32) -> Path {
+    let mut builder = PathBuilder::new();
+    builder.add_rect(Rect::from_ltrb(0.0, 0.0, size, size));
+    builder.finish(FillRule::NonZero)
+}
+
+#[test]
+fn scrolling_by_whole_pixels_reuses_masks() {
+    let mut gpu = Gpu::new();
+    let paths: Vec<Path> = (0..20).map(|i| random_path(i, 60.0, 60.0)).collect();
+    let mut draw = |scroll: f32| {
+        let picture = record(|c| {
+            c.concat(Affine::translate(0.0, scroll));
+            for (i, path) in paths.iter().enumerate() {
+                c.with_save(|c| {
+                    let (x, y) = ((i % 5) as f32 * 40.3, (i / 5) as f32 * 40.7);
+                    c.concat(Affine::translate(x, y));
+                    c.draw_path(path, &Paint::fill(BLUE).with_alpha(0.5));
+                });
+            }
+        });
+        let image = gpu.render(&picture, 200, 150, Color::WHITE);
+        let expected = pwart_raster::render(&picture, 200, 150, Some(Color::WHITE));
+        assert_images_match(&format!("scroll{scroll}"), &expected, &image, CPU_GPU);
+        gpu.renderer.stats().masks_rasterized
+    };
+    assert_eq!(draw(0.0), 20);
+    assert_eq!(draw(0.0), 0);
+    for step in 1..40 {
+        // Rounding errors in the position differ from step to step.
+        assert_eq!(draw(-3.0 * step as f32), 0, "step {step}");
+    }
+    assert!(draw(-7.5) > 0);
+}
+
+/// Fills the atlas until it has to grow, both in pages and in page size, and
+/// checks that masks from before survive.
+#[test]
+fn masks_survive_a_growing_atlas() {
+    let mut gpu = Gpu::new();
+    let small = random_path(3, 50.0, 50.0);
+    // Different sizes, because equal paths would still be different masks.
+    let fillers: Vec<Path> = (0..6).map(|i| square_path(1000.0 + i as f32)).collect();
+    let wide = square_path(2500.0);
+    let picture = |fillers: &[Path], last: Option<&Path>| {
+        record(|c| {
+            for path in fillers.iter().chain(last) {
+                c.draw_path(path, &Paint::fill(BLUE).with_alpha(0.1));
+            }
+            c.draw_path(&small, &Paint::fill(Color::BLACK));
+        })
+    };
+    let steps = [
+        ("one page", picture(&[], None), 1),
+        ("more pages", picture(&fillers, None), 6),
+        ("larger pages", picture(&[], Some(&wide)), 1),
+        ("all of it", picture(&fillers, Some(&wide)), 0),
+    ];
+    for (name, picture, new_masks) in steps {
+        let image = gpu.render(&picture, 2500, 60, Color::WHITE);
+        let expected = pwart_raster::render(&picture, 2500, 60, Some(Color::WHITE));
+        assert_images_match(name, &expected, &image, CPU_GPU);
+        assert_eq!(gpu.renderer.stats().masks_rasterized, new_masks, "{name}");
+    }
+}
+
+/// Packs solid squares tightly and draws them far apart: any bleeding from a
+/// neighbor would show up around them.
+#[test]
+fn atlas_neighbors_do_not_bleed() {
+    let mut gpu = Gpu::new();
+    let paths: Vec<Path> = (1..=30).map(|i| square_path(i as f32 / 2.0)).collect();
+    let picture = record(|c| {
+        for (i, path) in paths.iter().enumerate() {
+            c.with_save(|c| {
+                let (x, y) = ((i % 6) as f32 * 20.0, (i / 6) as f32 * 20.0);
+                c.concat(Affine::translate(x + 2.0, y + 2.0));
+                c.draw_path(path, &Paint::fill(Color::BLACK));
+            });
+        }
+    });
+    let image = gpu.render(&picture, 120, 100, Color::WHITE);
+    for y in 0..100_u32 {
+        for x in 0..120_u32 {
+            let size = (y / 20 * 6 + x / 20 + 1).div_ceil(2);
+            let is_inside = |v: u32| (2..2 + size).contains(&(v % 20));
+            if !is_inside(x) || !is_inside(y) {
+                assert_eq!(image.pixel(x, y), [255; 4], "at ({x}, {y})");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_failed_frame_does_not_leave_empty_masks_behind() {
+    let mut gpu = Gpu::new();
+    let path = square_path(20.0);
+    let max = gpu.context.device.limits().max_texture_dimension_2d;
+    let too_wide = Image::from_rgba8(
+        max + 1,
+        1,
+        vec![255; (max as usize + 1) * 4],
+        AlphaType::Premultiplied,
+    );
+    let bad = record(|c| {
+        c.draw_path(&path, &Paint::fill(BLUE));
+        c.draw_rect(
+            Rect::from_ltrb(0.0, 0.0, 50.0, 50.0),
+            &Paint::new(Shader::image(too_wide.unwrap())),
+        );
+    });
+    let target = Offscreen::new(&gpu.context.device, 100, 50).unwrap();
+    let result = gpu.renderer.render(&bad, target.view(), None);
+    assert!(matches!(result, Err(Error::InvalidSize { .. })));
+
+    let good = record(|c| c.draw_path(&path, &Paint::fill(BLUE)));
+    let image = gpu.render(&good, 100, 50, Color::WHITE);
+    assert_eq!(image.pixel(10, 10), [0, 0, 255, 255]);
 }
 
 #[test]

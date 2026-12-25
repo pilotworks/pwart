@@ -3,8 +3,8 @@
 use std::sync::{Arc, OnceLock};
 
 use pwart_core::{
-    Affine, AlphaType, BlendMode, Canvas, Color, Image, Paint, Picture, Point, RRect, Radius, Rect,
-    Sampling, Shader, Stop, TileMode,
+    Affine, AlphaType, BlendMode, Canvas, Color, FillRule, Image, Paint, Path, PathBuilder,
+    Picture, Point, RRect, Radius, Rect, Sampling, Shader, Stop, TileMode,
 };
 
 pub const WIDTH: u32 = 400;
@@ -50,6 +50,12 @@ pub const ALL: &[Scene] = scenes![
     image_tiled,
     image_transformed,
     card,
+    path_fill_rules,
+    path_curves,
+    path_transformed,
+    path_huge,
+    clip_path,
+    border_colors,
     grid_10000,
 ];
 
@@ -532,4 +538,207 @@ fn card(c: &mut Canvas) {
         &RRect::uniform(Rect::from_xywh(100.0, 216.0, 90.0, 28.0), 14.0),
         &Paint::new(button),
     );
+}
+
+/// Five points in one stroke, crossing itself. Radius 1 around the origin.
+fn star(rule: FillRule) -> Path {
+    let mut builder = PathBuilder::new();
+    for i in 0..5_u8 {
+        let angle = f32::from(i) * 0.8 * std::f32::consts::PI;
+        builder.line_to(Point::new(angle.sin(), -angle.cos()));
+    }
+    builder.close();
+    builder.finish(rule)
+}
+
+/// Same path, both rules. Below, nested circles in equal and opposite directions.
+fn path_fill_rules(c: &mut Canvas) {
+    for (i, rule) in [FillRule::NonZero, FillRule::EvenOdd]
+        .into_iter()
+        .enumerate()
+    {
+        let x = 105.0 + 190.0 * i as f32;
+        c.with_save(|c| {
+            c.concat(Affine::scale(85.0, 85.0).then(Affine::translate(x, 95.0)));
+            c.draw_path(&star(rule), &Paint::fill(BLUE));
+        });
+        for (j, scale) in [1.0, -1.0].into_iter().enumerate() {
+            let circle = |r: f32| RRect::uniform(Rect::from_ltrb(-r, -r, r, r), r);
+            let mut builder = PathBuilder::new();
+            builder.add_rrect(&circle(40.0));
+            // Counterclockwise when mirrored.
+            let r = 22.0;
+            builder.move_to(Point::new(0.0, -r));
+            for (x, y) in [(scale, 0.0), (0.0, 1.0), (-scale, 0.0), (0.0, -1.0)] {
+                builder.line_to(Point::new(x * r, y * r));
+            }
+            let path = builder.close().clone().finish(rule);
+            c.with_save(|c| {
+                c.concat(Affine::translate(x - 45.0 + 90.0 * j as f32, 240.0));
+                c.draw_path(&path, &Paint::fill(RED));
+            });
+        }
+    }
+}
+
+fn heart() -> Path {
+    let p = Point::new;
+    let mut builder = PathBuilder::new();
+    builder
+        .move_to(p(0.0, 30.0))
+        .cubic_to(p(-60.0, -10.0), p(-30.0, -50.0), p(0.0, -20.0))
+        .cubic_to(p(30.0, -50.0), p(60.0, -10.0), p(0.0, 30.0))
+        .close();
+    builder.finish(FillRule::NonZero)
+}
+
+fn path_curves(c: &mut Canvas) {
+    let p = Point::new;
+    let colors = Shader::LinearGradient {
+        start: p(-40.0, -40.0),
+        end: p(40.0, 30.0),
+        stops: stops(&RAINBOW),
+        tile: TileMode::Clamp,
+    };
+    c.with_save(|c| {
+        c.concat(Affine::scale(2.0, 2.0).then(Affine::translate(105.0, 110.0)));
+        c.draw_path(&heart(), &Paint::new(colors));
+    });
+    // A ring of thin petals, each one only a pixel or two wide at the tips.
+    c.with_save(|c| {
+        c.concat(Affine::translate(300.0, 105.0));
+        for i in 0..12 {
+            let mut builder = PathBuilder::new();
+            builder
+                .move_to(p(15.0, 0.0))
+                .quad_to(p(50.0, -14.0), p(95.0, 0.0))
+                .quad_to(p(50.0, 14.0), p(15.0, 0.0));
+            c.with_save(|c| {
+                c.concat(Affine::rotate(i as f32 * std::f32::consts::PI / 6.0));
+                let paint = Paint::fill([RED, GREEN][i % 2]).with_alpha(0.8);
+                c.draw_path(&builder.finish(FillRule::NonZero), &paint);
+            });
+        }
+    });
+    // A cubic with a loop, and one with a cusp.
+    let mut builder = PathBuilder::new();
+    builder
+        .move_to(p(20.0, 280.0))
+        .cubic_to(p(240.0, 190.0), p(-20.0, 190.0), p(180.0, 280.0))
+        .move_to(p(220.0, 280.0))
+        .cubic_to(p(380.0, 200.0), p(220.0, 200.0), p(380.0, 280.0));
+    c.draw_path(&builder.finish(FillRule::EvenOdd), &Paint::fill(BLUE));
+}
+
+fn path_transformed(c: &mut Canvas) {
+    let transforms = [
+        Affine::scale(1.6, 0.5),
+        Affine::skew(0.8, 0.0),
+        Affine::scale(0.2, 0.2),
+        Affine::rotate(0.7),
+        Affine::scale(-1.2, 1.5).then(Affine::skew(0.0, 0.5)),
+        Affine::scale(0.02, 1.0),
+    ];
+    let shader = Shader::Image {
+        image: test_image(),
+        source: Rect::from_ltrb(0.0, 0.0, 8.0, 6.0),
+        transform: Affine::scale(5.0, 5.0),
+        tile_x: TileMode::Repeat,
+        tile_y: TileMode::Repeat,
+        sampling: Sampling::Linear,
+    };
+    for (i, transform) in transforms.into_iter().enumerate() {
+        let (column, row) = ((i % 3) as f32, (i / 3) as f32);
+        c.with_save(|c| {
+            c.concat(Affine::translate(75.3 + 125.0 * column, 85.6 + 140.0 * row));
+            c.concat(transform);
+            c.draw_path(&heart(), &Paint::new(shader.clone()));
+        });
+    }
+}
+
+/// Far larger than the target, so only the visible part may be rasterized.
+fn path_huge(c: &mut Canvas) {
+    c.with_save(|c| {
+        c.concat(Affine::scale(20_000.0, 20_000.0));
+        c.concat(Affine::translate(0.01, 0.31));
+        c.draw_path(&star(FillRule::EvenOdd), &Paint::fill(GREEN));
+    });
+    let mut builder = PathBuilder::new();
+    let far = 1e6;
+    builder
+        .move_to(Point::new(-far, 150.0))
+        .quad_to(Point::new(200.0, -200.0), Point::new(far, 150.0))
+        .line_to(Point::new(200.0, 190.0));
+    let paint = Paint::fill(BLUE).with_alpha(0.7);
+    c.draw_path(&builder.finish(FillRule::NonZero), &paint);
+}
+
+fn clip_path(c: &mut Canvas) {
+    c.with_save(|c| {
+        c.concat(Affine::translate(110.0, 100.0));
+        c.concat(Affine::scale(95.0, 95.0));
+        c.clip_path(&star(FillRule::NonZero));
+        c.concat(Affine::scale(1.0 / 95.0, 1.0 / 95.0));
+        c.concat(Affine::translate(-110.0, -100.0));
+        stripes(c);
+    });
+    // Path, rounded rect and path again, each with its own transform.
+    c.concat(Affine::translate(290.0, 170.0));
+    c.concat(Affine::rotate(0.2));
+    c.with_save(|c| {
+        c.concat(Affine::scale(120.0, 120.0));
+        c.clip_path(&star(FillRule::EvenOdd));
+    });
+    c.with_save(|c| {
+        c.concat(Affine::scale(3.0, 3.0));
+        c.clip_path(&heart());
+        c.concat(Affine::scale(1.0 / 3.0, 1.0 / 3.0));
+        c.clip_rrect(&RRect::uniform(
+            Rect::from_ltrb(-80.0, -80.0, 60.0, 80.0),
+            30.0,
+        ));
+        c.concat(Affine::translate(-200.0, -150.0));
+        stripes(c);
+    });
+}
+
+/// CSS `border` with a different color on every side: the ring is drawn four
+/// times, each time clipped to the part between two diagonals. The diagonals go
+/// on past the inner corners, or the rounding there would be cut off.
+fn border_colors(c: &mut Canvas) {
+    let outer = Rect::from_ltrb(60.0, 40.0, 340.0, 260.0);
+    let inner = Rect::from_ltrb(90.0, 80.0, 320.0, 250.0);
+    let ring = (
+        RRect::uniform(outer, 50.0),
+        RRect::new(
+            inner,
+            [
+                Radius::new(20.0, 10.0),
+                Radius::new(30.0, 10.0),
+                Radius::new(30.0, 40.0),
+                Radius::new(20.0, 40.0),
+            ],
+        ),
+    );
+    let (o, i) = (outer.corners(), inner.corners());
+    let diagonal = |corner: usize| {
+        let (o, i) = (o[corner], i[corner]);
+        Point::new(o.x + (i.x - o.x) * 4.0, o.y + (i.y - o.y) * 4.0)
+    };
+    let orange = Color::from_rgba8(0xf5, 0x9e, 0x0b, 0xff);
+    for (side, color) in [BLUE, RED, GREEN, orange].into_iter().enumerate() {
+        let next = (side + 1) % 4;
+        let mut builder = PathBuilder::new();
+        builder
+            .move_to(o[side])
+            .line_to(o[next])
+            .line_to(diagonal(next))
+            .line_to(diagonal(side))
+            .close();
+        c.with_save(|c| {
+            c.clip_path(&builder.finish(FillRule::NonZero));
+            c.draw_drrect(&ring.0, &ring.1, &Paint::fill(color));
+        });
+    }
 }

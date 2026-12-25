@@ -7,7 +7,7 @@ This document describes the target design. See [parity](parity.md) for what actu
 | Crate | Responsibility | Internal dependencies |
 |---|---|---|
 | `pwart_core` | Geometry, color, `Path`, `Paint`, `Image`, `Font`, `GlyphRun`, `Canvas`, `Picture` | none |
-| `pwart_raster` | Flattening, fill, stroke, coverage masks, CPU renderer | `core`, `text` |
+| `pwart_raster` | Flattening, fill, stroke, coverage masks, CPU renderer. The GPU renderer uses its masks too | `core`, `text` |
 | `pwart_text` | Font reading, shaping, glyph outlines | `core` |
 | `pwart_gpu` | Pass splitting, batching, atlas, shaders, `wgpu` | `core`, `raster`, `text` |
 | `pwart` | Gathers the public API | all of the above |
@@ -67,7 +67,8 @@ transforms: [Affine + its inverse + local units per device pixel]
 paints:     [color | gradient | image, reduced to a matrix into a canonical space]
 stops:      [color + offset]
 rrects:     [rect + 4 elliptical radii], used by shapes and by clips
-clips:      [rrect id + device-to-local transform + id of the parent clip]
+clips:      [rrect or mask id + device-to-local transform + id of the parent clip]
+masks:      [device rect + position in the atlas]
 ```
 
 As a result, changing the transform, the color, the gradient, the shape or the clip does **not** break a batch. A batch breaks only when the blend state, the image or the render target changes. Shapes without an image fit into any batch.
@@ -80,8 +81,7 @@ Keep the number of pipelines small and fixed:
 
 | Pipeline | Draws | Exists |
 |---|---|---|
-| `shape` | Rects, rrects and borders, filled with a color, a gradient or an image; later box shadows | yes |
-| `mask` | Glyphs and paths: quads that read coverage from the atlas | M3 |
+| `shape` | Rects, rrects, borders, and masks from the atlas, filled with a color, a gradient or an image; later glyphs and box shadows | yes |
 | `composite` | Layer compositing and advanced blend modes | M5 |
 | `blur` | Gaussian blur along two axes | M7 |
 
@@ -120,7 +120,7 @@ The clip stack supports intersection only. When resolving:
 
 1. Rects that are axis-aligned in device space are merged into one device rect, stored in the instance.
 2. Every other rect or rrect becomes an entry in the `clips` table that points to the clip around it. The fragment shader walks this chain and multiplies the coverages. Any depth works, and changing clips does not break a batch.
-3. Arbitrary paths (M3): rasterize a mask into the atlas and multiply the coverage.
+3. Paths join the same chain, with a mask from the atlas instead of an rrect.
 
 The bounds of all clips are intersected on the CPU as well. They cull commands that cannot be visible and keep batch bounds tight. See [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader) for the trade-off.
 
@@ -131,13 +131,19 @@ The bounds of all clips are intersected on the CPU as well. They cull commands t
 
 ## Paths
 
-Three stages, with an unchanged API:
+Paths are rasterized into coverage masks on the CPU, placed in the atlas, and drawn as quads that read one texel per pixel. From M9 on, a compute shader may take over for paths that are large or change every frame. The CPU version remains the reference.
 
-1. **CPU mask (M3).** Flatten curves into line segments, compute coverage by area, put the mask in the atlas. This also remains the long-term reference.
-2. **Mask cache.** The key consists of the path, the scale/skew part of the transform, the subpixel position and the fill/stroke style. Scrolling by whole pixels can reuse masks.
-3. **GPU compute (M9).** Split paths into tiles and compute coverage in a compute shader. This pays off only for paths that are large or change every frame.
+**Flattening.** Curves become lines that stray at most 0.025 device pixels, so control points must be transformed first. Lines cut every bend slightly short, and a looser tolerance would visibly shrink small circles. Strokes (M6) are the opposite: build the outline in local space and then transform it, because a non-uniform scale distorts the pen.
 
-Flattening tolerance is measured in **device pixels** (0.1 by default), so control points must be transformed before flattening. Strokes are the opposite: build the outline in local space and then transform it, because a non-uniform scale distorts the pen.
+**Coverage.** Exact areas for any path, also when it crosses itself:
+
+1. Cut each row of pixels into horizontal bands, at every end of an edge and at every crossing. Inside a band, edges have a fixed order from left to right.
+2. Walk along that order and count windings. An edge matters only if the fill rule says that one side is inside and the other is not.
+3. Add the area to the right of each such edge, as differences between neighboring pixels. A running sum then gives the coverage of the row.
+
+Crossings are found by comparing the order at the top and at the bottom of a band: the first one is always between neighbors. Bands are never thinner than 1/1024 of a pixel, which bounds the work for hostile paths.
+
+**Cache.** A mask is found again by path id, fill rule, matrix, subpixel position and the rasterized region. Moving by whole pixels changes none of them. Paths up to 1024 pixels are rasterized as a whole, larger ones only where they are visible, which means that scrolling makes them again.
 
 ## Text
 
@@ -154,9 +160,10 @@ string + font ──shaping──> glyph ids + positions ──> outline ──>
 
 ## Atlas
 
-- Two kinds: `R8Unorm` for coverage and `Rgba8Unorm` for emoji and small images.
-- Each slot has a 1-texel empty border so bilinear filtering does not bleed into neighbors.
-- Never free a slot that the current frame references. When full: add a page first, then evict pages that have not been used for a long time.
+- One `R8Unorm` texture array for coverage. All pages are bound at once, so masks never split a batch. A second kind, `Rgba8Unorm`, follows in M4 for emoji.
+- Pages have 2048 pixels per side, or more if a single mask needs it. Growing copies the old contents, so existing slots stay valid.
+- Slots are packed into rows of similar height. They need no border: masks line up with device pixels and are read with `textureLoad`, so nothing is ever filtered.
+- Slots handed out during a frame are never moved or freed until its end. When the pages exceed 64 MiB, the next frame starts over with an empty atlas. M4 replaces this with real eviction.
 
 ## Layers and blending
 
