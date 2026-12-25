@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>pwart</title>
+<style>
+  body { font: 14px system-ui; margin: 16px; color: #222; background: #fff; }
+  canvas { display: block; width: 100%; max-width: 1200px; aspect-ratio: 4 / 3; margin: 12px 0; border: 1px solid #ccc; }
+  button, select { font: inherit; }
+  pre { white-space: pre-wrap; }
+</style>
+<select id="scene" aria-label="Scene"></select>
+<button id="page">Long page</button>
+<button id="compare">Compare all with the CPU</button>
+<button id="scroll">Measure scrolling</button>
+<span id="gpu"></span>
+<canvas id="canvas"></canvas>
+<pre id="log"></pre>
+<script type="module" src="main.js"></script>
+</html>

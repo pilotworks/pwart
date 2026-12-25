@@ -3,12 +3,13 @@
 #![forbid(unsafe_code)]
 
 mod context;
+mod readback;
 mod timer;
 
 use std::{
     ops::Range,
     pin::pin,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{Context, Poll, Waker},
     time::Duration,
 };
@@ -23,6 +24,7 @@ pub use context::{ContextError, WgpuContext};
 /// Re-exported so hosts always use the same `wgpu` version as the backend.
 pub use wgpu;
 
+use readback::Readback;
 use timer::GpuTimer;
 
 /// Draws with a `wgpu` device that belongs to the host.
@@ -52,6 +54,15 @@ impl WgpuBackend {
             is_lost,
             timer: Arc::default(),
         }
+    }
+
+    /// Like `read_texture`, but for the web, where nothing can wait for the GPU. On other
+    /// platforms, this only finishes while somebody calls `poll` on the device.
+    pub fn read_texture_async(
+        &self,
+        texture: &WgpuTexture,
+    ) -> impl Future<Output = Result<Vec<u8>, BackendError>> + use<> {
+        Readback::start(&self.device, &self.queue, texture)
     }
 
     /// By default, `wgpu` ends the program when memory runs out.
@@ -583,54 +594,15 @@ impl Backend for WgpuBackend {
     }
 
     fn read_texture(&self, texture: &WgpuTexture) -> Result<Vec<u8>, BackendError> {
-        let (width, height) = (texture.width(), texture.height());
-        let row_bytes = width * texture.format().bytes_per_pixel();
-        // Each row of the copy has to start at a multiple of 256 bytes.
-        let padded_row_bytes = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: u64::from(padded_row_bytes) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("readback"),
-            });
-        encoder.copy_texture_to_buffer(
-            texture.texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_row_bytes),
-                    rows_per_image: None,
-                },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit([encoder.finish()]);
-
-        // Mapping is asynchronous: the callback only runs while the device is polled.
-        let (sender, receiver) = mpsc::channel();
-        buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-            let _ = sender.send(result);
-        });
+        let readback = Readback::start(&self.device, &self.queue, texture);
         self.wait();
-        let failed = |e: &dyn std::fmt::Display| BackendError(e.to_string());
-        let result = receiver.recv().map_err(|e| failed(&e))?;
-        result.map_err(|e| failed(&e))?;
-        let mapped = buffer.get_mapped_range(..).map_err(|e| failed(&e))?;
-        let mut data = Vec::with_capacity(row_bytes as usize * height as usize);
-        for row in mapped.chunks_exact(padded_row_bytes as usize) {
-            data.extend_from_slice(&row[..row_bytes as usize]);
-        }
-        Ok(data)
+        // On the web, where waiting is impossible, it is never done yet.
+        let not_done = || {
+            Err(BackendError(
+                "the GPU is not done, use read_texture_async".into(),
+            ))
+        };
+        readback.take().unwrap_or_else(not_done)
     }
 }
 

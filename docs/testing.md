@@ -123,6 +123,18 @@ The tests of the renderer are in `crates/pwart_gpu/tests/suite`, without naming 
 MTL_DEBUG_LAYER=1 cargo test -p pwart_gpu --test metal
 ```
 
+## In a browser
+
+```bash
+cargo install wasm-bindgen-cli --version 0.2.131 --locked --root target/tools   # once
+./crates/pwart_web/build.sh
+python3 -m http.server 8321 --bind 127.0.0.1 --directory target/web
+```
+
+Then open <http://localhost:8321> and press "Compare all with the CPU". Both renderers run in the browser. The version of the tool has to be that of `wasm-bindgen` in `Cargo.lock`.
+
+Result on 25 December 2026, in Chromium on an Apple M1 Pro: all 66 scenes at 1x and 1.5x are within the same tolerances as on the desktop, and WebGPU had nothing to complain about. This does not run in CI.
+
 ## Debugging the GPU
 
 1. Read the `wgpu` validation errors first. Set a `label` on every buffer, texture, pipeline and pass.

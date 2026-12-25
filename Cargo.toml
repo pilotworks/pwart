@@ -40,6 +40,10 @@ pollster = "1.0"
 tiny-skia = "0.12"
 raw-window-metal = "1.1.0"
 ttf-noto-sans = "0.1"
+# For the program that runs in browsers. The tool `wasm-bindgen` needs the same version.
+wasm-bindgen = "0.2.131"
+wasm-bindgen-futures = "0.4.81"
+web-sys = { version = "0.3.108", features = ["HtmlCanvasElement", "console"] }
 wgpu = "31.0.1"
 winit = "0.30.13"
 

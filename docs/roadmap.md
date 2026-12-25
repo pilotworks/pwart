@@ -4,7 +4,7 @@ Milestones are ordered by dependency and carry no dates. A milestone is done whe
 
 **Write by hand** items are the core algorithms, written in this repo instead of taken from a library. Reading for each milestone is in [learning](learning.md).
 
-**Current:** M1 to M9 and most of M10 are written and pass on macOS, on `wgpu` and on Metal. Open: CI has never run, because the repo has no remote yet, and nothing has run on Linux, Windows, the web, iOS or Android.
+**Current:** M1 to M9 and most of M10 are written and pass on macOS, on `wgpu` and on Metal. It also runs in a browser, on one computer so far. Open: CI has never run, because the repo has no remote yet, and nothing has run on Linux, Windows, iOS or Android.
 
 ## Platform support
 

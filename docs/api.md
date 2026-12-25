@@ -345,11 +345,15 @@ When the GPU has no memory left, `render` returns `Error::OutOfMemory`, draws no
 
 ### Losing the device
 
-`Backend::is_lost` tells whether the GPU stopped working, for example after a driver update. Make a new backend and a new `Renderer`, and go on with the same pictures and tile caches. With `wgpu`, this needs a `WgpuContext`: hosts with a device of their own have to register the callback of `wgpu` themselves, because there can be only one.
+`Backend::is_lost` tells whether the GPU stopped working, for example after a driver update. Make a new backend and a new `Renderer`, and go on with the same pictures and tile caches. This is most common on the web, where browsers take the GPU away for several reasons. With `wgpu`, this needs a `WgpuContext`: hosts with a device of their own have to register the callback of `wgpu` themselves, because there can be only one.
 
 ### Measuring
 
 `Renderer::start_profiling` takes a clock and makes `times` and `take_gpu_time` work. `stats` always counts. See [performance](performance.md).
+
+### On the web
+
+Everything works as elsewhere, with one exception: nothing can wait for the GPU. `Offscreen::read` returns an error there. Use `WgpuBackend::read_texture_async` instead. `crates/pwart_web` is a complete example, including what to do when the GPU is lost.
 
 ### Backends
 

@@ -122,6 +122,12 @@ Creating a renderer takes 6 ms, with twice as many pipelines as before.
 
 Everything else is about as fast as before M10. All pictures of `pwart_bench` were compared with the version before it, and those that differed ten more times in turns. The fastest times then were within 2%, except for `tiles: long page, all new` with 9.1 instead of 8.1 ms. The machine was too busy to tell whether that one is real.
 
+## In a browser
+
+Chromium on an Apple M1 Pro, 25 December 2026, 1958 x 1470 pixels, the commit that adds this section. Scrolling through the long page by 40 pixels per frame, 200 frames, three times: 0.27 to 0.44 ms per frame for the CPU and the GPU together, without showing anything. The program has 3.1 MB, or 1.0 MB with gzip. That includes the scenes and their fonts.
+
+How smooth it looks has not been measured: the browser window was hidden, and hidden windows get only one frame per second.
+
 ## Still slow
 
 - 32 clips inside of each other. A mask would be faster, but no real page with that many is known, see [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader).

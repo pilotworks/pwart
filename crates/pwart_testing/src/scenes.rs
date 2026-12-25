@@ -12,7 +12,10 @@ pub const WIDTH: u32 = 400;
 pub const HEIGHT: u32 = 300;
 pub const BACKGROUND: Color = Color::new(0.95, 0.95, 0.97, 1.0);
 
-use crate::fonts::{color, emoji, sans, shape, variable};
+use crate::{
+    Tolerance,
+    fonts::{color, emoji, sans, shape, variable},
+};
 
 const BLUE: Color = Color::new(0.2, 0.4, 1.0, 1.0);
 const RED: Color = Color::new(0.9, 0.2, 0.25, 1.0);
@@ -111,6 +114,23 @@ impl Scene {
         canvas.concat(root);
         self.record(&mut canvas);
         canvas.finish()
+    }
+
+    /// How far the GPU may be from the CPU renderer. More than usual only with a reason.
+    pub fn tolerance(&self) -> Tolerance {
+        let channel = match self.name {
+            // `ColorBurn` and `Saturation` divide by values that can be small. At soft
+            // edges inside a group, they turn a rounding difference of 1 in the layer
+            // into several.
+            "blend_groups" => 6,
+            // `saturate(2.5)` turns a rounding difference of 1 in the layer into 3.4.
+            "filter_colors" => 4,
+            _ => 2,
+        };
+        Tolerance {
+            channel,
+            outliers: 0,
+        }
     }
 
     /// Records the scene into a canvas that may have other things in it.

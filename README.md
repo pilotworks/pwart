@@ -46,7 +46,7 @@ Canvas ──records──> Picture (immutable display list)
 | macOS | Metal directly, or through `wgpu` | Development platform |
 | Linux | Vulkan through `wgpu` | Untested |
 | Windows | D3D12 or Vulkan through `wgpu` | Untested |
-| Web | WebGPU through `wgpu` | The library compiles for `wasm32`; never run |
+| Web | WebGPU through `wgpu` | Runs in Chromium on macOS, all scenes correct; other browsers untested |
 | iOS | Metal directly, or through `wgpu` | Untested |
 | Android | Vulkan through `wgpu` | Untested |
 

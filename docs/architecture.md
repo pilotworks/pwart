@@ -19,6 +19,7 @@ This document describes the target design. See [parity](parity.md) for what actu
 | `pwart_fuzz` | Looks for input that causes trouble, not published | all libraries, `testing` |
 | `pwart_notes` | A small program for notes, to use the API like any other host, not published | `pwart`, `host` |
 | `pwart_host` | Windows and system fonts for the programs here, not published | `pwart` |
+| `pwart_web` | The scenes and the long page in a browser, not published | `pwart`, `testing` |
 | `pwart_bench` | Measures frames on the CPU and the GPU, not published | `pwart`, `testing` |
 | `pwart_viewer` | `winit` app for viewing scenes, not published | `pwart`, `host`, `testing` |
 
