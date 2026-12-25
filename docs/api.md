@@ -1,0 +1,196 @@
+# API
+
+> **Design draft.** Only `Color`, `Rect` and `Renderer` construction exist; until M1, `Renderer::render` temporarily takes a `DemoScene` instead of a `Picture`. The snippets below have not been compiled. Signatures may change during implementation; when they do, update this document in the same commit.
+
+## Example
+
+```rust
+use pwart::{Affine, Canvas, Color, Paint, Point, RRect, Rect};
+
+let mut canvas = Canvas::new(Rect::from_xywh(0.0, 0.0, 800.0, 600.0));
+canvas.concat(Affine::scale(2.0, 2.0)); // the host applies the DPI scale
+
+canvas.draw_rrect(
+    &RRect::uniform(Rect::from_xywh(20.0, 20.0, 200.0, 80.0), 12.0),
+    &Paint::fill(Color::from_rgba8(0x33, 0x66, 0xff, 0xff)),
+);
+
+canvas.with_save(|c| {
+    c.clip_rect(Rect::from_xywh(20.0, 120.0, 200.0, 40.0));
+    c.draw_glyphs(&run, Point::new(24.0, 146.0), &Paint::fill(Color::BLACK));
+});
+
+let picture = canvas.finish();
+renderer.render(&picture, &target, Some(Color::WHITE))?;
+```
+
+## Geometry
+
+```rust
+pub struct Point { pub x: f32, pub y: f32 }
+pub struct Rect { pub left: f32, pub top: f32, pub right: f32, pub bottom: f32 }
+pub struct Radius { pub x: f32, pub y: f32 }
+/// Radii order: top-left, top-right, bottom-right, bottom-left (as in CSS).
+pub struct RRect { pub rect: Rect, pub radii: [Radius; 4] }
+/// x' = a*x + c*y + e,  y' = b*x + d*y + f  (as in CSS `matrix()`).
+pub struct Affine { pub a: f32, pub b: f32, pub c: f32, pub d: f32, pub e: f32, pub f: f32 }
+```
+
+- Radii are normalized using the CSS rule: if two radii add up to more than a side, **all** of them are scaled down by the same factor.
+- `A.then(B)` means apply `A` first, then `B`. There is no `*` operator, to avoid confusion about the order.
+
+## Color
+
+```rust
+/// Non-premultiplied, sRGB-encoded, components in 0..=1.
+pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 }
+```
+
+The API takes non-premultiplied colors. The renderer converts them; users do not need to care.
+
+## Paint
+
+```rust
+pub struct Paint {
+    pub style: Style,
+    pub shader: Shader,
+    pub alpha: f32,          // multiplied into the shader output
+    pub blend: BlendMode,    // default: SrcOver
+    pub anti_alias: bool,    // default: true
+}
+
+pub enum Style { Fill, Stroke(Stroke) }
+
+pub struct Stroke {
+    pub width: f32,
+    pub join: Join,          // Miter, Round, Bevel
+    pub cap: Cap,            // Butt, Round, Square
+    pub miter_limit: f32,    // default: 4
+    pub dash: Option<Dash>,
+}
+
+pub enum Shader {
+    Solid(Color),
+    LinearGradient { start: Point, end: Point, stops: Arc<[Stop]>, tile: TileMode },
+    RadialGradient { center: Point, radius: Radius, stops: Arc<[Stop]>, tile: TileMode },
+    ConicGradient { center: Point, start_angle: f32, stops: Arc<[Stop]>, tile: TileMode },
+    Image { image: Image, transform: Affine, tile_x: TileMode, tile_y: TileMode, sampling: Sampling },
+}
+```
+
+- Gradients interpolate **premultiplied** colors, as in CSS. Otherwise, fading from an opaque color to `transparent` picks up a gray tint.
+- Shader coordinates are in local space at the time of drawing.
+- Angles are in radians. Angle 0 of `ConicGradient` points right and increases clockwise. CSS starts at the top, so the browser subtracts π/2.
+
+## Path
+
+```rust
+let mut b = PathBuilder::new();
+b.move_to(p0).line_to(p1).quad_to(c, p2).cubic_to(c1, c2, p3).close();
+let path: Path = b.finish(FillRule::NonZero); // or EvenOdd
+```
+
+`Path` is immutable, cheap to clone, and has a stable id for use as a cache key. Open contours are implicitly closed when filling, but not when stroking.
+
+## Canvas
+
+```rust
+impl Canvas {
+    pub fn new(cull_rect: Rect) -> Self;
+    pub fn finish(self) -> Picture;
+
+    // State
+    pub fn save(&mut self);
+    pub fn restore(&mut self);
+    pub fn with_save(&mut self, f: impl FnOnce(&mut Self));
+    pub fn save_layer(&mut self, bounds: Option<Rect>, layer: &LayerPaint);
+    pub fn concat(&mut self, transform: Affine);
+
+    // Clip, always intersecting
+    pub fn clip_rect(&mut self, rect: Rect);
+    pub fn clip_rrect(&mut self, rrect: &RRect);
+    pub fn clip_path(&mut self, path: &Path);
+
+    // Drawing
+    pub fn draw_rect(&mut self, rect: Rect, paint: &Paint);
+    pub fn draw_rrect(&mut self, rrect: &RRect, paint: &Paint);
+    pub fn draw_drrect(&mut self, outer: &RRect, inner: &RRect, paint: &Paint);
+    pub fn draw_path(&mut self, path: &Path, paint: &Paint);
+    pub fn draw_image(&mut self, image: &Image, src: Rect, dst: Rect, sampling: Sampling, paint: &Paint);
+    pub fn draw_glyphs(&mut self, run: &GlyphRun, origin: Point, paint: &Paint);
+    pub fn draw_box_shadow(&mut self, shape: &RRect, shadow: &BoxShadow);
+    pub fn draw_picture(&mut self, picture: &Picture, transform: Affine);
+}
+
+pub struct LayerPaint { pub alpha: f32, pub blend: BlendMode, pub filters: Vec<Filter> }
+pub struct BoxShadow { pub offset: Point, pub blur_sigma: f32, pub spread: f32, pub color: Color, pub inset: bool }
+```
+
+- `concat` applies the new transform **inside** the current one, like Skia and the HTML canvas.
+- `restore` restores both the transform and the clip; for `save_layer` it also composites the layer.
+- `draw_drrect` draws the area between two rrects, used for a `border` with the same color on all four sides.
+- `blur_sigma` is the standard deviation. CSS `blur-radius` is twice the sigma, so the browser halves it.
+- `BoxShadow` does not draw the part under `shape` (or outside `shape` when `inset`), as in CSS.
+
+## Text
+
+```rust
+let font: Font = pwart::text::load_font(data, face_index)?;
+let run: GlyphRun = pwart::text::shape(&font, 16.0, "Tiếng Việt", &ShapeOptions::default());
+
+pub struct GlyphRun {
+    pub font: Font,
+    pub size: f32,
+    pub glyphs: Arc<[PositionedGlyph]>, // id + offset from the origin on the baseline
+}
+```
+
+`Font` and `GlyphRun` are data types of `pwart_core`; `load_font` and `shape` live in `pwart_text`. `load_font` returns an error if the font data is invalid.
+
+`shape` handles only a run with a single font, script and direction. Itemization, bidi, font fallback and line breaking are up to the caller.
+
+## Image
+
+```rust
+let image = Image::from_rgba8(width, height, pixels, AlphaType::Unpremultiplied)?;
+```
+
+`Image` is immutable; upload happens on first render. Returns an error if the length of `pixels` does not match the size.
+
+## Rendering
+
+```rust
+// pwart_gpu: the host owns the device, so it can share it with its own rendering.
+let mut renderer = Renderer::new(&device, &queue, RendererOptions { target_format })?;
+renderer.render(&picture, &target_view, clear)?;
+
+// pwart_raster: no GPU required.
+let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
+```
+
+`clear` is an `Option<Color>`; `None` keeps the target's previous contents. If `target_format` is an sRGB format, `Renderer::new` returns an error, see [D4](decisions.md#d4-blend-in-srgb-space).
+
+## Edge cases
+
+| Input | Behavior |
+|---|---|
+| NaN or infinity in geometry | Skip the command |
+| NaN or infinity in a transform | Draw nothing until the matching `restore` |
+| Singular transform (determinant 0) | Draw nothing |
+| Rect with `left >= right` or `top >= bottom` | Fill: draw nothing. Clip: the clip becomes empty |
+| Negative radius | Treated as 0 |
+| `alpha` outside 0 to 1 | Clamped to that range |
+| `Stroke.width <= 0` | Draw nothing. No implicit hairline as in Skia |
+| Gradient with no stops / one stop | Draw nothing / solid color |
+| Extra `restore` | Ignored, with a `debug_assert!` |
+| `save` without `restore` | Closed automatically by `finish` |
+
+## Differences from Skia
+
+| Skia | pwart | Reason |
+|---|---|---|
+| Draw directly on a canvas or record through `SkPictureRecorder` | Always record | A single code path |
+| Hairline when the width is 0 | Draws nothing | Matches `border-width: 0` |
+| `drawString`, `SkTextBlob` | Positioned glyphs only | The browser does its own layout |
+| Clips support difference | Intersection only | CSS does not need it |
+| `SkMatrix` has perspective | Affine only | See [D8](decisions.md#d8-canvas-accepts-affine-transforms-only) |

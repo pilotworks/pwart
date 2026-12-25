@@ -1,0 +1,56 @@
+# Parity
+
+This table is the only place that records which features actually work.
+
+**Legend:** ⬜ not started · 🟨 partial · ✅ done and tested · ➖ will not do
+
+"Done" means it works on both CPU and GPU and has a test scene.
+
+## Compared with Skia
+
+| Feature | Skia | CPU | GPU | Milestone |
+|---|---|---|---|---|
+| Command recording | `SkPicture` | ⬜ | ⬜ | M1 |
+| Rect | `drawRect` | ⬜ | ⬜ | M1 |
+| Affine transform | `concat` | ⬜ | ⬜ | M1 |
+| Rrect, area between two rrects | `drawRRect`, `drawDRRect` | ⬜ | ⬜ | M2 |
+| Linear, radial, conic gradients | `SkGradientShader` | ⬜ | ⬜ | M2 |
+| Images | `drawImageRect` | ⬜ | ⬜ | M2 |
+| Rect and rrect clips | `clipRect`, `clipRRect` | ⬜ | ⬜ | M2 |
+| Path fill | `drawPath` | ⬜ | ⬜ | M3 |
+| Path clip | `clipPath` | ⬜ | ⬜ | M3 |
+| Glyphs | `drawGlyphs` | ⬜ | ⬜ | M4 |
+| Layers | `saveLayer` | ⬜ | ⬜ | M5 |
+| Blend modes | `SkBlendMode` | ⬜ | ⬜ | M5 |
+| Strokes, dashes | `SkPaint`, `SkDashPathEffect` | ⬜ | ⬜ | M6 |
+| Blur, filters | `SkImageFilter` | ⬜ | ⬜ | M7 |
+| Path boolean operations | `SkPathOps` | ⬜ | ➖ | M10 |
+| Custom shaders | `SkRuntimeEffect` | ⬜ | ⬜ | M10 |
+| LCD text | yes | ➖ | ➖ | |
+| Paragraphs | `SkParagraph` | ➖ | ➖ | |
+| Image decoding | `SkCodec` | ➖ | ➖ | |
+| PDF, SVG export | yes | ➖ | ➖ | |
+
+## Compared with the needs of CSS
+
+| CSS | API used | Status | Milestone |
+|---|---|---|---|
+| `background-color` | `draw_rect`, `draw_rrect` | ⬜ | M2 |
+| `border`, one color, solid | `draw_drrect` | ⬜ | M2 |
+| `border`, different color per side | path clip + `draw_drrect` | ⬜ | M3 |
+| `border-style: dashed`, `dotted` | stroke + dash | ⬜ | M6 |
+| `background-image`, `<img>` | `Shader::Image`, `draw_image` | ⬜ | M2 |
+| `linear-gradient`, `radial-gradient`, `conic-gradient` | `Shader` | ⬜ | M2 |
+| `overflow: hidden` | `clip_rect`, `clip_rrect` | ⬜ | M2 |
+| `clip-path` | `clip_path` | ⬜ | M3 |
+| Text | `draw_glyphs` | ⬜ | M4 |
+| `text-decoration` | `draw_rect`, `draw_path` | ⬜ | M4 |
+| `opacity` | `save_layer` | ⬜ | M5 |
+| `mix-blend-mode` | `save_layer` | ⬜ | M5 |
+| `box-shadow` | `draw_box_shadow` | ⬜ | M7 |
+| `text-shadow`, `filter` | `save_layer` + filter | ⬜ | M7 |
+| `backdrop-filter` | needs its own API, not designed yet | ⬜ | M7 |
+| `mask-image` | needs its own API, not designed yet | ⬜ | unscheduled |
+| `transform` 2D | `concat` | ⬜ | M1 |
+| `transform` 3D | layer compositing | ⬜ | M10 |
+| SVG paths | `draw_path` | ⬜ | M3, M6 |

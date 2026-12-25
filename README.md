@@ -1,0 +1,68 @@
+# pwart
+
+A GPU-accelerated 2D graphics library written in Rust, following Skia's architecture: Canvas API, paths, paints, text, layers and filters. Its first use is rendering web pages for a custom browser.
+
+> **Status: working on M0.** Only the project scaffold, the viewer and GPU pixel readback exist; there is no Canvas API yet. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
+
+## Goals
+
+- Learn in depth: write the rasterizer, stroker, batching, atlas and shaders instead of calling existing libraries.
+- Correct first, fast second. A CPU renderer serves as the reference for checking GPU output.
+- Cover what web pages need: boxes, borders, text, images, gradients, shadows, clips, opacity, SVG paths.
+- Embed into Rust applications through a small API that does not depend on a windowing library.
+
+## Non-goals
+
+- API compatibility with Skia, or matching it pixel for pixel.
+- HTML, CSS, layout and line breaking. The browser does that and sends drawing commands down.
+- PDF or SVG export, image and video decoding. The host provides decoded pixels.
+- General 3D rendering.
+
+## Architecture at a glance
+
+```text
+Canvas ──records──> Picture (immutable display list)
+                       │
+              ┌────────┴─────────┐
+              ↓                  ↓
+       GPU renderer         CPU renderer
+       (product)            (reference)
+              │
+   resolve clips/transforms → split passes → batch → wgpu → Metal/Vulkan/D3D12
+```
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [Architecture](docs/architecture.md) | Crates, the life of a frame, batching, clips, paths, text, layers |
+| [API](docs/api.md) | Public API design and the semantics of each operation |
+| [Design decisions](docs/decisions.md) | What was chosen, why, and when to revisit it |
+| [Roadmap](docs/roadmap.md) | Milestones, what to write by hand, and completion criteria |
+| [Parity](docs/parity.md) | Feature coverage compared with Skia and the needs of CSS |
+| [Testing](docs/testing.md) | Image comparison, CPU/GPU cross-checks, fuzzing, benchmarks |
+| [Learning](docs/learning.md) | Background knowledge and reading for each milestone |
+
+[CLAUDE.md](CLAUDE.md) holds the working conventions of this repo for Claude Code.
+
+## Getting started
+
+Open a window (keys 1 to 3 switch scenes, Esc quits):
+
+```bash
+cargo run -p pwart_viewer
+```
+
+Render a scene to a PNG without a window:
+
+```bash
+cargo run -p pwart_viewer -- rect --png out.png
+```
+
+The `triangle` and `rect` scenes show nothing until the two shaders of [M0](docs/roadmap.md#m0-scaffold-and-first-pixels) are written.
+
+Requirements: stable Rust. Development happens on macOS (Metal) first; Linux and Windows go through the same `wgpu` backend but are untested.
+
+## License
+
+Not chosen yet.
