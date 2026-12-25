@@ -42,6 +42,11 @@ use winit::{
 const USAGE: &str = "usage: pwart_page [<file.html>] [--wgpu]
        pwart_page [<file.html>] --png <path> [--width <pixels>] [--scale <factor>] [--cpu]";
 
+#[cfg(target_os = "macos")]
+type DefaultSurface = surface::metal::MetalSurface;
+#[cfg(not(target_os = "macos"))]
+type DefaultSurface = surface::wgpu::WgpuSurface;
+
 struct Options {
     file: PathBuf,
     png: Option<PathBuf>,
@@ -60,7 +65,7 @@ impl Options {
             width: 1000.0,
             scale: 2.0,
             uses_cpu: false,
-            uses_wgpu: cfg!(not(target_os = "macos")),
+            uses_wgpu: false,
         };
         let is_sane = |v: &f32| (0.1..=10_000.0).contains(v);
         while let Some(arg) = args.next() {
@@ -84,11 +89,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     if options.png.is_some() {
         return export(page, &options);
     }
-    #[cfg(target_os = "macos")]
-    if !options.uses_wgpu {
-        return run::<surface::metal::MetalSurface>(page, options);
+    if options.uses_wgpu {
+        run::<surface::wgpu::WgpuSurface>(page, options)
+    } else {
+        run::<DefaultSurface>(page, options)
     }
-    run::<surface::wgpu::WgpuSurface>(page, options)
 }
 
 /// Writes an image of the whole page instead of opening a window.

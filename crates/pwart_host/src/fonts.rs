@@ -181,12 +181,12 @@ fn script_of(c: char) -> Option<&'static [u8; 4]> {
     })
 }
 
-#[cfg(test)]
+/// With fonts that every Mac has.
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
     #[test]
-    #[cfg(target_os = "macos")]
     fn letters_with_accents_stay_in_their_font() {
         let menlo = FontStyle {
             families: vec![FontFamily::Named("Menlo".into())],
@@ -203,7 +203,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
     fn bold_and_italic_are_fonts_of_their_own() {
         let mut fonts = SystemFonts::default();
         let mut find = |weight, is_italic| {
