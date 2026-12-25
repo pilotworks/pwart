@@ -104,4 +104,6 @@ Requirements: stable Rust and a GPU supported by `wgpu`.
 
 ## License
 
-Not chosen yet.
+Either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), whichever you prefer.
+
+Unless you say otherwise, anything that you contribute to pwart is licensed in the same way, without further conditions.
