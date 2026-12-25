@@ -171,21 +171,21 @@ Open:
 
 ## A first page
 
-`pwart_page` is the first step towards the browser: HTML and CSS, layout, and drawing with the public API of pwart. It is a test of the library, not a part of it. When it grows, it moves to a repository of its own.
+`pwart_page` tests the library with a real page: HTML and CSS, layout, and drawing with the public API of pwart. It is not a part of the library and not the start of a browser, so what is missing below is not planned.
 
 - **HTML:** repairs missing tags as browsers do. Entities, images as PNG files next to the page.
 - **CSS:** the cascade with selectors for tags, classes, ids, attributes, children and `:nth-child`. Colors, fonts, borders, corners, shadows, linear gradients, opacity.
 - **Layout:** blocks with overlapping margins, lines of text with inline elements and inline blocks, lists, flexbox.
 - **Missing:** scripts, links that work, the network, tables, `position`, `float`, grid, `@media`, variables, `calc`, percentages for heights, right-to-left text, forms.
 
-It was compared with Chrome on macOS, with two pages at a scale of 2. All lines break at the same words. In the example, 1.0% of the pixels differ by more than 1/8, and 1.2% in a page without a style sheet. Nearly all of them are at the edges of letters. The numbers in the tests for layout are those of Chrome as well.
+It was compared with Chrome on macOS, with two pages at a scale of 2. All lines break at the same words. At first, 1.0% of the pixels in the example differed by more than 1/8, and 1.2% in a page without a style sheet. Nearly all of them are at the edges of letters. The numbers in the tests for layout are those of Chrome as well.
 
 What it showed about pwart:
 
 - The API was sufficient: every box of CSS is one or two commands.
 - `FontFace::has_char` is false for letters that a font can put together, such as "ồ" in Menlo. Programs that only ask that switch to another font in the middle of a word.
-- Text is a bit thinner than in Chrome, which makes dark letters bolder on macOS. pwart has no setting for that.
-- There is no way to make a bold or slanted font from a normal one. Browsers do that if a family lacks one.
+- Text was thinner than in Chrome on macOS. `Stroke::with_fill` and `text::macos_smoothing` solve that, see [D34](decisions.md#d34-bolder-text-is-a-stroke-that-fills). The example now differs in 0.5% of its pixels.
+- There is no way to make a slanted font from a normal one. Browsers do that if a family lacks one.
 
 ## Deliberately postponed
 

@@ -1,5 +1,5 @@
-//! Shows an HTML file, as a small step towards a browser: it reads HTML and CSS, decides
-//! where everything goes, and draws it with pwart. No scripts, no links, no network.
+//! Shows an HTML file, to test pwart with a real page: it reads HTML and CSS, decides where
+//! everything goes, and draws it with pwart. No scripts, no links, no network.
 //!
 //! The steps are in the order in which they happen: `html`, `css`, `style`, `boxes`,
 //! `layout` (with `inline` and `flex`), `paint`. `page` puts them together.

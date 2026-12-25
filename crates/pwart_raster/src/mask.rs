@@ -176,8 +176,8 @@ pub fn path_bounds(path: &Path, stroke: Option<&Stroke>, transform: Affine) -> P
     PixelRect::round_out(min[0] - dx, min[1] - dy, max[0] + dx, max[1] + dy)
 }
 
-/// Coverage of every pixel in `region`, 0 to 255, row by row. Fills the path, or
-/// draws a stroke along it.
+/// Coverage of every pixel in `region`, 0 to 255, row by row. Fills the path, draws a
+/// stroke along it, or both.
 pub fn path_mask(
     path: &Path,
     stroke: Option<&Stroke>,
@@ -197,30 +197,34 @@ pub fn path_mask_within(
     region: PixelRect,
     limit: &WorkLimit,
 ) -> Option<Vec<u8>> {
-    let mask = match stroke {
-        None => fill_lines(region, path.fill_rule(), limit, |line| {
+    let mut edges = Vec::new();
+    if stroke.is_none_or(|stroke| stroke.fills) {
+        collect_edges(region, limit, Area::Inside, &mut edges, |line| {
             flatten_until(path, transform, line, || limit.is_spent());
-        }),
-        Some(stroke) => fill_lines(region, FillRule::NonZero, limit, |line| {
+        });
+    }
+    if let Some(stroke) = stroke {
+        collect_edges(region, limit, Area::Stroke, &mut edges, |line| {
             stroke_lines(path, stroke, transform, region, limit, line);
-        }),
-    };
+        });
+    }
+    let mask = fill_edges(region, path.fill_rule(), limit, edges);
     (!limit.is_spent()).then_some(mask)
 }
 
-/// `lines` passes every edge of the area to the function it is given.
-fn fill_lines(
+/// Covers everything that is within any of the areas. `rule` is for `Area::Inside`.
+fn fill_edges(
     region: PixelRect,
     rule: FillRule,
     limit: &WorkLimit,
-    lines: impl FnOnce(&mut dyn FnMut([f64; 2], [f64; 2])),
+    mut edges: Vec<Edge>,
 ) -> Vec<u8> {
     let (width, height) = (region.width() as usize, region.height() as usize);
     let mut mask = vec![0; width * height];
     if mask.is_empty() {
         return mask;
     }
-    let edges = collect_edges(region, limit, lines);
+    edges.sort_unstable_by(|a, b| a.y0.total_cmp(&b.y0));
 
     let mut next = 0;
     let mut active: Vec<Edge> = Vec::new();
@@ -280,6 +284,17 @@ fn fill_lines(
     mask
 }
 
+/// What an edge belongs to. Each area counts for itself how often its edges go around a
+/// place. A path can go around in the other direction than its stroke, and with a common
+/// number, they would cancel each other out.
+#[derive(Clone, Copy)]
+enum Area {
+    /// Of the path itself, with its fill rule.
+    Inside,
+    /// Consists of overlapping pieces, and needs the non-zero rule.
+    Stroke,
+}
+
 /// Never horizontal. Goes down from `y0` to `y1`.
 #[derive(Clone, Copy)]
 struct Edge {
@@ -289,6 +304,7 @@ struct Edge {
     y1: f64,
     /// 1 when the path goes down here, -1 when it goes up.
     winding: i32,
+    area: Area,
 }
 
 impl Edge {
@@ -299,15 +315,17 @@ impl Edge {
     }
 }
 
-/// Edges that matter inside `region`, relative to its corner, sorted by `y0`.
+/// Adds the edges that matter inside `region`, relative to its corner. `lines` passes
+/// every edge of the area to the function it is given.
 fn collect_edges(
     region: PixelRect,
     limit: &WorkLimit,
+    area: Area,
+    edges: &mut Vec<Edge>,
     lines: impl FnOnce(&mut dyn FnMut([f64; 2], [f64; 2])),
-) -> Vec<Edge> {
+) {
     let (left, top) = (f64::from(region.left), f64::from(region.top));
     let (width, height) = (f64::from(region.width()), f64::from(region.height()));
-    let mut edges = Vec::new();
     lines(&mut |a, b| {
         limit.spend(1);
         // Corners shared by two edges must stay shared, so all are rounded alike.
@@ -324,11 +342,10 @@ fn collect_edges(
                 x1: lower[0],
                 y1: lower[1],
                 winding,
+                area,
             });
         }
     });
-    edges.sort_unstable_by(|a, b| a.y0.total_cmp(&b.y0));
-    edges
 }
 
 struct BandEdge {
@@ -408,11 +425,15 @@ fn find_outline<'a>(
     outline: &mut Vec<Outline>,
 ) {
     outline.clear();
-    let mut winding = 0;
+    let (mut path, mut stroke) = (0, 0);
+    let mut was_inside = false;
     for (index, edge) in edges.enumerate() {
-        let was_inside = is_inside(winding, rule);
-        winding += edge.edge.winding;
-        let sign = match (was_inside, is_inside(winding, rule)) {
+        match edge.edge.area {
+            Area::Inside => path += edge.edge.winding,
+            Area::Stroke => stroke += edge.edge.winding,
+        }
+        let is_inside = stroke != 0 || is_inside(path, rule);
+        let sign = match (std::mem::replace(&mut was_inside, is_inside), is_inside) {
             (false, true) => 1.0,
             (true, false) => -1.0,
             _ => continue,

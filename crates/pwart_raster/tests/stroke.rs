@@ -610,3 +610,58 @@ fn rings_match_real_strokes() {
         }
     }
 }
+
+#[test]
+fn a_stroke_that_fills_makes_the_shape_larger() {
+    let square = |clockwise: bool| {
+        build(|b| {
+            let mut corners = [p(20.0, 20.0), p(40.0, 20.0), p(40.0, 40.0), p(20.0, 40.0)];
+            if !clockwise {
+                corners.reverse();
+            }
+            b.move_to(corners[0]);
+            corners[1..].iter().for_each(|corner| {
+                b.line_to(*corner);
+            });
+            b.close();
+        })
+    };
+    let larger = build(|b| {
+        b.add_rect(Rect::from_ltrb(17.5, 17.5, 42.5, 42.5));
+    });
+    let expected = path_mask(&larger, None, Affine::IDENTITY, REGION);
+    // Strokes always wind the same way. The inside must not cancel them out.
+    for clockwise in [true, false] {
+        let stroke = Stroke::new(5.0).with_fill();
+        assert_eq!(
+            mask(&square(clockwise), &stroke, Affine::IDENTITY),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_stroke_that_fills_covers_both_and_nothing_else() {
+    let mut random = Random::new(7);
+    for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+        for _ in 0..60 {
+            let mut builder = PathBuilder::new();
+            for _ in 0..2 {
+                let mut point = || p(random.range(5.0, 55.0), random.range(5.0, 55.0));
+                builder.move_to(point());
+                builder.line_to(point()).quad_to(point(), point());
+                builder.line_to(point()).close();
+            }
+            let path = builder.finish(rule);
+            let stroke = round(random.range(0.2, 6.0));
+            let inside = path_mask(&path, None, Affine::IDENTITY, REGION);
+            let line = mask(&path, &stroke, Affine::IDENTITY);
+            let both = mask(&path, &stroke.with_fill(), Affine::IDENTITY);
+            for ((inside, line), both) in inside.into_iter().zip(line).zip(both) {
+                // Rounding, and curves that are cut into straight lines elsewhere.
+                assert!(both.saturating_add(2) >= inside.max(line));
+                assert!(both <= inside.saturating_add(line).saturating_add(2));
+            }
+        }
+    }
+}

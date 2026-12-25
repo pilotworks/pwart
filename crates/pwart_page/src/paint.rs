@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use pwart::{
     BoxShadow, Canvas, Color, FillRule, LayerPaint, Paint, PathBuilder, Point, RRect, Radius, Rect,
-    Sampling, Shader,
+    Sampling, Shader, Stroke, text::macos_smoothing,
 };
 
 use crate::{
@@ -124,9 +124,15 @@ impl Painter<'_> {
     fn word(&mut self, word: &Word, mut at: Point, color: Color) {
         // Blurry in one direction is enough: baselines are on whole pixels.
         at.y = (at.y * self.scale).round() / self.scale;
+        // As thick as in the browsers of the system.
+        let size = word.pieces.first().map_or(0.0, |piece| piece.run.size);
+        let mut paint = Paint::solid(color);
+        if cfg!(target_os = "macos") && size > 0.0 {
+            let width = macos_smoothing(size * self.scale, color) / self.scale;
+            paint = paint.with_stroke(Stroke::new(width).with_fill());
+        }
         for piece in &word.pieces {
-            self.canvas
-                .draw_glyphs(&piece.run, at, &Paint::solid(color));
+            self.canvas.draw_glyphs(&piece.run, at, &paint);
             at.x += piece.advance;
         }
     }

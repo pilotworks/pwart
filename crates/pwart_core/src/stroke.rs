@@ -46,6 +46,8 @@ pub struct Stroke {
     /// At the default of 4, corners below about 29 degrees are cut off.
     pub miter_limit: f32,
     pub dash: Option<Dash>,
+    /// Whether to cover the inside of the path as well, see [`with_fill`](Self::with_fill).
+    pub fills: bool,
 }
 
 /// Lengths of dashes and gaps, alternating, in local units.
@@ -68,6 +70,7 @@ impl Stroke {
             cap: Cap::Butt,
             miter_limit: 4.0,
             dash: None,
+            fills: false,
         }
     }
 
@@ -98,6 +101,15 @@ impl Stroke {
         self
     }
 
+    /// Covers the inside of the path as well, as a single shape that is larger than the
+    /// path by half of the width on every side. Makes text bolder.
+    ///
+    /// Without a width, only the inside is left.
+    pub const fn with_fill(mut self) -> Self {
+        self.fills = true;
+        self
+    }
+
     /// The same line in a space where everything is `factor` times as large. `None` if
     /// nothing is left of it, or if it has no usable size there.
     pub fn scaled(&self, factor: f32) -> Option<Self> {
@@ -110,6 +122,11 @@ impl Stroke {
             ..self.clone()
         };
         scaled.canonical()
+    }
+
+    /// Whether this is the same as filling the path.
+    pub(crate) fn is_fill_only(&self) -> bool {
+        self.fills && self.width.is_finite() && self.width <= 0.0
     }
 
     /// Resolves the edge cases. `None` means there is nothing to draw.

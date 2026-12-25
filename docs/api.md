@@ -96,6 +96,7 @@ pub struct Stroke {
     pub cap: Cap,            // Butt, Round, Square
     pub miter_limit: f32,    // default: 4
     pub dash: Option<Dash>,
+    pub fills: bool,         // default: false
 }
 
 pub struct Dash { pub lengths: Arc<[f32]>, pub offset: f32 }
@@ -158,6 +159,11 @@ canvas.draw_path(&path, &Paint::solid(blue).with_stroke(stroke));
 - Where a curve reverses at a cusp, the turn is always round, whatever the join.
 - Dashes begin anew with every contour and continue around corners. On closed contours, the last dash runs on into the first one. Dashes of length zero are dots with round or square caps, and invisible with butt caps.
 - A contour that never gets anywhere, such as a line to its own start, is a dot in the same way.
+- `with_fill` covers the inside as well, as one shape: nothing shows twice if the color is translucent. The inside follows the fill rule of the path. This is `kStrokeAndFill` in Skia.
+
+**Bolder text.** A stroke with `with_fill` around glyphs makes them thicker by half of its width on every side. Their advances stay the same. Color glyphs do not change.
+
+Browsers on macOS do this with all text, which looks thin next to them otherwise. `text::macos_smoothing` returns the width that they use, in device pixels. It is up to the program whether to follow them, because pwart draws the same on every system. Each new glyph takes about five times as long as without a stroke, and is then cached as usual.
 
 ## Blend modes
 
@@ -395,7 +401,7 @@ Both features are on by default. Without `wgpu`, pwart does not depend on it at 
 | Rect with `left >= right` or `top >= bottom` | Fill: draw nothing. Clip: the clip becomes empty |
 | Radius that is not positive in x or y | Square corner |
 | `alpha` outside 0 to 1 | Clamped to that range, NaN counts as 0 |
-| `Stroke.width` that is not positive or not finite | Draw nothing. No implicit hairline as in Skia |
+| `Stroke.width` that is not positive or not finite | Draw nothing. No implicit hairline as in Skia. With `with_fill`, a finite one leaves only the inside |
 | `miter_limit` below 1 or NaN | Treated as 1 |
 | Dash lengths that are negative, not finite, or all zero | Solid line |
 | Odd number of dash lengths | The pattern is repeated once |

@@ -25,6 +25,7 @@ This table is the only place that records which features actually work.
 | Layers | `saveLayer` | ✅ | ✅ | M5 |
 | Blend modes (all but `kModulate`) | `SkBlendMode` | ✅ | ✅ | M5 |
 | Strokes, dashes | `SkPaint`, `SkDashPathEffect` | ✅ | ✅ | M6 |
+| Stroke and fill, bolder text | `kStrokeAndFill_Style`, `SkFont::setEmbolden` | ✅ | ✅, masks always made on the CPU | M10 |
 | Box shadows | `SkRRectBlur` | ✅ | ✅ | M7 |
 | Blur, drop shadow, color matrix | `SkImageFilter`, `SkColorFilter` | ✅ | ✅ | M7 |
 | Backdrop filters | `SaveLayerRec::fBackdrop` | ✅ | ✅ | M7 |

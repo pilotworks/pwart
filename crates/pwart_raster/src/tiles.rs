@@ -53,8 +53,9 @@ pub struct PathTile {
 /// What an edge in a tile costs on the GPU, compared to a step on the CPU. Roughly.
 const STEPS_PER_EDGE: usize = 32;
 
-/// Sorts a path into tiles that cover `region`. `None` if that takes too much work, or if
-/// a tile has too many edges.
+/// Sorts a path into tiles that cover `region`. `None` if that takes too much work, if a
+/// tile has too many edges, or for a stroke that fills the path as well: the GPU counts only
+/// one winding number.
 pub fn tile_path(
     path: &Path,
     stroke: Option<&Stroke>,
@@ -62,6 +63,9 @@ pub fn tile_path(
     region: PixelRect,
     limit: &WorkLimit,
 ) -> Option<TiledPath> {
+    if stroke.is_some_and(|stroke| stroke.fills) {
+        return None;
+    }
     let mut binner = Binner::new(region.width(), region.height());
     let (left, top) = (f64::from(region.left), f64::from(region.top));
     let mut add = |a: [f64; 2], b: [f64; 2]| {

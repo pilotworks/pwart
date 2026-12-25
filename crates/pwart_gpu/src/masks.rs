@@ -39,6 +39,7 @@ pub(crate) struct MaskKey {
 struct StrokeKey {
     join: Join,
     cap: Cap,
+    fills: bool,
     /// Bits of the width, the miter limit, and the offset and lengths of dashes.
     numbers: Vec<u32>,
 }
@@ -53,6 +54,7 @@ impl StrokeKey {
         Self {
             join: stroke.join,
             cap: stroke.cap,
+            fills: stroke.fills,
             numbers: numbers.into_iter().map(f32::to_bits).collect(),
         }
     }
@@ -282,7 +284,7 @@ impl MaskCache {
             if self.limit.is_spent() {
                 return None;
             }
-            // Too many edges in one place.
+            // Too many edges in one place, or something that only the CPU can do.
         }
         path_mask_within(path, stroke, transform, region, &self.limit).map(Content::Pixels)
     }

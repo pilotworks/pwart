@@ -341,3 +341,17 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 **Arguments that nobody needs are gone.** `Canvas::new` took a rect that no renderer ever looked at.
 
 **Not required:** a comment for every single item. "The width" does not help anyone, and hides the comments that matter.
+
+## D34. Bolder text is a stroke that fills
+
+Text looked thinner than in Chrome on macOS. Measurements with Chrome 159 showed why: with `-webkit-font-smoothing: antialiased`, it has the same amount of ink as pwart, within 1% from 24 pixels on. Without, macOS makes the letters thicker, by about the same number of pixels for all large sizes, and more for light colors.
+
+**Chosen:** `Stroke::with_fill`, and a function with the measured widths. Text, paths and boxes share it, and caches, bounds and damage treat it like every other stroke. It also makes a bold font from a normal one.
+
+**Not chosen:**
+
+- *A curve for the coverage of pixels,* as for contrast. It changes only the pixels at the edges, and cannot make large letters thicker.
+- *A field in `GlyphRun`.* The width depends on the color, which belongs to the paint.
+- *Doing it always on macOS.* The same picture has to look the same everywhere, or reference images are worth nothing.
+
+**The inside and the stroke are counted separately.** The rasterizer counts how often a path goes around a place. Strokes always go around in the same direction, paths in either. With a common number, a path in the other direction would cancel its stroke and leave holes. The compute shader has only one number, so the CPU makes these masks.

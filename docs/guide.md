@@ -120,6 +120,7 @@ assert!(line.advance > 100.0 && !line.has_missing_glyphs());
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+- Text looks thinner than in other programs on macOS. `text::macos_smoothing` shows how to draw it like them.
 - Keep the `FontFace` for as long as its text may be drawn again.
 - Where to break lines, which font to use for which characters, and right-to-left paragraphs are up to you. The example `text` breaks lines at spaces.
 - pwart never looks for fonts on the computer. The crate `fontique` can, see `crates/pwart_host/src/fonts.rs`.

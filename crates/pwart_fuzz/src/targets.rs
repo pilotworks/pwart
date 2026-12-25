@@ -261,6 +261,7 @@ fn read_stroke(bytes: &mut Bytes<'_>) -> Stroke {
     if !lengths.is_empty() {
         stroke = stroke.with_dash(&lengths, bytes.number());
     }
+    stroke.fills = bytes.below(4) == 1;
     stroke
 }
 

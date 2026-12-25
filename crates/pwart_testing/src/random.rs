@@ -323,9 +323,10 @@ fn random_paint(random: &mut Random, width: f32, height: f32) -> Paint {
 fn random_stroke(random: &mut Random) -> Stroke {
     let join = [Join::Miter, Join::Round, Join::Bevel][(random.next_u64() % 3) as usize];
     let cap = [Cap::Butt, Cap::Round, Cap::Square][(random.next_u64() % 3) as usize];
-    let stroke = Stroke::new(random.range(0.3, 12.0))
+    let mut stroke = Stroke::new(random.range(0.3, 12.0))
         .with_join(join)
         .with_cap(cap);
+    stroke.fills = random.one_in(4);
     if random.one_in(3) {
         let lengths = [0; 3].map(|_| random.range(0.0, 20.0));
         stroke.with_dash(&lengths, random.range(-20.0, 20.0))

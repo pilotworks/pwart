@@ -220,6 +220,13 @@ impl Canvas {
     /// The result is a ring, which is much cheaper to draw than a path if it can
     /// be described by two rounded rects.
     fn stroke_rrect(&mut self, rrect: &RRect, stroke: &Stroke, paint: &Paint) {
+        let filled = Paint {
+            style: PaintStyle::Fill,
+            ..paint.clone()
+        };
+        if stroke.is_fill_only() {
+            return self.draw_rrect(rrect, &filled);
+        }
         let half = stroke.width / 2.0;
         // The offset of an ellipse is not an ellipse, but that of a circle is a
         // circle. Square corners stay square if they are allowed to be pointed.
@@ -238,11 +245,11 @@ impl Canvas {
             });
             RRect::new(rrect.rect.outset(by, by), radii)
         };
-        let paint = Paint {
-            style: PaintStyle::Fill,
-            ..paint.clone()
-        };
-        self.draw_drrect(&grown(half), &grown(-half), &paint);
+        if stroke.fills {
+            self.draw_rrect(&grown(half), &filled);
+        } else {
+            self.draw_drrect(&grown(half), &grown(-half), &filled);
+        }
     }
 
     /// Draws the shadow of a box, but not the box. Nothing is drawn below the box
@@ -583,6 +590,9 @@ impl Canvas {
         let PaintStyle::Stroke(stroke) = style else {
             return Some(None);
         };
+        if stroke.is_fill_only() {
+            return Some(None);
+        }
         let stroke = stroke.canonical()?;
         if self.recording.strokes.last() != Some(&stroke) {
             self.recording.strokes.push(stroke);
@@ -705,6 +715,42 @@ mod tests {
             panic!("expected one rect");
         };
         assert_eq!(*rect, Rect::from_ltrb(40.0, 0.0, 80.0, 40.0));
+    }
+
+    #[test]
+    fn strokes_can_fill_as_well() {
+        let ops = |rrect: RRect, stroke: Stroke| {
+            let mut canvas = Canvas::new();
+            let paint = Paint::solid(Color::BLACK).with_stroke(stroke.with_fill());
+            canvas.draw_rrect(&rrect, &paint);
+            canvas.draw_path(&Path::from_rrect(&rrect), &paint);
+            canvas.finish()
+        };
+        let rect = Rect::from_ltrb(10.0, 10.0, 50.0, 30.0);
+        let round = RRect::uniform(rect, 6.0);
+        let picture = ops(round, Stroke::new(4.0));
+        let [
+            Op::DrawRRect { .. },
+            Op::DrawPath {
+                stroke: Some(_), ..
+            },
+        ] = picture.ops()
+        else {
+            panic!("{:?}", picture.ops());
+        };
+        assert_eq!(
+            picture.rrects()[0],
+            RRect::uniform(rect.outset(2.0, 2.0), 8.0)
+        );
+        // Nothing but the inside is left.
+        for width in [0.0, -1.0] {
+            let picture = ops(round, Stroke::new(width));
+            let [Op::DrawRRect { .. }, Op::DrawPath { stroke: None, .. }] = picture.ops() else {
+                panic!("{:?}", picture.ops());
+            };
+            assert_eq!(picture.rrects(), [round]);
+        }
+        assert!(ops(round, Stroke::new(f32::NAN)).ops().is_empty());
     }
 
     #[test]

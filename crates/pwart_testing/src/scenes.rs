@@ -83,6 +83,7 @@ pub const ALL: &[Scene] = scenes![
     stroke_transformed,
     stroke_boxes,
     stroke_text,
+    stroke_fill,
     box_shadow,
     box_shadow_transformed,
     filter_blur,
@@ -1509,6 +1510,69 @@ fn stroke_text(c: &mut Canvas) {
         Point::new(15.0, 280.0),
         &Paint::solid(RED).with_stroke(dashes),
     );
+}
+
+/// Strokes that cover the inside as well. Text gets bolder from top to bottom.
+fn stroke_fill(c: &mut Canvas) {
+    let bold = |color: Color, width: f32| {
+        let stroke = Stroke::new(width).with_fill();
+        Paint::solid(color).with_stroke(stroke)
+    };
+    let word = shape(sans(), "Chữ đậm dần", 34.0);
+    for (row, width) in [0.0, 0.3, 1.0, 2.5].into_iter().enumerate() {
+        let origin = Point::new(12.0, 40.0 + 40.0 * row as f32);
+        c.draw_glyphs(&word.run, origin, &bold(BLUE, width));
+    }
+    c.with_save(|c| {
+        c.translate(300.0, 95.0);
+        c.rotate(-0.4);
+        c.scale(1.4, 0.8);
+        let origin = Point::new(-70.0, 0.0);
+        c.draw_glyphs(&word.run, origin, &bold(RED.with_alpha(0.5), 1.5));
+    });
+    // A hole that winds the other way, one that does not, and crossing lines.
+    let ring = |rule: FillRule, is_reversed: bool| {
+        let mut path = PathBuilder::new();
+        path.add_rect(Rect::from_ltrb(0.0, 0.0, 70.0, 70.0));
+        let mut corners = [(20.0, 20.0), (50.0, 20.0), (50.0, 50.0), (20.0, 50.0)];
+        if is_reversed {
+            corners.reverse();
+        }
+        path.move_to(Point::new(corners[0].0, corners[0].1));
+        for (x, y) in &corners[1..] {
+            path.line_to(Point::new(*x, *y));
+        }
+        path.close();
+        path.finish(rule)
+    };
+    let star = {
+        let mut path = PathBuilder::new();
+        for i in 0..5 {
+            let (sin, cos) = (i as f32 * 0.8 * std::f32::consts::PI).sin_cos();
+            let corner = Point::new(35.0 + 35.0 * sin, 35.0 - 35.0 * cos);
+            if i == 0 {
+                path.move_to(corner);
+            } else {
+                path.line_to(corner);
+            }
+        }
+        path.close();
+        path.finish(FillRule::EvenOdd)
+    };
+    let shapes = [
+        ring(FillRule::NonZero, true),
+        ring(FillRule::EvenOdd, false),
+        ring(FillRule::NonZero, false),
+        star,
+    ];
+    for (column, path) in shapes.iter().enumerate() {
+        c.with_save(|c| {
+            c.translate(20.0 + 95.0 * column as f32, 205.0);
+            c.clip_rect(Rect::from_ltrb(-8.0, -8.0, 78.0, 72.0));
+            c.draw_path(path, &bold(GREEN.with_alpha(0.6), 8.0));
+            c.draw_path(path, &Paint::solid(BLUE));
+        });
+    }
 }
 
 /// Nothing a browser would send: a check that the API suits other uses, too.

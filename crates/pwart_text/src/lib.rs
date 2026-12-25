@@ -8,6 +8,8 @@ mod bitmap;
 mod color;
 mod face;
 mod shape;
+mod smoothing;
 
 pub use face::{Axis, FontError, FontFace, FontMetrics};
 pub use shape::{Direction, ShapeOptions, ShapedText};
+pub use smoothing::macos_smoothing;
