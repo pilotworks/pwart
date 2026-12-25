@@ -1,10 +1,13 @@
-//! These tests need a GPU adapter.
+// These tests need a GPU adapter.
 
 use pwart_core::{
     Affine, AlphaType, Canvas, Color, FillRule, Filter, GlyphRun, Image, Paint, Path, PathBuilder,
     Picture, Pixmap, Point, PositionedGlyph, RRect, Rect, Shader,
 };
-use pwart_gpu::{Error, FrameStats, GpuContext, Offscreen, Renderer, RendererOptions, wgpu};
+use pwart_gpu::{
+    Error, FrameStats, OFFSCREEN_FORMAT, Offscreen, Renderer, RendererOptions,
+    hal::{Backend, TextureFormat},
+};
 use pwart_testing::{
     Tolerance, assert_images_match, difference, fonts, random_path, random_picture, scenes,
     strange_picture,
@@ -13,27 +16,26 @@ use pwart_testing::{
 const BLUE: Color = Color::new(0.0, 0.0, 1.0, 1.0);
 
 struct Gpu {
-    context: GpuContext,
-    renderer: Renderer,
+    backend: TestBackend,
+    renderer: Renderer<TestBackend>,
 }
 
 impl Gpu {
     fn new() -> Self {
-        let context = GpuContext::headless().unwrap();
+        let backend = backend();
         let options = RendererOptions {
-            target_format: Offscreen::FORMAT,
+            target_format: OFFSCREEN_FORMAT,
         };
-        let renderer = Renderer::new(&context.device, &context.queue, options).unwrap();
-        Self { context, renderer }
+        let renderer = Renderer::new(backend.clone(), options).unwrap();
+        Self { backend, renderer }
     }
 
     fn render(&mut self, picture: &Picture, width: u32, height: u32, clear: Color) -> Pixmap {
-        let GpuContext { device, queue, .. } = &self.context;
-        let target = Offscreen::new(device, width, height).unwrap();
+        let target = Offscreen::new(&self.backend, width, height).unwrap();
         self.renderer
-            .render(picture, target.view(), Some(clear))
+            .render(picture, target.texture(), Some(clear))
             .unwrap();
-        target.read(device, queue).unwrap()
+        target.read().unwrap()
     }
 }
 
@@ -61,32 +63,31 @@ fn clear_color_is_premultiplied() {
 #[test]
 fn without_clear_the_target_keeps_its_content() {
     let mut gpu = Gpu::new();
-    let GpuContext { device, queue, .. } = &gpu.context;
-    let target = Offscreen::new(device, 100, 50).unwrap();
+    let target = Offscreen::new(&gpu.backend, 100, 50).unwrap();
     let left = record(|c| c.draw_rect(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0), &Paint::fill(BLUE)));
     let mut render =
-        |picture: &Picture, clear| gpu.renderer.render(picture, target.view(), clear).unwrap();
+        |picture: &Picture, clear| gpu.renderer.render(picture, target.texture(), clear).unwrap();
     render(&record(|_| {}), Some(Color::WHITE));
     render(&left, None);
-    let image = target.read(device, queue).unwrap();
+    let image = target.read().unwrap();
     assert_eq!(image.pixel(10, 10), [0, 0, 255, 255]);
     assert_eq!(image.pixel(90, 10), [255, 255, 255, 255]);
 }
 
 #[test]
 fn srgb_target_is_rejected() {
-    let gpu = GpuContext::headless().unwrap();
+    let gpu = backend();
     let options = RendererOptions {
-        target_format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        target_format: TextureFormat::Rgba8UnormSrgb,
     };
-    let result = Renderer::new(&gpu.device, &gpu.queue, options);
+    let result = Renderer::new(gpu, options);
     assert!(matches!(result, Err(Error::SrgbTarget(_))));
 }
 
 #[test]
 fn empty_offscreen_is_rejected() {
-    let gpu = GpuContext::headless().unwrap();
-    let result = Offscreen::new(&gpu.device, 0, 10);
+    let gpu = backend();
+    let result = Offscreen::new(&gpu, 0, 10);
     assert!(matches!(result, Err(Error::InvalidSize { .. })));
 }
 
@@ -138,7 +139,7 @@ fn ten_thousand_rects_take_one_draw_call() {
 fn oversized_pictures_are_an_error_and_the_renderer_survives() {
     // Storage bindings are limited to 128 MiB by default, and a transform takes 48 bytes.
     let mut gpu = Gpu::new();
-    let limit = gpu.context.device.limits().max_storage_buffer_binding_size;
+    let limit = gpu.backend.capabilities().max_storage_buffer_size;
     let count = limit / 48 + 1;
     let paint = Paint::fill(BLUE);
     let unit = Rect::from_ltrb(0.0, 0.0, 1.0, 1.0);
@@ -148,8 +149,8 @@ fn oversized_pictures_are_an_error_and_the_renderer_survives() {
             c.draw_rect(unit, &paint);
         }
     });
-    let target = Offscreen::new(&gpu.context.device, 100, 50).unwrap();
-    let result = gpu.renderer.render(&huge, target.view(), None);
+    let target = Offscreen::new(&gpu.backend, 100, 50).unwrap();
+    let result = gpu.renderer.render(&huge, target.texture(), None);
     assert!(matches!(result, Err(Error::PictureTooLarge { .. })));
 
     let small = record(|c| c.draw_rect(unit, &paint));
@@ -400,7 +401,7 @@ fn atlas_neighbors_do_not_bleed() {
 fn a_failed_frame_does_not_leave_empty_masks_behind() {
     let mut gpu = Gpu::new();
     let path = square_path(20.0);
-    let max = gpu.context.device.limits().max_texture_dimension_2d;
+    let max = gpu.backend.capabilities().max_texture_size;
     let too_wide = Image::from_rgba8(
         max + 1,
         1,
@@ -414,8 +415,8 @@ fn a_failed_frame_does_not_leave_empty_masks_behind() {
             &Paint::new(Shader::image(too_wide.unwrap())),
         );
     });
-    let target = Offscreen::new(&gpu.context.device, 100, 50).unwrap();
-    let result = gpu.renderer.render(&bad, target.view(), None);
+    let target = Offscreen::new(&gpu.backend, 100, 50).unwrap();
+    let result = gpu.renderer.render(&bad, target.texture(), None);
     assert!(matches!(result, Err(Error::InvalidSize { .. })));
 
     let good = record(|c| c.draw_path(&path, &Paint::fill(BLUE)));
@@ -464,23 +465,35 @@ const CPU_GPU: Tolerance = Tolerance {
     outliers: 0,
 };
 
-/// Nothing that a picture consists of may live on the GPU only.
+/// The GPU is still busy with the first frames when the data of the next ones is
+/// written. None of them may see the data of another.
 #[test]
-fn everything_can_be_drawn_again_after_losing_the_device() {
-    let picture = scenes::find("card").unwrap().picture(Affine::IDENTITY);
-    let (width, height) = (scenes::WIDTH, scenes::HEIGHT);
-    let mut first = Gpu::new();
-    let before = first.render(&picture, width, height, Color::WHITE);
-    let target = Offscreen::new(&first.context.device, width, height).unwrap();
-    assert!(!first.context.is_lost());
-    first.context.device.destroy();
-    let _ = first.context.device.poll(wgpu::PollType::Poll);
-    assert!(first.context.is_lost());
-    // The host may notice only later. Until then, nothing may panic.
-    let _ = first
-        .renderer
-        .render(&picture, target.view(), Some(Color::WHITE));
-
-    let after = Gpu::new().render(&picture, width, height, Color::WHITE);
-    assert_images_match("lost", &before, &after, Tolerance::EXACT);
+fn frames_in_a_row_do_not_disturb_each_other() {
+    let mut gpu = Gpu::new();
+    let (width, height) = (1024, 1024);
+    let color = |i: usize| Color::new(i as f32 / 8.0, 1.0 - i as f32 / 8.0, 0.5, 1.0);
+    let frames: Vec<_> = (0..8)
+        .map(|i| {
+            let picture = record(|c| {
+                // Keeps the GPU busy for a while.
+                for _ in 0..200 {
+                    let area = Rect::from_ltrb(0.0, 0.0, 1024.0, 1024.0);
+                    c.draw_rect(area, &Paint::fill(color(i)));
+                }
+            });
+            let target = Offscreen::new(&gpu.backend, width, height).unwrap();
+            let clear = Some(Color::WHITE);
+            gpu.renderer.render(&picture, target.texture(), clear).unwrap();
+            target
+        })
+        .collect();
+    for (i, target) in frames.iter().enumerate() {
+        let expected = color(i).premultiplied().map(|v| (v * 255.0).round() as i32);
+        let image = target.read().unwrap();
+        for pixel in image.pixels() {
+            for (value, expected) in pixel.iter().zip(expected) {
+                assert!((i32::from(*value) - expected).abs() <= 1, "frame {i}: {pixel:?}");
+            }
+        }
+    }
 }

@@ -1,9 +1,10 @@
-//! GPU renderer. The only library crate allowed to use `wgpu` types.
+//! GPU renderer. Turns pictures into passes and draw calls for any graphics API that
+//! implements [`Backend`](pwart_hal::Backend). It does not know which ones exist.
+#![forbid(unsafe_code)]
 
 mod atlas;
 mod bounds;
 mod buffer;
-mod context;
 mod damage;
 mod error;
 mod filter_pipeline;
@@ -20,12 +21,11 @@ mod slots;
 mod tile_pipeline;
 mod tiles;
 
-pub use context::GpuContext;
 pub use error::Error;
-pub use offscreen::Offscreen;
+pub use offscreen::{OFFSCREEN_FORMAT, Offscreen};
+/// What a graphics API has to provide.
+pub use pwart_hal as hal;
 pub use renderer::{
     Clock, FrameStats, FrameTimes, RenderLimits, Renderer, RendererOptions, TileCache, TiledPicture,
 };
 pub use tiles::TileStats;
-/// Re-exported so hosts always use the same `wgpu` version as the renderer.
-pub use wgpu;

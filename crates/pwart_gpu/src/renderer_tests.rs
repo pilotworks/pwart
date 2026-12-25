@@ -1,0 +1,257 @@
+// Included once for every backend, by a module with a function `backend`.
+
+use pwart_core::{Affine, AlphaType, BlendMode, Canvas, Image, LayerPaint, Paint, Shader};
+use pwart_testing::{Tolerance, assert_images_match, random_picture, scenes};
+
+use super::*;
+use crate::{OFFSCREEN_FORMAT, Offscreen};
+
+#[test]
+fn batching_does_not_change_a_single_pixel() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: OFFSCREEN_FORMAT,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    let target = Offscreen::new(&gpu, 200, 150).unwrap();
+    let mut saved_draw_calls = 0;
+    for seed in 0..100 {
+        let picture = random_picture(seed, 200.0, 150.0, 80);
+        let mut draw = |merge| {
+            renderer.merge_batches = merge;
+            renderer
+                .render(&picture, target.texture(), Some(Color::WHITE))
+                .unwrap();
+            let image = target.read().unwrap();
+            (image, renderer.stats())
+        };
+        let (separate, separate_stats) = draw(false);
+        let (merged, merged_stats) = draw(true);
+        assert_eq!(separate_stats.draw_calls, separate_stats.instances);
+        assert_eq!(separate_stats.instances, merged_stats.instances);
+        saved_draw_calls += separate_stats.draw_calls - merged_stats.draw_calls;
+        let name = format!("batching-seed-{seed}");
+        assert_images_match(&name, &separate, &merged, Tolerance::EXACT);
+    }
+    assert!(saved_draw_calls > 0, "nothing was ever merged");
+}
+
+#[test]
+fn textures_live_as_long_as_their_image() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: OFFSCREEN_FORMAT,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    let target = Offscreen::new(&gpu, 8, 8).unwrap();
+    let area = Rect::from_ltrb(0.0, 0.0, 8.0, 8.0);
+
+    let image = Image::from_rgba8(300, 1, vec![255; 1200], AlphaType::Premultiplied).unwrap();
+    let mut canvas = Canvas::new(area);
+    canvas.draw_rect(area, &Paint::new(Shader::image(image)));
+    let picture = canvas.finish();
+    for _ in 0..2 {
+        renderer.render(&picture, target.texture(), None).unwrap();
+        assert_eq!(renderer.shape.cached_images(), 1);
+    }
+    drop(picture);
+    let empty = Canvas::new(area).finish();
+    renderer.render(&empty, target.texture(), None).unwrap();
+    assert_eq!(renderer.shape.cached_images(), 0);
+}
+
+/// Going through a layer must give the same pixels as reading the target.
+#[test]
+fn unreadable_targets_look_the_same() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: OFFSCREEN_FORMAT,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    let target = Offscreen::new(&gpu, scenes::WIDTH, scenes::HEIGHT).unwrap();
+    let picture = scenes::find("blend_groups")
+        .unwrap()
+        .picture(Affine::IDENTITY);
+    // Translucent, so the color of the target matters, too.
+    let clear = Some(Color::new(0.2, 0.5, 0.9, 0.5));
+    let mut draw = |allow| {
+        renderer.allow_target_copies = allow;
+        renderer.render(&picture, target.texture(), clear).unwrap();
+        assert_eq!(renderer.plan.avoids_reading_target(), !allow);
+        target.read().unwrap()
+    };
+    let (direct, indirect) = (draw(true), draw(false));
+    assert_images_match("unreadable", &direct, &indirect, Tolerance::EXACT);
+
+    let error = renderer.render(&picture, target.texture(), None);
+    assert!(matches!(error, Err(Error::TargetNotReadable)));
+}
+
+#[test]
+fn layers_share_textures_and_give_them_back() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: OFFSCREEN_FORMAT,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    let target = Offscreen::new(&gpu, 200, 200).unwrap();
+    let area = Rect::from_ltrb(0.0, 0.0, 200.0, 200.0);
+    let half = LayerPaint::new().with_alpha(0.5);
+    // Ten groups in a row. Each one has a group inside, which is finished
+    // before the next one begins.
+    let mut canvas = Canvas::new(area);
+    for i in 0..10 {
+        let rect = Rect::from_xywh(5.0 * i as f32, 10.0, 30.0, 30.0);
+        let paint = Paint::fill(Color::BLACK);
+        canvas.with_layer(None, &half, |c| {
+            c.draw_rect(rect, &paint);
+            c.with_layer(None, &half, |c| {
+                c.draw_rect(rect, &paint);
+                c.draw_rect(rect, &paint);
+            });
+        });
+    }
+    let picture = canvas.finish();
+    for _ in 0..3 {
+        renderer.render(&picture, target.texture(), None).unwrap();
+        // The outer ones are all read by the target. One more for the insides.
+        assert_eq!(renderer.shape.layer_textures(), 11);
+        assert_eq!(renderer.stats().passes, 21);
+    }
+    let empty = Canvas::new(area).finish();
+    for _ in 0..40 {
+        renderer.render(&empty, target.texture(), None).unwrap();
+    }
+    assert_eq!(renderer.shape.layer_textures(), 0);
+}
+
+/// Drawing layers in parts saves memory and changes no pixel.
+#[test]
+fn little_memory_is_enough_for_many_layers() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: OFFSCREEN_FORMAT,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    let target = Offscreen::new(&gpu, 256, 256).unwrap();
+    let limited = RenderLimits {
+        // Five textures of the size of the target.
+        layer_bytes: 5 * 256 * 256 * 4,
+        ..Default::default()
+    };
+    // A row of groups, some of them inside of others, that all cover everything.
+    let mut canvas = Canvas::new(Rect::default());
+    let half = LayerPaint::new().with_alpha(0.3);
+    let multiply = half.clone().with_blend(BlendMode::Multiply);
+    let draw = |c: &mut Canvas, i: usize| {
+        let color = [Color::BLACK, Color::WHITE, Color::new(1.0, 0.3, 0.1, 1.0)][i % 3];
+        for x in [0.0, 100.0] {
+            let rect = Rect::from_xywh(x, 5.0 * i as f32, 156.0, 200.0);
+            c.draw_rect(rect, &Paint::fill(color));
+        }
+    };
+    for i in 0..50 {
+        let paint = if i % 7 == 0 { &multiply } else { &half };
+        canvas.with_layer(None, paint, |c| {
+            draw(c, i);
+            for j in 0..i % 4 {
+                c.with_layer(None, &half, |c| draw(c, i + j));
+            }
+        });
+    }
+    let picture = canvas.finish();
+    for allow_target_copies in [true, false] {
+        renderer.allow_target_copies = allow_target_copies;
+        let mut draw = |limits| {
+            renderer.set_limits(limits);
+            let clear = Some(Color::new(0.2, 0.5, 0.9, 0.5));
+            renderer.render(&picture, target.texture(), clear).unwrap();
+            let image = target.read().unwrap();
+            (image, renderer.stats())
+        };
+        // Before the pool gets to know large textures.
+        let (little, little_stats) = draw(limited);
+        let (all, all_stats) = draw(RenderLimits::default());
+        assert_images_match("parts", &all, &little, Tolerance::EXACT);
+        assert_eq!(little_stats.refused, 0);
+        assert!(little_stats.passes > all_stats.passes);
+    }
+    let mut renderer = Renderer::new(
+        gpu.clone(),
+        RendererOptions {
+            target_format: OFFSCREEN_FORMAT,
+        },
+    )
+    .unwrap();
+    renderer.set_limits(limited);
+    renderer.render(&picture, target.texture(), None).unwrap();
+    // The pool may need a little more, because not every texture fits every layer.
+    let bytes = renderer.shape.layer_bytes();
+    assert!(bytes <= 2 * limited.layer_bytes, "{bytes} bytes");
+    renderer.set_limits(RenderLimits::default());
+    renderer.render(&picture, target.texture(), None).unwrap();
+    assert!(renderer.shape.layer_bytes() > 4 * limited.layer_bytes);
+}
+
+#[test]
+fn random_pictures_look_the_same_with_little_memory() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: OFFSCREEN_FORMAT,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    let target = Offscreen::new(&gpu, 200, 150).unwrap();
+    let (mut complete, mut split) = (0, 0);
+    for seed in 0..80 {
+        let picture = random_picture(seed, 200.0, 150.0, 100);
+        let mut draw = |layer_bytes| {
+            renderer.set_limits(RenderLimits {
+                layer_bytes,
+                ..Default::default()
+            });
+            let clear = Some(Color::WHITE);
+            renderer.render(&picture, target.texture(), clear).unwrap();
+            let image = target.read().unwrap();
+            (image, renderer.stats())
+        };
+        let (all, all_stats) = draw(1 << 30);
+        for layer_bytes in [300_000, 600_000, 1 << 20] {
+            let (little, stats) = draw(layer_bytes);
+            split += usize::from(stats.passes > all_stats.passes);
+            if stats.refused == 0 {
+                complete += 1;
+                let name = format!("memory-{seed}");
+                assert_images_match(&name, &all, &little, Tolerance::EXACT);
+            }
+        }
+    }
+    assert!(
+        complete > 80 && split > 10,
+        "{complete} complete, {split} split"
+    );
+}
+
+#[test]
+fn copies_of_the_target_split_passes() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: OFFSCREEN_FORMAT,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    let target = Offscreen::new(&gpu, 200, 200).unwrap();
+    let mut passes = |step: f32, blend| {
+        let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, 200.0, 200.0));
+        for i in 0..5 {
+            let rect = Rect::from_xywh(step * i as f32, 10.0, 20.0, 20.0);
+            canvas.draw_rect(rect, &Paint::fill(Color::BLACK).with_blend(blend));
+        }
+        renderer
+            .render(&canvas.finish(), target.texture(), None)
+            .unwrap();
+        renderer.stats().passes
+    };
+    assert_eq!(passes(10.0, BlendMode::Plus), 1);
+    // Apart from each other, one copy is enough.
+    assert_eq!(passes(30.0, BlendMode::Multiply), 2);
+    assert_eq!(passes(10.0, BlendMode::Multiply), 6);
+}

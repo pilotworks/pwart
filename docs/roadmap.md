@@ -4,7 +4,7 @@ Milestones are ordered by dependency and carry no dates. A milestone is done whe
 
 **Write by hand** items are the core algorithms, written in this repo instead of taken from a library. Reading for each milestone is in [learning](learning.md).
 
-**Current:** M1 to M8 are written and pass on macOS. Three things are open: CI has never run, because the repo has no remote yet; the first real use described after M4 has not happened; and nothing has run on iOS or Android, which is part of M8. M9 is next.
+**Current:** M1 to M8 are written and pass on macOS, on `wgpu` and on Metal. Three things are open: CI has never run, because the repo has no remote yet; the first real use described after M4 has not happened; and nothing has run on iOS or Android, which is part of M8. M9 is next.
 
 ## Platform support
 
@@ -123,6 +123,22 @@ A `font-rs`-style accumulation buffer sums signed areas, so it does not handle `
 
 **Open:** iOS and Android. Mobile GPUs render in tiles, so switching render targets and reading the backdrop cost much more than on desktop. Also not limited yet: how long the GPU takes for hostile pictures.
 
+## Backends
+
+Independent of the milestones, one at a time. The renderer reaches the GPU only through `pwart_hal`, and each graphics API has a crate that implements it.
+
+| Backend | Status |
+|---|---|
+| `wgpu` | Works. All tests on macOS |
+| Metal | Works. All tests on macOS, never run on iOS |
+| Vulkan | Reserved: `crates/pwart_vulkan` says what is needed |
+| Direct3D 12 | Reserved: `crates/pwart_d3d12` |
+| OpenGL | Reserved: `crates/pwart_gl`. Needs a renderer that can do without storage buffers |
+
+**Write by hand:** the backends, including memory management and barriers.
+
+**Done when:** all tests of `pwart_gpu` pass on it, with the same tolerances.
+
 ## M9. Paths in compute shaders
 
 - Split paths into tiles and compute coverage on the GPU.
@@ -141,7 +157,6 @@ Pick by interest, in no particular order:
 - Wide gamut and HDR.
 - User-written shaders, similar to SkSL.
 - Variable fonts, COLR color fonts (v0 and v1). Until then, fonts that only have COLR glyphs draw nothing or a plain outline.
-- A backend that calls Metal directly.
 - A C ABI, then bindings for languages such as Swift, Kotlin and JavaScript. Wait until the Rust API is stable, because every change would break all bindings.
 
 ## Deliberately postponed

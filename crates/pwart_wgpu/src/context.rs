@@ -1,31 +1,34 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
-use crate::Error;
+use crate::WgpuBackend;
 
 /// Convenience bundle for hosts that do not already own a device.
-pub struct GpuContext {
+pub struct WgpuContext {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     is_lost: Arc<AtomicBool>,
 }
 
-impl GpuContext {
+impl WgpuContext {
     /// Pass the window surface, if any, so the adapter is able to present to it.
     pub async fn new(
         instance: &wgpu::Instance,
         compatible_surface: Option<&wgpu::Surface<'_>>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ContextError> {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 compatible_surface,
                 ..Default::default()
             })
             .await
-            .map_err(Error::NoAdapter)?;
+            .map_err(ContextError::NoAdapter)?;
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("pwart device"),
@@ -34,7 +37,7 @@ impl GpuContext {
                 ..Default::default()
             })
             .await
-            .map_err(Error::NoDevice)?;
+            .map_err(ContextError::NoDevice)?;
         let is_lost = Arc::new(AtomicBool::new(false));
         let flag = is_lost.clone();
         device.set_device_lost_callback(move |_, _| flag.store(true, Ordering::Relaxed));
@@ -46,18 +49,40 @@ impl GpuContext {
         })
     }
 
-    /// True when the GPU stopped working for us, for example after a driver update or a
-    /// crash. Everything on it is gone.
-    ///
-    /// Make a new context and a new `Renderer`. Pictures, images and fonts stay valid,
-    /// because they never depend on the GPU, and so do tile caches.
-    pub fn is_lost(&self) -> bool {
-        self.is_lost.load(Ordering::Relaxed)
-    }
-
     /// Blocking constructor without a window, for tests and image export.
-    pub fn headless() -> Result<Self, Error> {
+    pub fn headless() -> Result<Self, ContextError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         pollster::block_on(Self::new(&instance, None))
+    }
+
+    /// Unlike `WgpuBackend::new`, this one notices when the device is lost.
+    pub fn backend(&self) -> WgpuBackend {
+        let is_lost = self.is_lost.clone();
+        let check = Arc::new(move || is_lost.load(Ordering::Relaxed));
+        WgpuBackend::with_loss_check(self.device.clone(), self.queue.clone(), check)
+    }
+}
+
+#[derive(Debug)]
+pub enum ContextError {
+    NoAdapter(wgpu::RequestAdapterError),
+    NoDevice(wgpu::RequestDeviceError),
+}
+
+impl fmt::Display for ContextError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoAdapter(e) => write!(f, "no usable GPU adapter: {e}"),
+            Self::NoDevice(e) => write!(f, "could not create the GPU device: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ContextError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NoAdapter(e) => Some(e),
+            Self::NoDevice(e) => Some(e),
+        }
     }
 }

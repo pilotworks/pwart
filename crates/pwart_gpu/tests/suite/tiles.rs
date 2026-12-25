@@ -1,11 +1,11 @@
-//! Tiles must look exactly like drawing directly. These tests need a GPU adapter.
+// Tiles must look exactly like drawing directly. These tests need a GPU adapter.
 
 use pwart_core::{
     Affine, BlendMode, Canvas, Color, Filter, LayerPaint, Op, Paint, Picture, Pixmap, Point, RRect,
     Rect,
 };
 use pwart_gpu::{
-    GpuContext, Offscreen, RenderLimits, Renderer, RendererOptions, TileCache, TiledPicture,
+    OFFSCREEN_FORMAT, Offscreen, RenderLimits, Renderer, RendererOptions, TileCache, TiledPicture,
 };
 use pwart_testing::{
     Random, Tolerance, assert_images_match, changed_picture, page::Page, picture_with_rect,
@@ -13,39 +13,37 @@ use pwart_testing::{
 };
 
 struct Gpu {
-    context: GpuContext,
-    renderer: Renderer,
+    backend: TestBackend,
+    renderer: Renderer<TestBackend>,
 }
 
 impl Gpu {
     fn new() -> Self {
-        let context = GpuContext::headless().unwrap();
+        let backend = backend();
         let options = RendererOptions {
-            target_format: Offscreen::FORMAT,
+            target_format: OFFSCREEN_FORMAT,
         };
-        let renderer = Renderer::new(&context.device, &context.queue, options).unwrap();
-        Self { context, renderer }
+        let renderer = Renderer::new(backend.clone(), options).unwrap();
+        Self { backend, renderer }
     }
 
     /// Draws the whole picture without tiles.
     fn direct(&mut self, picture: &Picture, width: u32, height: u32) -> Pixmap {
-        let GpuContext { device, queue, .. } = &self.context;
-        let target = Offscreen::new(device, width, height).unwrap();
+        let target = Offscreen::new(&self.backend, width, height).unwrap();
         let clear = Some(scenes::BACKGROUND);
-        self.renderer.render(picture, target.view(), clear).unwrap();
-        target.read(device, queue).unwrap()
+        self.renderer.render(picture, target.texture(), clear).unwrap();
+        target.read().unwrap()
     }
 
     /// What a window of the given size shows at a scroll position.
     fn tiled(
         &mut self,
-        cache: &mut TileCache,
+        cache: &mut TileCache<TestBackend>,
         picture: &Picture,
         (width, height): (u32, u32),
         (x, y): (i32, i32),
     ) -> Pixmap {
-        let GpuContext { device, queue, .. } = &self.context;
-        let target = Offscreen::new(device, width, height).unwrap();
+        let target = Offscreen::new(&self.backend, width, height).unwrap();
         let content = TiledPicture {
             picture,
             area: Rect::from_ltrb(0.0, 0.0, width as f32, height as f32),
@@ -56,9 +54,9 @@ impl Gpu {
         let clear = Some(Color::TRANSPARENT);
         let renderer = &mut self.renderer;
         renderer
-            .render_tiled(cache, &content, target.view(), clear)
+            .render_tiled(cache, &content, target.texture(), clear)
             .unwrap();
-        target.read(device, queue).unwrap()
+        target.read().unwrap()
     }
 }
 
@@ -177,8 +175,7 @@ fn only_the_given_area_is_changed() {
         &Paint::fill(Color::BLACK),
     );
     let picture = canvas.finish();
-    let GpuContext { device, queue, .. } = &gpu.context;
-    let target = Offscreen::new(device, 100, 60).unwrap();
+    let target = Offscreen::new(&gpu.backend, 100, 60).unwrap();
     let mut content = TiledPicture {
         picture: &picture,
         area: Rect::from_ltrb(10.0, 20.0, 50.0, 40.0),
@@ -187,11 +184,11 @@ fn only_the_given_area_is_changed() {
     };
     let mut cache = TileCache::new();
     let mut draw = |content: &TiledPicture<'_>| {
-        let (view, clear) = (target.view(), Some(Color::WHITE));
+        let (view, clear) = (target.texture(), Some(Color::WHITE));
         gpu.renderer
             .render_tiled(&mut cache, content, view, clear)
             .unwrap();
-        target.read(device, queue).unwrap()
+        target.read().unwrap()
     };
     let image = draw(&content);
     for y in 0..60 {

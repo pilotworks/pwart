@@ -2,13 +2,21 @@
 
 Each entry records the choice, the reasoning, the cost and when to revisit it. When a decision changes, edit the existing entry and add the date; do not delete the original reasoning.
 
-## D1. Use `wgpu` instead of calling Metal/Vulkan directly
+## D1. Draw through backends of our own, `wgpu` being one of them
 
-**Why:** one backend runs on many platforms, has good validation, and needs no `unsafe`. The part worth learning here is 2D algorithms, not swapchain management.
+**Before:** until M8, the renderer called `wgpu` directly. That runs on many platforms, but the abstraction was that of `wgpu`: pwart could not be used without it, and no other graphics API could be added.
 
-**Cost:** no access to platform-specific features such as Metal's programmable blending; the API changes between major versions.
+**Why a layer of our own:** a general-purpose library should fit into hosts that already use Metal, Vulkan or Direct3D, and work without a large dependency. Skia is built the same way.
 
-**Revisit when:** `wgpu` is measured to be a bottleneck, or as a separate branch for learning a low-level API.
+**Why keep `wgpu`:** it is the only way into browsers, and covers Windows, Linux and Android until they have backends of their own. In Skia, Dawn has this role.
+
+**Why Metal as well:** a layer with one implementation only fits that one. Metal showed what was missing, such as the rule that a write replaces the whole buffer. It also needs less CPU time, see [performance](performance.md#metal-compared-with-wgpu).
+
+**Why generics instead of trait objects:** no cost for calls, and each backend keeps its own types, so nothing has to be cast. The price is that `Renderer` has a type parameter, and that a program with two backends contains the renderer twice.
+
+**Cost:** backends that call an API directly need `unsafe`, and every feature of the renderer has to work in all of them. The tests run on every backend.
+
+**Revisit when:** something needs a feature that not all APIs have, such as reading the target in Metal (see [D16](#d16-copy-the-backdrop-instead-of-using-framebuffer-fetch)). Then `Capabilities` has to say so.
 
 **Versions:** as of 2026-12-25 the latest release on crates.io is `wgpu` 31.0.1. `winit` 0.31 is still in beta, so the viewer uses the stable 0.30 branch. Both use `raw-window-handle` 0.6; check this again when upgrading either one.
 
@@ -219,3 +227,15 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 **Cost:** a slow machine waits longer than intended, unless the host lowers the limit. A path of enormous detail that somebody really wants to see is refused, unless the host raises it.
 
 **Revisit when:** paths move to compute shaders in M9.
+
+## D25. Write shaders in WGSL and translate them
+
+**Considered:** a version of each shader for every API. The shape shader alone has 700 lines, and four copies of it would soon differ. Also a shading language of our own, like SkSL in Skia. That gives full control, but is a project of its own.
+
+**Why WGSL:** it exists already, is close to all the others, and `naga` translates it into the languages of Metal, Vulkan, Direct3D and OpenGL. `wgpu` uses `naga` as well, so both ways lead to nearly the same code.
+
+**When:** at run time, when the renderer is created. This keeps the build simple and costs a dependency on `naga` in every backend.
+
+**Checks are off:** `wgpu` makes every access to a buffer safe, because shaders from web pages are not to be trusted. Ours are part of the library and compute all indices from data that the renderer made, so the Metal backend leaves these checks out. The two backends therefore differ by one step in some pixels.
+
+**Revisit when:** startup is too slow, or `naga` too large for some host. The translation could then happen when pwart is built.

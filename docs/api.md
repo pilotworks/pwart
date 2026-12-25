@@ -238,15 +238,18 @@ let image = Image::from_rgba8(width, height, pixels, AlphaType::Unpremultiplied)
 ## Rendering
 
 ```rust
-// pwart_gpu: the host owns the device, so it can share it with its own rendering.
-let mut renderer = Renderer::new(&device, &queue, RendererOptions { target_format })?;
-renderer.render(&picture, &target_view, clear)?;
+// The host owns the device, so it can share it with its own rendering.
+let backend = WgpuBackend::new(device, queue);
+let backend = MetalBackend::new(device).unwrap(); // or this, on macOS and iOS
+
+let mut renderer = Renderer::new(backend, RendererOptions { target_format })?;
+renderer.render(&picture, &target, clear)?;
 
 // pwart_raster: no GPU required.
 let pixmap: Pixmap = pwart::raster::render(&picture, width, height, clear);
 ```
 
-`clear` is an `Option<Color>`; `None` keeps the target's previous contents (for the CPU renderer: transparent pixels). `Renderer::render` submits the work without waiting for the GPU, and returns an error without drawing when the picture does not fit in the device's buffer limits. `Renderer::stats` tells how many draw calls the last frame took. If `target_format` is an sRGB format, `Renderer::new` returns an error, see [D4](decisions.md#d4-blend-in-srgb-space). Give the target the usage `COPY_SRC` if you can: blend modes that read the target then work directly on it. Without it, the whole picture takes a detour through a layer, and if `clear` is `None` as well, `render` returns `Error::TargetNotReadable`.
+`clear` is an `Option<Color>`; `None` keeps the target's previous contents (for the CPU renderer: transparent pixels). `Renderer::render` submits the work without waiting for the GPU, and returns an error without drawing when the picture does not fit in the device's buffer limits. `Renderer::stats` tells how many draw calls the last frame took. If `target_format` is an sRGB format, `Renderer::new` returns an error, see [D4](decisions.md#d4-blend-in-srgb-space). Make the target copyable if you can (`COPY_SRC` in `wgpu`, not `framebufferOnly` in Metal): blend modes that read the target then work directly on it. Without it, the whole picture takes a detour through a layer, and if `clear` is `None` as well, `render` returns `Error::TargetNotReadable`.
 
 ### Scrolling and small changes
 
@@ -257,7 +260,7 @@ renderer.render_tiled(&mut cache, &TiledPicture {
     area: Rect::from_ltrb(0.0, 80.0, 800.0, 600.0), // where it shows on the target
     origin: Point::new(0.0, 80.0 - scroll_y),       // where its corner is
     background: Color::WHITE,
-}, &target_view, None)?;
+}, &target, None)?;
 ```
 
 Finished parts are kept on tiles, so scrolling draws only what comes into view. After a change, record the picture again and pass it in: the cache finds out by itself which pixels are different. Keep glyph runs, images and paths instead of making new ones, because clones are recognized at once and copies have to be compared.
@@ -277,11 +280,22 @@ Anyone can put a path on a web page that takes seconds, or a thousand blurred la
 
 ### Losing the device
 
-`GpuContext::is_lost` tells whether the GPU stopped working, for example after a driver update. Make a new `GpuContext` and a new `Renderer`, and go on with the same pictures and tile caches. Hosts with a device of their own have to register the callback of `wgpu` themselves, because there can be only one.
+`Backend::is_lost` tells whether the GPU stopped working, for example after a driver update. Make a new backend and a new `Renderer`, and go on with the same pictures and tile caches. With `wgpu`, this needs a `WgpuContext`: hosts with a device of their own have to register the callback of `wgpu` themselves, because there can be only one.
 
 ### Measuring
 
 `Renderer::start_profiling` takes a clock and makes `times` and `take_gpu_time` work. `stats` always counts. See [performance](performance.md).
+
+### Backends
+
+`Renderer<B>`, `TileCache<B>` and `Offscreen<B>` work with any `B` that implements `pwart::gpu::hal::Backend`. Pictures do not depend on it.
+
+| Backend | Feature | Platforms | Textures of the host |
+|---|---|---|---|
+| `pwart::backend::metal::MetalBackend` | `metal` | macOS, iOS | `MetalTexture::from(texture)` |
+| `pwart::backend::wgpu::WgpuBackend` | `wgpu` | all | `WgpuTexture::from(texture)` |
+
+Both features are on by default. Without `wgpu`, pwart does not depend on it at all. `WgpuContext` and `MetalBackend::system_default` make a device for hosts that have none. A `MetalBackend` and everything made with it stay on the thread that created them.
 
 ## Edge cases
 

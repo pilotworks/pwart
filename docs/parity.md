@@ -33,6 +33,18 @@ This table is the only place that records which features actually work.
 | Image decoding | `SkCodec` | ➖ | ➖ | |
 | PDF, SVG export | yes | ➖ | ➖ | |
 
+## Backends
+
+Every feature that is done works on both backends, because the renderer is the same.
+
+| Graphics API | Skia | pwart | Tested on |
+|---|---|---|---|
+| Metal | Graphite, Ganesh | ✅ `pwart_metal` | macOS |
+| WebGPU | Graphite, through Dawn | ✅ `pwart_wgpu` | macOS |
+| Vulkan | Graphite, Ganesh | ⬜ `pwart_vulkan` is reserved; works through `wgpu` | |
+| Direct3D 12 | Ganesh; Graphite through Dawn | ⬜ `pwart_d3d12` is reserved; works through `wgpu` | |
+| OpenGL | Ganesh | ⬜ `pwart_gl` is reserved | |
+
 ## Compared with the needs of CSS
 
 | CSS | API used | Status | Milestone |

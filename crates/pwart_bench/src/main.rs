@@ -1,6 +1,6 @@
 //! Measures how long frames take, on the CPU and on the GPU.
 //!
-//! `cargo run --release -p pwart_bench [-- <part of a name>]`
+//! `cargo run --release -p pwart_bench [-- <backend> [<part of a name>]]`
 
 mod pictures;
 mod report;
@@ -13,7 +13,11 @@ use std::{
 
 use pwart::{
     Color, Picture, Point, Rect,
-    gpu::{GpuContext, Offscreen, Renderer, RendererOptions, TileCache, TiledPicture, wgpu},
+    backend::wgpu::WgpuContext,
+    gpu::{
+        OFFSCREEN_FORMAT, Offscreen, Renderer, RendererOptions, TileCache, TiledPicture,
+        hal::Backend,
+    },
 };
 use report::{Measured, Report};
 
@@ -38,20 +42,19 @@ pub struct Frame {
     pub scroll: f32,
 }
 
-struct Bench {
-    gpu: GpuContext,
-    target: Offscreen,
-    renderer: Renderer,
+struct Bench<B: Backend> {
+    gpu: B,
+    target: Offscreen<B>,
+    renderer: Renderer<B>,
 }
 
-impl Bench {
-    fn new() -> Result<Self, Box<dyn Error>> {
-        let gpu = GpuContext::headless()?;
-        let target = Offscreen::new(&gpu.device, WIDTH, HEIGHT)?;
+impl<B: Backend> Bench<B> {
+    fn new(gpu: B) -> Result<Self, Box<dyn Error>> {
+        let target = Offscreen::new(&gpu, WIDTH, HEIGHT)?;
         let options = RendererOptions {
-            target_format: Offscreen::FORMAT,
+            target_format: OFFSCREEN_FORMAT,
         };
-        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, options)?;
+        let mut renderer = Renderer::new(gpu.clone(), options)?;
         renderer.start_profiling(clock);
         Ok(Self {
             gpu,
@@ -65,13 +68,13 @@ impl Bench {
     fn run(
         &mut self,
         mut next: impl FnMut(usize) -> Frame,
-        mut cache: Option<TileCache>,
+        mut cache: Option<TileCache<B>>,
     ) -> Result<Report, Box<dyn Error>> {
         let mut report = Report::default();
         for index in 0..WARM_UP + FRAMES {
             let Frame { picture, scroll } = next(index);
             let clear = Some(Color::WHITE);
-            let target = self.target.view();
+            let target = self.target.texture();
             match &mut cache {
                 None => self.renderer.render(&picture, target, clear)?,
                 Some(cache) => {
@@ -84,10 +87,7 @@ impl Bench {
                     self.renderer.render_tiled(cache, &content, target, clear)?;
                 }
             }
-            self.gpu.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })?;
+            self.gpu.wait();
             let measured = Measured {
                 times: self.renderer.times(),
                 gpu: self.renderer.take_gpu_time(),
@@ -102,17 +102,34 @@ impl Bench {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let filter = std::env::args().nth(1).unwrap_or_default();
-    let info = GpuContext::headless()?.adapter.get_info();
-    println!("{} ({:?}), {WIDTH} x {HEIGHT}", info.name, info.backend);
+    let mut args = std::env::args().skip(1);
+    let backend = args.next().unwrap_or_else(|| "wgpu".into());
+    let filter = args.next().unwrap_or_default();
+    println!("{backend}, {WIDTH} x {HEIGHT}");
+    match backend.as_str() {
+        "wgpu" => run_all(&filter, || Ok(WgpuContext::headless()?.backend())),
+        #[cfg(target_vendor = "apple")]
+        "metal" => run_all(&filter, || {
+            let backend = pwart::backend::metal::MetalBackend::system_default();
+            Ok(backend.ok_or("there is no GPU with Metal")?)
+        }),
+        _ => Err("unknown backend, expected metal or wgpu".into()),
+    }
+}
+
+fn run_all<B: Backend>(
+    filter: &str,
+    backend: impl Fn() -> Result<B, Box<dyn Error>>,
+) -> Result<(), Box<dyn Error>> {
     println!("median of {FRAMES} frames in ms, and the worst one\n");
     println!("{}", Report::HEADER);
     let direct = pictures::ALL.iter().map(|entry| (entry, false));
     let tiled = pictures::TILED.iter().map(|entry| (entry, true));
     for ((name, make), is_tiled) in direct.chain(tiled) {
-        if name.contains(&filter) {
-            // A new renderer each time, so that nothing is cached already.
-            let report = Bench::new()?.run(make(), is_tiled.then(TileCache::new))?;
+        if name.contains(filter) {
+            // A new device each time, so that nothing is cached already.
+            let bench = Bench::new(backend()?);
+            let report = bench?.run(make(), is_tiled.then(TileCache::new))?;
             println!("{}", report.row(name));
         }
     }

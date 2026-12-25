@@ -5,7 +5,10 @@ use std::time::{Duration, Instant};
 
 use pwart::{
     Picture, Point, Rect,
-    gpu::{Error, Renderer, TileCache, TiledPicture, wgpu},
+    gpu::{
+        Error, Renderer, TileCache, TiledPicture,
+        hal::{Backend, Texture},
+    },
 };
 use pwart_testing::{
     page::{PAGE_WIDTH, Page},
@@ -21,7 +24,6 @@ const STEP: f32 = 40.0;
 pub struct ScrollingPage {
     page: Page,
     picture: Picture,
-    cache: TileCache,
     /// Pixels above the window.
     scroll: f32,
     next_blink: Instant,
@@ -49,7 +51,6 @@ impl ScrollingPage {
         Self {
             picture: page.picture(),
             page,
-            cache: TileCache::new(),
             scroll: 0.0,
             next_blink: Instant::now() + BLINK,
             test: test.map(|length| ScrollTest {
@@ -81,11 +82,13 @@ impl ScrollingPage {
         self.picture = self.page.picture();
     }
 
-    pub fn draw(&mut self, renderer: &mut Renderer, view: &wgpu::TextureView) -> Result<(), Error> {
-        let size = (
-            view.texture().width() as f32,
-            view.texture().height() as f32,
-        );
+    pub fn draw<B: Backend>(
+        &mut self,
+        renderer: &mut Renderer<B>,
+        cache: &mut TileCache<B>,
+        target: &B::Texture,
+    ) -> Result<(), Error> {
+        let size = (target.width() as f32, target.height() as f32);
         let scale = size.0 / PAGE_WIDTH;
         if self.page.scale != scale {
             self.scroll *= scale / self.page.scale;
@@ -104,7 +107,7 @@ impl ScrollingPage {
             background: BACKGROUND,
         };
         let started = Instant::now();
-        renderer.render_tiled(&mut self.cache, &content, view, Some(BACKGROUND))?;
+        renderer.render_tiled(cache, &content, target, Some(BACKGROUND))?;
         if let Some(test) = &mut self.test {
             test.work.push(started.elapsed());
             test.size = size;

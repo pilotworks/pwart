@@ -12,18 +12,28 @@ publish = false
 pwart = { path = "crates/pwart" }
 pwart_core = { path = "crates/pwart_core" }
 pwart_gpu = { path = "crates/pwart_gpu" }
+pwart_hal = { path = "crates/pwart_hal" }
+pwart_metal = { path = "crates/pwart_metal" }
 pwart_raster = { path = "crates/pwart_raster" }
 pwart_testing = { path = "crates/pwart_testing" }
 pwart_text = { path = "crates/pwart_text" }
+pwart_wgpu = { path = "crates/pwart_wgpu" }
 
 bytemuck = { version = "1.25", features = ["derive"] }
 # Loads fontconfig at run time, so building on Linux does not need it.
 fontique = { version = "0.14", features = ["fontconfig-dlopen"] }
 font-test-data = "0.10"
 harfrust = "0.16"
+naga = { version = "31.0.1", features = ["msl-out", "wgsl-in"] }
+objc2 = "0.6.5"
+objc2-core-foundation = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-metal = "0.3.2"
+objc2-quartz-core = "0.3.2"
 png = "0.18"
 pollster = "1.0"
 tiny-skia = "0.12"
+raw-window-metal = "1.1.0"
 ttf-noto-sans = "0.1"
 wgpu = "31.0.1"
 winit = "0.30.13"

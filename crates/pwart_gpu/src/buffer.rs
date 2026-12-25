@@ -1,38 +1,40 @@
+use pwart_hal::{Backend, BufferUsage};
+
 use crate::Error;
 
 /// GPU buffer that grows to fit its contents and is reused between frames.
-pub(crate) struct GrowBuffer {
+pub(crate) struct GrowBuffer<B: Backend> {
     label: &'static str,
-    usage: wgpu::BufferUsages,
+    usage: BufferUsage,
+    size: u64,
     max_size: u64,
-    buffer: wgpu::Buffer,
+    buffer: B::Buffer,
 }
 
-impl GrowBuffer {
+impl<B: Backend> GrowBuffer<B> {
     const INITIAL_SIZE: u64 = 4096;
 
-    pub fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages) -> Self {
-        let limits = device.limits();
-        let mut max_size = limits.max_buffer_size;
-        if usage.contains(wgpu::BufferUsages::STORAGE) {
-            max_size = max_size.min(limits.max_storage_buffer_binding_size);
-        }
-        let usage = usage | wgpu::BufferUsages::COPY_DST;
+    pub fn new(gpu: &B, label: &'static str, usage: BufferUsage) -> Self {
+        let limits = gpu.capabilities();
         Self {
             label,
             usage,
-            max_size,
-            buffer: create(device, label, usage, Self::INITIAL_SIZE),
+            size: Self::INITIAL_SIZE,
+            max_size: match usage {
+                BufferUsage::Storage => limits.max_storage_buffer_size,
+                BufferUsage::Uniform | BufferUsage::Vertex => limits.max_buffer_size,
+            },
+            buffer: gpu.create_buffer(label, usage, Self::INITIAL_SIZE),
         }
     }
 
-    pub fn buffer(&self) -> &wgpu::Buffer {
+    pub fn buffer(&self) -> &B::Buffer {
         &self.buffer
     }
 
     /// Makes room for `size` bytes. Returns true when the buffer was replaced,
     /// which invalidates every bind group using it.
-    pub fn reserve(&mut self, device: &wgpu::Device, size: usize) -> Result<bool, Error> {
+    pub fn reserve(&mut self, gpu: &B, size: usize) -> Result<bool, Error> {
         let size = size as u64;
         if size > self.max_size {
             return Err(Error::PictureTooLarge {
@@ -41,25 +43,16 @@ impl GrowBuffer {
                 max: self.max_size,
             });
         }
-        if size <= self.buffer.size() {
+        if size <= self.size {
             return Ok(false);
         }
-        let new_size = size.next_power_of_two().min(self.max_size);
-        self.buffer = create(device, self.label, self.usage, new_size);
+        self.size = size.next_power_of_two().min(self.max_size);
+        self.buffer = gpu.create_buffer(self.label, self.usage, self.size);
         Ok(true)
     }
-}
 
-fn create(
-    device: &wgpu::Device,
-    label: &str,
-    usage: wgpu::BufferUsages,
-    size: u64,
-) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size,
-        usage,
-        mapped_at_creation: false,
-    })
+    /// Replaces the content. There must be room for it.
+    pub fn write(&self, gpu: &B, data: &[u8]) {
+        gpu.write_buffer(&self.buffer, data);
+    }
 }

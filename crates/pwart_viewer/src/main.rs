@@ -2,16 +2,18 @@
 
 mod export;
 mod scrolling;
+mod surface;
 mod system_text;
 mod window;
 
 use std::{error::Error, path::PathBuf, process::ExitCode, time::Duration};
 
-use pwart::{Affine, Picture};
+use pwart::{Affine, Picture, backend::wgpu::WgpuContext};
 use pwart_testing::scenes;
 
 const USAGE: &str = "usage: pwart_viewer [scene | --text <text>] [--png <path> [--cpu]]
-       pwart_viewer page [--scroll-test <seconds>]";
+       pwart_viewer page [--scroll-test <seconds>] [--backend <name>]\n\
+                     backends: metal, wgpu";
 
 /// What to show.
 pub enum Content {
@@ -45,6 +47,24 @@ struct Args {
     content: Content,
     png: Option<PathBuf>,
     cpu: bool,
+    backend: BackendName,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BackendName {
+    #[cfg(target_os = "macos")]
+    Metal,
+    Wgpu,
+}
+
+impl Default for BackendName {
+    /// Metal where it exists.
+    fn default() -> Self {
+        #[cfg(target_os = "macos")]
+        return Self::Metal;
+        #[cfg(not(target_os = "macos"))]
+        return Self::Wgpu;
+    }
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -52,11 +72,20 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         content: Content::Scene(0),
         png: None,
         cpu: false,
+        backend: BackendName::default(),
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--png" => parsed.png = Some(args.next().ok_or("--png needs a path")?.into()),
             "--cpu" => parsed.cpu = true,
+            "--backend" => {
+                parsed.backend = match args.next().as_deref() {
+                    #[cfg(target_os = "macos")]
+                    Some("metal") => BackendName::Metal,
+                    Some("wgpu") => BackendName::Wgpu,
+                    _ => return Err("--backend needs the name of a backend".into()),
+                }
+            }
             "--text" => {
                 let text = args.next().ok_or("--text needs a text")?;
                 parsed.content = Content::Text(system_text::Paragraph::new(&text));
@@ -96,13 +125,33 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result: Result<(), Box<dyn Error>> = match &args.png {
-        Some(path) => export::run(&args.content, path, args.cpu),
-        None => window::run(args.content),
-    };
+    let result = run(args);
     if let Err(e) = result {
         eprintln!("error: {e}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+fn run(args: Args) -> Result<(), Box<dyn Error>> {
+    let Args {
+        content,
+        png,
+        cpu,
+        backend,
+    } = args;
+    let Some(path) = png else {
+        return match backend {
+            #[cfg(target_os = "macos")]
+            BackendName::Metal => window::run::<surface::metal::MetalSurface>(content),
+            BackendName::Wgpu => window::run::<surface::wgpu::WgpuSurface>(content),
+        };
+    };
+    let pixmap = match backend {
+        _ if cpu => export::on_cpu(&content),
+        #[cfg(target_os = "macos")]
+        BackendName::Metal => export::on_gpu(&surface::metal::backend()?, &content)?,
+        BackendName::Wgpu => export::on_gpu(&WgpuContext::headless()?.backend(), &content)?,
+    };
+    export::write(&pixmap, &path)
 }

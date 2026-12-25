@@ -1,11 +1,11 @@
 use std::fmt;
 
+use pwart_hal::{BackendError, TextureFormat};
+
 #[derive(Debug)]
 pub enum Error {
-    NoAdapter(wgpu::RequestAdapterError),
-    NoDevice(wgpu::RequestDeviceError),
     /// sRGB formats make the hardware blend in linear space, unlike CSS (D4).
-    SrgbTarget(wgpu::TextureFormat),
+    SrgbTarget(TextureFormat),
     InvalidSize {
         width: u32,
         height: u32,
@@ -17,18 +17,23 @@ pub enum Error {
         size: u64,
         max: u64,
     },
-    /// A blend mode needs to read the target, but its texture lacks
-    /// `TextureUsages::COPY_SRC`. Add that, or pass a clear color.
+    /// A blend mode needs to read the target, but its texture cannot be copied. Allow
+    /// that when creating it, or pass a clear color.
     TargetNotReadable,
-    /// Reading pixels back from the GPU failed.
-    Readback(String),
+    /// Pixels read back from the GPU do not have the right size.
+    UnexpectedReadback,
+    Backend(BackendError),
+}
+
+impl From<BackendError> for Error {
+    fn from(error: BackendError) -> Self {
+        Self::Backend(error)
+    }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoAdapter(e) => write!(f, "no usable GPU adapter: {e}"),
-            Self::NoDevice(e) => write!(f, "could not create the GPU device: {e}"),
             Self::SrgbTarget(format) => {
                 write!(f, "target format {format:?} is sRGB, use a Unorm format")
             }
@@ -43,9 +48,10 @@ impl fmt::Display for Error {
             }
             Self::TargetNotReadable => write!(
                 f,
-                "blending needs a target with COPY_SRC usage, or a clear color"
+                "blending needs a target that can be copied, or a clear color"
             ),
-            Self::Readback(e) => write!(f, "GPU readback failed: {e}"),
+            Self::UnexpectedReadback => write!(f, "GPU readback has the wrong size"),
+            Self::Backend(e) => write!(f, "the graphics API reported: {e}"),
         }
     }
 }
@@ -53,8 +59,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NoAdapter(e) => Some(e),
-            Self::NoDevice(e) => Some(e),
+            Self::Backend(e) => Some(e),
             _ => None,
         }
     }

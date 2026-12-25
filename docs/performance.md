@@ -5,12 +5,12 @@ What was measured, what it led to, and what is still slow. Numbers without a dat
 ## Measuring
 
 ```bash
-cargo run --release -p pwart_bench                     # everything, about 30 seconds
-cargo run --release -p pwart_bench -- "long page"      # only names that contain this
+cargo run --release -p pwart_bench -- metal            # everything, about 30 seconds; or wgpu
+cargo run --release -p pwart_bench -- metal "long page" # only names that contain this
 cargo run --release -p pwart_viewer -- --scroll-test 8 # scrolls in a real window
 ```
 
-- `Renderer::start_profiling` measures the CPU time of each step. The host passes in a clock, because there is none that works on every platform. If the device has `TIMESTAMP_QUERY`, the GPU notes when each pass begins and ends.
+- `Renderer::start_profiling` measures the CPU time of each step. The host passes in a clock, because there is none that works on every platform. The backend tells how long the GPU was busy, if the device can measure that.
 - `FrameStats` counts draw calls, passes, new masks and bytes sent to the GPU. These do not vary between runs.
 - The benchmark waits for each frame, so the GPU runs at a low clock rate. Real frames in a row are faster.
 - **Compare two versions by running them in turns.** Other programs easily double all times, and a comparison with numbers from an hour ago says nothing. A shader change that doubled the cost of text was only found this way.
@@ -45,6 +45,22 @@ A few rows got slower on the CPU: 10,000 visible rects now each get their bounds
 **Scrolling in a window** of 3024 x 1800 pixels at 120 Hz, the page with 1000 cards, 40 pixels per frame, three runs of 6 seconds: 119.2, 119.5 and 120.0 frames per second. 3, 4 and 0 of about 670 frames were late. The CPU took 0.26 ms for most frames and at most 5 ms, so the late ones may be due to other programs; this was not examined.
 
 **Strokes and hostile paths.** The most expensive glyph with a stroke wider than itself went from 96 to 10 ms, and the most expensive curve without dashes in 100 random pictures from 31 to 7.5 ms. The masks did not change by a single bit.
+
+## Metal compared with `wgpu`
+
+Same machine, 25 December 2026. "M8" is commit `ee0e7ab`, where the renderer still called `wgpu` directly. The others are the commit that adds this section. Three runs of each in turns, of which the fastest counts. Other programs kept the machine very busy, so only compare numbers within a row. Milliseconds per frame.
+
+| Picture | Upload and encode: M8 | `wgpu` | Metal | GPU: M8 | `wgpu` | Metal |
+|---|--:|--:|--:|--:|--:|--:|
+| Long page, scrolling without tiles | 0.40 | 0.41 | 0.10 | 6.23 | 5.81 | 5.75 |
+| Long page on tiles, everything changed | 0.52 | 0.51 | 0.10 | 7.79 | 7.31 | 7.18 |
+| 10,000 rects | 0.48 | 0.51 | 0.10 | 3.39 | 3.09 | 3.29 |
+| Screen full of text | 0.40 | 0.40 | 0.09 | 2.71 | 2.51 | 2.52 |
+| Blur of the whole screen, sigma 8 px | 0.39 | 0.46 | 0.12 | 10.98 | 10.92 | 11.30 |
+| 20 layers as large as the screen | 1.03 | 1.10 | 0.24 | 19.91 | 19.88 | 19.37 |
+| 50 overlapping rects with `Multiply` | 2.74 | 2.44 | 0.94 | 11.15 | 10.55 | 10.92 |
+
+The layer of our own costs nothing that can be measured. Handing work to Metal directly takes a quarter to a third of the CPU time, because `wgpu` checks every call and tracks the state of every resource. The GPU does the same work either way.
 
 ## What made the difference
 

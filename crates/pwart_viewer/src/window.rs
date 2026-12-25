@@ -2,10 +2,7 @@ use std::{error::Error, sync::Arc, time::Instant};
 
 use pwart::{
     Affine,
-    gpu::{
-        GpuContext, Renderer, RendererOptions,
-        wgpu::{self, CurrentSurfaceTexture},
-    },
+    gpu::{Renderer, RendererOptions, TileCache, hal::Texture},
 };
 use pwart_testing::scenes;
 use winit::{
@@ -17,11 +14,14 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use crate::Content;
+use crate::{
+    Content,
+    surface::{NextFrame, Surface},
+};
 
-pub fn run(content: Content) -> Result<(), Box<dyn Error>> {
+pub fn run<S: Surface>(content: Content) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
-    let mut app = App {
+    let mut app = App::<S> {
         content,
         state: None,
         error: None,
@@ -30,21 +30,21 @@ pub fn run(content: Content) -> Result<(), Box<dyn Error>> {
     app.error.map_or(Ok(()), Err)
 }
 
-struct App {
+struct App<S: Surface> {
     content: Content,
-    state: Option<WindowState>,
+    state: Option<WindowState<S>>,
     /// `ApplicationHandler` callbacks cannot return errors, so keep it for `run`.
     error: Option<Box<dyn Error>>,
 }
 
-impl App {
+impl<S: Surface> App<S> {
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: Box<dyn Error>) {
         self.error = Some(error);
         event_loop.exit();
     }
 }
 
-impl ApplicationHandler for App {
+impl<S: Surface> ApplicationHandler for App<S> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_some() {
             return;
@@ -136,57 +136,29 @@ impl ApplicationHandler for App {
     }
 }
 
-struct WindowState {
+struct WindowState<S: Surface> {
     window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    gpu: GpuContext,
-    renderer: Renderer,
+    surface: S,
+    renderer: Renderer<S::Backend>,
+    /// For the page.
+    cache: TileCache<S::Backend>,
 }
 
-impl WindowState {
+impl<S: Surface> WindowState<S> {
     fn new(event_loop: &ActiveEventLoop, size: LogicalSize<u32>) -> Result<Self, Box<dyn Error>> {
         let attributes = Window::default_attributes().with_inner_size(size);
         let window = Arc::new(event_loop.create_window(attributes)?);
-
-        let display = Box::new(event_loop.owned_display_handle());
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(display));
-        let surface = instance.create_surface(window.clone())?;
-        let gpu = pollster::block_on(GpuContext::new(&instance, Some(&surface)))?;
-
-        let size = window.inner_size();
-        let mut config = surface
-            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
-            .ok_or("the adapter cannot present to this window")?;
-        // The default is often an sRGB format, which would blend in linear space (D4).
-        config.format = surface
-            .get_capabilities(&gpu.adapter)
-            .formats
-            .into_iter()
-            .find(|f| {
-                matches!(
-                    f,
-                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
-                )
-            })
-            .ok_or("the window supports no 8-bit Unorm format")?;
-        // Speeds up blend modes that read what is below, where it is supported.
-        let copyable = wgpu::TextureUsages::COPY_SRC;
-        config.usage |= surface.get_capabilities(&gpu.adapter).usages & copyable;
-        surface.configure(&gpu.device, &config);
-
+        let surface = S::new(event_loop, window.clone())?;
         let options = RendererOptions {
-            target_format: config.format,
+            target_format: surface.format(),
         };
-        let renderer = Renderer::new(&gpu.device, &gpu.queue, options)?;
+        let renderer = Renderer::new(surface.backend(), options)?;
         window.request_redraw();
         Ok(Self {
             window,
             surface,
-            config,
-            gpu,
             renderer,
+            cache: TileCache::new(),
         })
     }
 
@@ -197,51 +169,36 @@ impl WindowState {
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
-        // A minimized window can report a zero size, which cannot be configured.
+        // A minimized window can report a zero size, which cannot be drawn.
         if size.width == 0 || size.height == 0 {
             return;
         }
-        self.config.width = size.width;
-        self.config.height = size.height;
-        self.surface.configure(&self.gpu.device, &self.config);
+        self.surface.resize(size);
         self.window.request_redraw();
     }
 
     fn draw(&mut self, content: &mut Content) -> Result<(), Box<dyn Error>> {
-        let frame = match self.surface.get_current_texture() {
-            CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
-                frame
-            }
-            CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.gpu.device, &self.config);
+        let (frame, target) = match self.surface.begin_frame()? {
+            NextFrame::Ready(frame, target) => (frame, target),
+            NextFrame::Retry => {
                 self.window.request_redraw();
                 return Ok(());
             }
-            CurrentSurfaceTexture::Timeout => {
-                self.window.request_redraw();
-                return Ok(());
-            }
-            // The system asks for a redraw once the window is visible again.
-            CurrentSurfaceTexture::Occluded => return Ok(()),
-            CurrentSurfaceTexture::Lost => return Err("the window surface was lost".into()),
-            CurrentSurfaceTexture::Validation => {
-                return Err("validation error while acquiring the frame".into());
-            }
+            NextFrame::Hidden => return Ok(()),
         };
-        let view = frame.texture.create_view(&Default::default());
         if let Content::Page(page) = content {
-            page.draw(&mut self.renderer, &view)?;
+            page.draw(&mut self.renderer, &mut self.cache, &target)?;
         } else {
             // Fit the scene to the window, keeping its proportions. The window size is
             // in physical pixels, so this includes the DPI scale.
-            let scale = (self.config.width as f32 / scenes::WIDTH as f32)
-                .min(self.config.height as f32 / scenes::HEIGHT as f32);
+            let scale = (target.width() as f32 / scenes::WIDTH as f32)
+                .min(target.height() as f32 / scenes::HEIGHT as f32);
             let picture = content.picture(Affine::scale(scale, scale));
             self.renderer
-                .render(&picture, &view, Some(scenes::BACKGROUND))?;
+                .render(&picture, &target, Some(scenes::BACKGROUND))?;
         }
         self.window.pre_present_notify();
-        self.gpu.queue.present(frame);
+        self.surface.present(frame);
         Ok(())
     }
 }

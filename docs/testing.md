@@ -7,7 +7,7 @@ Unit tests, CPU vs GPU comparison and randomized tests exist. Random and hostile
 | Layer | Catches | Needs a GPU |
 |---|---|---|
 | Unit tests | Geometry, flattening, batching, atlas packing | No |
-| CPU vs GPU comparison | Shader bugs, draw order, coordinates | Yes |
+| CPU vs GPU comparison, on every backend | Shader bugs, draw order, coordinates | Yes |
 | Reference image comparison | Unintended changes over time | Depends |
 | Comparison with an independent source | Misread semantics, CPU and GPU both wrong | No |
 | Randomized tests, fuzzing | Panics, infinite loops, broken invariants | No |
@@ -28,7 +28,7 @@ Different GPUs give results that differ by a few units, so do not compare for ex
 - The default tolerance between CPU and GPU is 2 per channel with no exceptions, based on the measurements below. A scene that needs more declares it individually, with a reason.
 - On failure, three images are saved in `target/image-failures`: expected, actual, and the amplified difference.
 
-On the same GPU, two ways of rendering the same `Picture` (with or without batching, with or without a cache) must match **exactly**.
+On the same GPU and backend, two ways of rendering the same `Picture` (with or without batching, with or without a cache) must match **exactly**.
 
 ## Measured accuracy
 
@@ -40,6 +40,7 @@ Measured for M8 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --w
 | CPU vs GPU, 100 random pictures, and once 1000 | at most 4 per channel; 45 pixels of 30 million were off by more than 2 |
 | Box shadows vs a blur at four times the resolution, 4 shapes and 3 sizes | at most 0.0101; CSS allows 0.05 |
 | Blurs vs the two-dimensional definition, 3 sizes | less than 0.008 |
+| Metal vs `wgpu` on the same GPU, 57 scenes and 100 random pictures | 128 identical, 28 differ by 1, one by 2 in a single pixel |
 | With vs without batching, 100 random pictures | identical |
 | On tiles vs directly, all scenes | identical |
 | Tiles after random changes and scrolling vs new tiles, 144 frames, and once 720 | identical |
@@ -88,6 +89,14 @@ Where a color jumps, such as hard gradient stops or nearest sampling, rounding d
 ## Fuzzing
 
 Use `cargo-fuzz` for `PathBuilder` → fill/stroke, `Canvas` command sequences, and font data. Fonts from the web are untrusted data. Every crash found becomes a regular test.
+
+## Backends
+
+The tests of the renderer are in `crates/pwart_gpu/tests/suite`, without naming a graphics API. `tests/wgpu.rs` and `tests/metal.rs` include them, and so should every new backend. On macOS, check the use of Metal itself with:
+
+```bash
+MTL_DEBUG_LAYER=1 cargo test -p pwart_gpu --test metal
+```
 
 ## Debugging the GPU
 

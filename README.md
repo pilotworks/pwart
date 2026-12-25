@@ -1,6 +1,6 @@
 # pwart
 
-A general-purpose, cross-platform 2D graphics library that runs on the GPU, written in Rust. It follows Skia's architecture: Canvas API, paths, paints, text, layers and filters.
+A general-purpose, cross-platform 2D graphics library that runs on the GPU, written in Rust. It follows Skia's architecture: Canvas API, paths, paints, text, layers and filters, on top of exchangeable backends for each graphics API.
 
 It is meant for anything that draws in 2D: app UIs, editors, charts, 2D games, browsers. A custom browser is the first user and helps decide what gets built first, but the library knows nothing about HTML or CSS.
 
@@ -19,7 +19,7 @@ It is meant for anything that draws in 2D: app UIs, editors, charts, 2D games, b
 - API compatibility with Skia, or matching it pixel for pixel.
 - HTML, CSS, layout and line breaking. The host application does that and sends drawing commands down.
 - PDF or SVG export, image and video decoding. The host provides decoded pixels. The PNGs inside emoji fonts are the one exception.
-- 3D rendering. A host can draw 3D with `wgpu` on the same device and use pwart for the 2D on top.
+- 3D rendering. A host can draw 3D with Metal or `wgpu` on the same device and use pwart for the 2D on top.
 
 ## Architecture at a glance
 
@@ -31,19 +31,24 @@ Canvas ──records──> Picture (immutable display list)
        GPU renderer         CPU renderer
        (product)            (reference)
               │
-   resolve clips/transforms → split passes → batch → wgpu → Metal/Vulkan/D3D12
+   resolve clips/transforms → split passes → batch → Backend
+                                                        │
+                        ┌──────────┬──────────┬─────────┴─┬──────────┐
+                        ↓          ↓          ↓           ↓          ↓
+                      Metal      wgpu      Vulkan       D3D12     OpenGL
+                     (works)    (works)  (reserved)  (reserved)  (reserved)
 ```
 
 ## Platforms
 
 | Platform | Graphics API | Status |
 |---|---|---|
-| macOS | Metal | Development platform |
-| Linux | Vulkan | Untested |
-| Windows | D3D12, Vulkan | Untested |
-| Web | WebGPU | The library compiles for `wasm32`; never run |
-| iOS | Metal | Untested |
-| Android | Vulkan | Untested |
+| macOS | Metal directly, or through `wgpu` | Development platform |
+| Linux | Vulkan through `wgpu` | Untested |
+| Windows | D3D12 or Vulkan through `wgpu` | Untested |
+| Web | WebGPU through `wgpu` | The library compiles for `wasm32`; never run |
+| iOS | Metal directly, or through `wgpu` | Untested |
+| Android | Vulkan through `wgpu` | Untested |
 
 The [roadmap](docs/roadmap.md#platform-support) says when each one gets verified. WebGL2 is not supported, see [D9](docs/decisions.md#d9-data-in-tables-instances-hold-only-indices).
 

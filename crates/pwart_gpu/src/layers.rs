@@ -1,3 +1,5 @@
+use pwart_hal::{Backend, Texture, TextureDescriptor, TextureFormat};
+
 use crate::{images::create_texture_bind_group, plan::DEFAULT_LAYER_BYTES};
 
 /// Textures are rounded up to multiples of this, so that layers of similar size
@@ -15,9 +17,8 @@ pub(crate) fn texture_size(width: u32, height: u32, max: u32) -> (u32, u32) {
 
 /// Textures that layers are drawn into, and filtered in. Reused within and between
 /// frames.
-#[derive(Default)]
-pub(crate) struct LayerPool {
-    textures: Vec<LayerTexture>,
+pub(crate) struct LayerPool<B: Backend> {
+    textures: Vec<LayerTexture<B>>,
     frame: u64,
     /// The planner makes sure that no more than this is in use at any time. But a frame
     /// with layers of very many different sizes would leave behind as many textures
@@ -25,16 +26,15 @@ pub(crate) struct LayerPool {
     pub max_bytes: u64,
 }
 
-pub(crate) struct LayerTexture {
-    pub texture: wgpu::Texture,
-    pub view: wgpu::TextureView,
+pub(crate) struct LayerTexture<B: Backend> {
+    pub texture: B::Texture,
     /// For reading it as an image.
-    pub bind_group: wgpu::BindGroup,
+    pub bind_group: B::BindGroup,
     is_free: bool,
     last_used: u64,
 }
 
-impl LayerTexture {
+impl<B: Backend> LayerTexture<B> {
     fn bytes(&self) -> u64 {
         texture_bytes(
             self.texture.format(),
@@ -44,16 +44,16 @@ impl LayerTexture {
     }
 }
 
-fn texture_bytes(format: wgpu::TextureFormat, width: u32, height: u32) -> u64 {
-    let pixel = format.block_copy_size(None).unwrap_or(4);
-    u64::from(width) * u64::from(height) * u64::from(pixel)
+fn texture_bytes(format: TextureFormat, width: u32, height: u32) -> u64 {
+    u64::from(width) * u64::from(height) * u64::from(format.bytes_per_pixel())
 }
 
-impl LayerPool {
+impl<B: Backend> LayerPool<B> {
     pub fn new() -> Self {
         Self {
+            textures: Vec::new(),
+            frame: 0,
             max_bytes: DEFAULT_LAYER_BYTES,
-            ..Default::default()
         }
     }
 
@@ -61,9 +61,9 @@ impl LayerPool {
     /// the caller until `release`, and may be larger than asked for.
     pub fn acquire(
         &mut self,
-        device: &wgpu::Device,
-        image_layout: &wgpu::BindGroupLayout,
-        format: wgpu::TextureFormat,
+        gpu: &B,
+        image_layout: &B::BindGroupLayout,
+        format: TextureFormat,
         (width, height): (u32, u32),
     ) -> usize {
         let free = self.textures.iter().position(|t| {
@@ -83,7 +83,7 @@ impl LayerPool {
             smallest.map(|(index, _)| index)
         });
         let index = free.unwrap_or_else(|| {
-            let max = device.limits().max_texture_dimension_2d;
+            let max = gpu.capabilities().max_texture_size;
             let round = |v: u32| {
                 if is_scarce {
                     v.next_power_of_two().min(max)
@@ -92,10 +92,9 @@ impl LayerPool {
                 }
             };
             let (width, height) = (round(width), round(height));
-            let texture = create_target(device, "layer", format, width, height);
+            let texture = create_target(gpu, "layer", format, width, height);
             self.textures.push(LayerTexture {
-                view: texture.create_view(&Default::default()),
-                bind_group: create_texture_bind_group(device, image_layout, &texture),
+                bind_group: create_texture_bind_group(gpu, image_layout, &texture),
                 texture,
                 is_free: true,
                 last_used: 0,
@@ -107,7 +106,7 @@ impl LayerPool {
         index
     }
 
-    pub fn get(&self, index: usize) -> &LayerTexture {
+    pub fn get(&self, index: usize) -> &LayerTexture<B> {
         &self.textures[index]
     }
 
@@ -138,68 +137,46 @@ impl LayerPool {
 
 /// Copy of the part of a target that is about to be blended with. A shader
 /// cannot read the texture it is drawing into.
-pub(crate) struct Backdrop {
-    format: wgpu::TextureFormat,
-    pub texture: wgpu::Texture,
-    pub bind_group: wgpu::BindGroup,
+pub(crate) struct Backdrop<B: Backend> {
+    pub texture: B::Texture,
+    pub bind_group: B::BindGroup,
 }
 
-impl Backdrop {
-    pub fn new(
-        device: &wgpu::Device,
-        image_layout: &wgpu::BindGroupLayout,
-        format: wgpu::TextureFormat,
-    ) -> Self {
+impl<B: Backend> Backdrop<B> {
+    pub fn new(gpu: &B, image_layout: &B::BindGroupLayout, format: TextureFormat) -> Self {
         // Something to bind until it is needed.
-        let texture = create_target(device, "backdrop", format, 1, 1);
+        let texture = create_target(gpu, "backdrop", format, 1, 1);
         Self {
-            format,
-            bind_group: create_texture_bind_group(device, image_layout, &texture),
+            bind_group: create_texture_bind_group(gpu, image_layout, &texture),
             texture,
         }
     }
 
     /// Makes room for targets of the given size.
-    pub fn reserve(
-        &mut self,
-        device: &wgpu::Device,
-        image_layout: &wgpu::BindGroupLayout,
-        width: u32,
-        height: u32,
-    ) {
+    pub fn reserve(&mut self, gpu: &B, image_layout: &B::BindGroupLayout, width: u32, height: u32) {
         let (old_width, old_height) = (self.texture.width(), self.texture.height());
         if old_width >= width && old_height >= height {
             return;
         }
         let (width, height) = (width.max(old_width), height.max(old_height));
-        self.texture = create_target(device, "backdrop", self.format, width, height);
-        self.bind_group = create_texture_bind_group(device, image_layout, &self.texture);
+        self.texture = create_target(gpu, "backdrop", self.texture.format(), width, height);
+        self.bind_group = create_texture_bind_group(gpu, image_layout, &self.texture);
     }
 }
 
-pub(crate) fn create_target(
-    device: &wgpu::Device,
+pub(crate) fn create_target<B: Backend>(
+    gpu: &B,
     label: &str,
-    format: wgpu::TextureFormat,
+    format: TextureFormat,
     width: u32,
     height: u32,
-) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
+) -> B::Texture {
+    gpu.create_texture(&TextureDescriptor {
+        label,
+        width,
+        height,
+        layers: None,
         format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
+        is_target: true,
     })
 }

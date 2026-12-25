@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use pwart_core::{Image, Paint, Shader, WeakImage};
+use pwart_hal::{Backend, Binding, Place, Resource, TextureDescriptor, TextureFormat};
 use pwart_raster::{ShrinkFactors, shrunk_paint};
 
 use crate::{
@@ -87,44 +88,31 @@ impl ShrunkImages {
 
 /// Textures for larger images, uploaded on first use and kept while the image
 /// lives.
-pub(crate) struct ImageCache {
-    layout: wgpu::BindGroupLayout,
+pub(crate) struct ImageCache<B: Backend> {
+    layout: B::BindGroupLayout,
     /// Bound when a batch uses no image.
-    placeholder: wgpu::BindGroup,
-    entries: HashMap<u64, Entry>,
+    placeholder: B::BindGroup,
+    entries: HashMap<u64, Entry<B>>,
 }
 
-struct Entry {
+struct Entry<B: Backend> {
     image: WeakImage,
     /// Keeps the texture alive.
-    bind_group: wgpu::BindGroup,
+    bind_group: B::BindGroup,
 }
 
-impl ImageCache {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("image"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    // The shader only uses `textureLoad`.
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }],
-        });
-        let texture = create_texture(device, 1, 1);
+impl<B: Backend> ImageCache<B> {
+    pub fn new(gpu: &B) -> Self {
+        let layout = gpu.create_bind_group_layout("image", &[Binding::Texture]);
+        let texture = create_texture(gpu, 1, 1);
         Self {
-            placeholder: create_texture_bind_group(device, &layout, &texture),
+            placeholder: create_texture_bind_group(gpu, &layout, &texture),
             layout,
             entries: HashMap::new(),
         }
     }
 
-    pub fn layout(&self) -> &wgpu::BindGroupLayout {
+    pub fn layout(&self) -> &B::BindGroupLayout {
         &self.layout
     }
 
@@ -134,41 +122,28 @@ impl ImageCache {
     }
 
     /// Uploads the image unless that was done before. Returns the number of bytes.
-    pub fn ensure(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        image: &Image,
-    ) -> Result<u64, Error> {
+    pub fn ensure(&mut self, gpu: &B, image: &Image) -> Result<u64, Error> {
         if self.entries.contains_key(&image.id()) {
             return Ok(0);
         }
         let (width, height) = (image.width(), image.height());
-        let max = device.limits().max_texture_dimension_2d;
+        let max = gpu.capabilities().max_texture_size;
         if width > max || height > max {
             return Err(Error::InvalidSize { width, height, max });
         }
-        let texture = create_texture(device, width, height);
-        queue.write_texture(
-            texture.as_image_copy(),
-            image.pixels().data(),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: None,
-            },
-            texture.size(),
-        );
+        let texture = create_texture(gpu, width, height);
+        let data = image.pixels().data();
+        gpu.write_texture(&texture, Place::default(), width, height, data);
         let entry = Entry {
             image: image.downgrade(),
-            bind_group: create_texture_bind_group(device, &self.layout, &texture),
+            bind_group: create_texture_bind_group(gpu, &self.layout, &texture),
         };
         self.entries.insert(image.id(), entry);
-        Ok(image.pixels().data().len() as u64)
+        Ok(data.len() as u64)
     }
 
     /// The bind group of an image passed to `ensure` before.
-    pub fn bind_group(&self, image: Option<&Image>) -> &wgpu::BindGroup {
+    pub fn bind_group(&self, image: Option<&Image>) -> &B::BindGroup {
         image
             .and_then(|image| self.entries.get(&image.id()))
             .map_or(&self.placeholder, |entry| &entry.bind_group)
@@ -180,37 +155,22 @@ impl ImageCache {
     }
 }
 
-fn create_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("image"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
+fn create_texture<B: Backend>(gpu: &B, width: u32, height: u32) -> B::Texture {
+    gpu.create_texture(&TextureDescriptor {
+        label: "image",
+        width,
+        height,
+        layers: None,
+        format: TextureFormat::Rgba8Unorm,
+        is_target: false,
     })
 }
 
 /// Lets the shader read a texture as an image.
-pub(crate) fn create_texture_bind_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    texture: &wgpu::Texture,
-) -> wgpu::BindGroup {
-    let view = texture.create_view(&Default::default());
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("image"),
-        layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(&view),
-        }],
-    })
+pub(crate) fn create_texture_bind_group<B: Backend>(
+    gpu: &B,
+    layout: &B::BindGroupLayout,
+    texture: &B::Texture,
+) -> B::BindGroup {
+    gpu.create_bind_group("image", layout, &[Resource::Texture(texture)])
 }

@@ -9,10 +9,13 @@ workspace = true
 
 [dependencies]
 bytemuck.workspace = true
-pollster.workspace = true
 pwart_core.workspace = true
+pwart_hal.workspace = true
 pwart_raster.workspace = true
-wgpu.workspace = true
 
 [dev-dependencies]
 pwart_testing.workspace = true
+pwart_wgpu.workspace = true
+
+[target.'cfg(target_vendor = "apple")'.dev-dependencies]
+pwart_metal.workspace = true

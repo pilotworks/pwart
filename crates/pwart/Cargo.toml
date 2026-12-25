@@ -7,8 +7,17 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["metal", "wgpu"]
+## Draws with Metal directly. Has no effect on other platforms than those of Apple.
+metal = ["dep:pwart_metal"]
+## Draws with `wgpu`, on every platform.
+wgpu = ["dep:pwart_wgpu"]
+
 [dependencies]
 pwart_core.workspace = true
 pwart_gpu.workspace = true
+pwart_metal = { workspace = true, optional = true }
 pwart_raster.workspace = true
 pwart_text.workspace = true
+pwart_wgpu = { workspace = true, optional = true }

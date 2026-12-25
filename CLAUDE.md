@@ -2,7 +2,7 @@
 
 pwart is a general-purpose, cross-platform 2D graphics library on the GPU, written in Rust and following Skia's architecture. A custom browser is its first user, but nothing browser-specific belongs in the library.
 
-**Status: M1 to M8 are written and pass on macOS, except for iOS and Android in M8; CI has never run. Open: the first real use described after M4 in the roadmap. M9 is next.** Update this line when a milestone is done.
+**Status: M1 to M8 are written and pass on macOS, except for iOS and Android in M8; CI has never run. The renderer draws through backends: `wgpu` and Metal work, places for Vulkan, Direct3D 12 and OpenGL are reserved. Open: the first real use described after M4 in the roadmap. M9 is next.** Update this line when a milestone is done.
 
 ## How to work here
 
@@ -17,6 +17,7 @@ pwart is a general-purpose, cross-platform 2D graphics library on the GPU, writt
 - Changing a design choice: `docs/decisions.md`
 - Current work and completion criteria: `docs/roadmap.md`
 - Making something faster: `docs/performance.md`
+- Adding a graphics API: `crates/pwart_hal/src/lib.rs`, and the crate reserved for it
 
 ## Commands
 
@@ -29,7 +30,8 @@ cargo run -p pwart_viewer
 cargo run -p pwart_viewer -- card --png out.png              # add --cpu for the reference
 cargo run -p pwart_viewer -- --text "Tiếng Việt 😀"           # any text in system fonts
 cargo run --release -p pwart_viewer -- page                  # a long page to scroll
-cargo run --release -p pwart_bench                           # times on CPU and GPU
+cargo run -p pwart_viewer -- card --backend wgpu             # or metal, the default on macOS
+cargo run --release -p pwart_bench -- metal                  # times on CPU and GPU; or wgpu
 cargo check -p pwart --target wasm32-unknown-unknown
 ```
 
@@ -39,7 +41,7 @@ Violating any of these is a bug, even when the tests are green:
 
 1. **`Canvas` only records commands.** It never allocates GPU resources, never submits, and does not depend on `wgpu`.
 2. **`Picture` is immutable and `Send + Sync`.** Caching relies on this.
-3. **`wgpu` types appear only in `pwart_gpu`** and in the setup code of `pwart_viewer`.
+3. **No graphics API appears outside of its backend** (`pwart_wgpu`, `pwart_metal`, ...) and the window code in `pwart_viewer/src/surface`. `pwart_gpu` only knows `pwart_hal`.
 4. **The result must look as if drawn sequentially.** Reorder only when it provably changes no pixel.
 5. **Colors inside the pipeline are always premultiplied and sRGB-encoded.** Convert only at the API boundary and at upload.
 6. **Render targets use a `Unorm` format, never `UnormSrgb`.** An sRGB format makes the hardware blend in linear space, which differs from CSS.
@@ -50,7 +52,7 @@ Violating any of these is a bug, even when the tests are green:
 
 ## Code conventions
 
-- `pwart_core`, `pwart_raster` and `pwart_text` use `#![forbid(unsafe_code)]`. Elsewhere, every `unsafe` block has a `// SAFETY:` comment.
+- All library crates use `#![forbid(unsafe_code)]`, except for backends that call a C API, such as `pwart_metal`. Elsewhere, every `unsafe` block has a `// SAFETY:` comment.
 - Structs shared with WGSL use `#[repr(C)]` and `bytemuck`, with a test that checks size and offsets. Note that `vec3` in WGSL is aligned to 16 bytes.
 - Do not allocate per draw command in a loop when the previous frame's buffers can be reused.
 - Shaders live in their own `.wgsl` files, not in Rust strings.

@@ -9,13 +9,17 @@ This document describes the target design. See [parity](parity.md) for what actu
 | `pwart_core` | Geometry, color, `Path`, `Paint`, `Image`, `Font`, `GlyphRun`, `GlyphSource`, `Canvas`, `Picture` | none |
 | `pwart_raster` | Flattening, fill, stroke, coverage masks, CPU renderer. The GPU renderer uses its masks and glyph placement too | `core` |
 | `pwart_text` | Font reading, shaping, glyph outlines, emoji bitmaps | `core` |
-| `pwart_gpu` | Pass splitting, batching, atlas, shaders, `wgpu` | `core`, `raster` |
+| `pwart_gpu` | Pass splitting, batching, atlas, shaders. Works with any backend | `core`, `raster`, `hal` |
+| `pwart_hal` | The trait `Backend`: what the renderer needs from a graphics API | none |
+| `pwart_wgpu` | Backend on top of `wgpu` | `hal` |
+| `pwart_metal` | Backend that calls Metal | `hal` |
+| `pwart_vulkan`, `pwart_d3d12`, `pwart_gl` | Reserved for more backends, no code yet | none |
 | `pwart` | Gathers the public API | all of the above |
 | `pwart_testing` | Scenes, a long page, fonts, random pictures, image comparison, not published | `core`, `text` |
 | `pwart_bench` | Measures frames on the CPU and the GPU, not published | `pwart`, `testing` |
 | `pwart_viewer` | `winit` app for viewing scenes, not published | `pwart`, `testing` |
 
-Dependencies go one way only. `pwart_core` does not know the GPU exists, so the browser can build and test display lists without one.
+Dependencies go one way only. `pwart_core` does not know the GPU exists, so the browser can build and test display lists without one. `pwart_gpu` does not know which graphics APIs exist, see [Backends](#backends).
 
 Renderers do not know about font files. `pwart_core` defines the trait `GlyphSource`: give me the outline of this glyph, or an image of it at about this size. `Font` is a handle to such a source, so `Picture` can hold glyph runs without `core` depending on `pwart_text`, and hosts can plug in their own glyphs.
 
@@ -92,6 +96,24 @@ Keep the number of pipelines small and fixed:
 | `tiles` | Finished tiles, all in one draw call | yes |
 
 `shape` has seven variants: one for each blend mode that hardware can do, and one for all the others. All of them are created when the renderer is initialized, to avoid stutter from compiling shaders mid-run. Why `shape` handles all paints is in [D11](decisions.md#d11-one-shader-for-every-shape-and-paint).
+
+## Backends
+
+```text
+pwart_gpu ──uses──> pwart_hal::Backend <──implement── pwart_wgpu, pwart_metal, ...
+```
+
+`Renderer<B: Backend>` is compiled once for each backend, so the layer costs nothing at run time. Skia does the same job with virtual functions.
+
+The trait only has what the renderer uses: buffers, textures, groups of resources, pipelines, render passes, copies. Three rules make it fit all modern APIs:
+
+- **A write replaces the whole buffer.** Metal, Vulkan and Direct3D let the CPU change memory that the GPU is reading. A backend can answer every write with other memory, and nobody has to wait.
+- **Writes come before the commands that use them**, and submissions happen in order. Backends for Vulkan and Direct3D can derive all barriers from that.
+- **Shaders are written once, in WGSL.** Every backend translates them with `naga`.
+
+Windows are not part of the trait. Getting an image to draw into and showing it works differently everywhere, and belongs to the host. A backend can wrap a texture that the host got from its window.
+
+To add a backend, implement the trait in the crate reserved for it. Its documentation lists what is special about that API. Then add a file like `crates/pwart_gpu/tests/metal.rs`, which runs all tests of the renderer on it.
 
 ## Antialiasing
 
@@ -257,5 +279,5 @@ DOM + CSS → layout → paint → one Picture per scroll container → pwart
 ## Errors and device loss
 
 - Bad input: skip the command or normalize it as described in the [API](api.md); do not panic.
-- Lost device: `GpuContext::is_lost` tells, and a new renderer can draw the same `Picture` again, because every GPU resource can be made from CPU-side data.
+- Lost device: `Backend::is_lost` tells, and a new renderer can draw the same `Picture` again, because every GPU resource can be made from CPU-side data.
 - Running out of GPU memory is not handled. The limits make it unlikely.
