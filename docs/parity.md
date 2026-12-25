@@ -46,7 +46,7 @@ Every feature that is done works on both backends, because the renderer is the s
 | Graphics API | Skia | pwart | Tested on |
 |---|---|---|---|
 | Metal | Graphite, Ganesh | ✅ `pwart_metal` | macOS |
-| WebGPU | Graphite, through Dawn | ✅ `pwart_wgpu` | macOS |
+| WebGPU | Graphite, through Dawn | ✅ `pwart_wgpu` | macOS; Linux (lavapipe) and Windows (WARP) in CI; Chromium |
 | Vulkan | Graphite, Ganesh | ⬜ `pwart_vulkan` is reserved; works through `wgpu` | |
 | Direct3D 12 | Ganesh; Graphite through Dawn | ⬜ `pwart_d3d12` is reserved; works through `wgpu` | |
 | OpenGL | Ganesh | ⬜ `pwart_gl` is reserved | |

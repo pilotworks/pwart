@@ -785,6 +785,12 @@ fn first_parts(count: u32) -> vec4<f32> {
     return truth(vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(count));
 }
 
+// The same as `v[index]`. The compiler of Direct3D 12 that comes with Windows gives up with
+// an internal error if a loop contains that and reads a texture.
+fn component(v: vec4<f32>, index: u32) -> f32 {
+    return select(select(v.w, v.z, index == 2u), select(v.y, v.x, index == 0u), index < 2u);
+}
+
 fn program_texture(paint: Paint, p: vec2<f32>) -> vec4<f32> {
     if paint.source.z == 0 {
         return vec4<f32>(0.0);
@@ -807,62 +813,61 @@ fn program_color(paint: Paint, p: vec2<f32>) -> vec4<f32> {
         let parts = u32(code.parts);
         if code.color.x == 0.0 {
             result = stops[values + first].color;
-            registers[u32(code.color.y)] = result;
-            continue;
-        }
-        let a = registers[first];
-        let b = registers[u32(code.color.w)];
-        let c = registers[u32(code.offset)];
-        switch u32(code.color.x) {
-            case 1u: { result = a + b; }
-            case 2u: { result = a - b; }
-            case 3u: { result = a * b; }
-            case 4u: { result = divide(a, b); }
-            case 5u: { result = a - b * floor(divide(a, b)); }
-            case 6u: { result = min(a, b); }
-            case 7u: { result = max(a, b); }
-            case 8u: { result = abs(a); }
-            case 9u: { result = sign(a); }
-            case 10u: { result = floor(a); }
-            case 11u: { result = ceil(a); }
-            case 12u: { result = a - floor(a); }
-            case 13u: { result = sqrt(max(a, vec4<f32>(0.0))); }
-            case 14u: { result = exp(min(a, vec4<f32>(80.0))); }
-            case 15u: { result = log(max(a, vec4<f32>(1e-30))); }
-            case 16u: { result = sin(a); }
-            case 17u: { result = cos(a); }
-            case 18u: {
-                let is_positive = a > vec4<f32>(0.0);
-                let power = pow(select(vec4<f32>(1.0), a, is_positive), b);
-                result = select(vec4<f32>(0.0), power, is_positive);
+        } else {
+            let a = registers[first];
+            let b = registers[u32(code.color.w)];
+            let c = registers[u32(code.offset)];
+            switch u32(code.color.x) {
+                case 1u: { result = a + b; }
+                case 2u: { result = a - b; }
+                case 3u: { result = a * b; }
+                case 4u: { result = divide(a, b); }
+                case 5u: { result = a - b * floor(divide(a, b)); }
+                case 6u: { result = min(a, b); }
+                case 7u: { result = max(a, b); }
+                case 8u: { result = abs(a); }
+                case 9u: { result = sign(a); }
+                case 10u: { result = floor(a); }
+                case 11u: { result = ceil(a); }
+                case 12u: { result = a - floor(a); }
+                case 13u: { result = sqrt(max(a, vec4<f32>(0.0))); }
+                case 14u: { result = exp(min(a, vec4<f32>(80.0))); }
+                case 15u: { result = log(max(a, vec4<f32>(1e-30))); }
+                case 16u: { result = sin(a); }
+                case 17u: { result = cos(a); }
+                case 18u: {
+                    let is_positive = a > vec4<f32>(0.0);
+                    let power = pow(select(vec4<f32>(1.0), a, is_positive), b);
+                    result = select(vec4<f32>(0.0), power, is_positive);
+                }
+                case 19u: {
+                    // atan2(0, 0) is undefined in WGSL.
+                    let is_center = (a == vec4<f32>(0.0)) & (b == vec4<f32>(0.0));
+                    result = select(atan2(a, select(b, vec4<f32>(1.0), is_center)), vec4<f32>(0.0), is_center);
+                }
+                case 20u: { result = truth(b >= a); }
+                case 21u: { result = min(max(a, b), c); }
+                case 22u: { result = a + (b - a) * c; }
+                case 23u: {
+                    let t = clamp(divide(c - a, b - a), vec4<f32>(0.0), vec4<f32>(1.0));
+                    result = t * t * (3.0 - 2.0 * t);
+                }
+                case 24u: { result = vec4<f32>(dot(a * first_parts(parts), b)); }
+                case 25u: { result = vec4<f32>(length(a * first_parts(parts))); }
+                case 26u: { result = truth(a < b); }
+                case 27u: { result = truth(a == b); }
+                case 28u: { result = select(b, a, c == vec4<f32>(0.0)); }
+                case 29u: {
+                    let d = registers[u32(code.fourth)];
+                    result = vec4<f32>(
+                        component(a, parts & 3u),
+                        component(b, (parts >> 2u) & 3u),
+                        component(c, (parts >> 4u) & 3u),
+                        component(d, (parts >> 6u) & 3u),
+                    );
+                }
+                default: { result = program_texture(paint, a.xy); }
             }
-            case 19u: {
-                // atan2(0, 0) is undefined in WGSL.
-                let is_center = (a == vec4<f32>(0.0)) & (b == vec4<f32>(0.0));
-                result = select(atan2(a, select(b, vec4<f32>(1.0), is_center)), vec4<f32>(0.0), is_center);
-            }
-            case 20u: { result = truth(b >= a); }
-            case 21u: { result = min(max(a, b), c); }
-            case 22u: { result = a + (b - a) * c; }
-            case 23u: {
-                let t = clamp(divide(c - a, b - a), vec4<f32>(0.0), vec4<f32>(1.0));
-                result = t * t * (3.0 - 2.0 * t);
-            }
-            case 24u: { result = vec4<f32>(dot(a * first_parts(parts), b)); }
-            case 25u: { result = vec4<f32>(length(a * first_parts(parts))); }
-            case 26u: { result = truth(a < b); }
-            case 27u: { result = truth(a == b); }
-            case 28u: { result = select(b, a, c == vec4<f32>(0.0)); }
-            case 29u: {
-                let d = registers[u32(code.fourth)];
-                result = vec4<f32>(
-                    a[parts & 3u],
-                    b[(parts >> 2u) & 3u],
-                    c[(parts >> 4u) & 3u],
-                    d[(parts >> 6u) & 3u],
-                );
-            }
-            default: { result = program_texture(paint, a.xy); }
         }
         registers[u32(code.color.y)] = result;
     }

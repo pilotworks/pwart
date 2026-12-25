@@ -9,7 +9,7 @@ use pwart_gpu::{
     hal::{Backend, TextureFormat},
 };
 use pwart_testing::{
-    Tolerance, assert_images_match, difference, fonts, random_path, random_picture, scenes,
+    Tolerance, assert_images_match, difference, save_images, fonts, random_path, random_picture, scenes,
     strange_picture,
 };
 
@@ -18,6 +18,27 @@ const BLUE: Color = Color::new(0.0, 0.0, 1.0, 1.0);
 struct Gpu {
     backend: TestBackend,
     renderer: Renderer<TestBackend>,
+}
+
+/// Whether the GPU rounds colors to 8 bits before it blends them, and not only afterwards.
+/// Two of the software renderers in CI do. Both are allowed, and every blend can then be off
+/// by one more.
+fn rounds_early(gpu: &mut Gpu) -> bool {
+    let gray = |v: f32| Color::new(v / 255.0, v / 255.0, v / 255.0, 1.0);
+    // 0.4 steps of color and a fifth of alpha, on every shade of gray.
+    let faint = Color::new(2.0 / 255.0, 2.0 / 255.0, 2.0 / 255.0, 0.2);
+    let picture = record(|c| {
+        for i in 0..256_u16 {
+            let pixel = Rect::from_xywh(f32::from(i), 0.0, 1.0, 1.0);
+            c.draw_rect(pixel, &Paint::solid(gray(i.into())));
+        }
+        c.draw_rect(Rect::from_xywh(0.0, 0.0, 256.0, 1.0), &Paint::solid(faint));
+    });
+    let actual = gpu.render(&picture, 256, 1, Color::BLACK);
+    let expected = pwart_raster::render(&picture, 256, 1, Some(Color::BLACK));
+    let found = difference(&expected, &actual, Tolerance::EXACT);
+    assert!(found.max_channel <= 1, "a single blend is off by more than 1: {found:?}");
+    found.outliers > 0
 }
 
 impl Gpu {
@@ -152,6 +173,10 @@ fn oversized_pictures_are_an_error_and_the_renderer_survives() {
 #[test]
 fn scenes_match_the_cpu() {
     let mut gpu = Gpu::new();
+    let rounds_early = rounds_early(&mut gpu);
+    println!("rounds before blending: {rounds_early}");
+    // Reports all of them, because one scene alone says little about a GPU.
+    let mut failures = Vec::new();
     for scene in scenes::ALL {
         for (suffix, scale) in [("", 1.0), ("@1.5x", 1.5)] {
             let name = format!("{}{suffix}", scene.name);
@@ -160,11 +185,16 @@ fn scenes_match_the_cpu() {
             let height = (scenes::HEIGHT as f32 * scale) as u32;
             let expected = pwart_raster::render(&picture, width, height, Some(scenes::BACKGROUND));
             let actual = gpu.render(&picture, width, height, scenes::BACKGROUND);
-            let tolerance = scene.tolerance();
-            println!("{name}: {:?}", difference(&expected, &actual, tolerance));
-            assert_images_match(&name, &expected, &actual, tolerance);
+            let tolerance = scene.tolerance(rounds_early);
+            let found = difference(&expected, &actual, tolerance);
+            println!("{name}: {found:?}");
+            if found.outliers > tolerance.outliers {
+                save_images(&name, &expected, &actual);
+                failures.push(format!("{name}: {found:?}"));
+            }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// The soft edge of a slanted corner is outside of the pixels that were copied.
@@ -295,6 +325,11 @@ fn composed_and_decomposed_vietnamese_look_the_same() {
 #[test]
 fn glyphs_stay_correct_while_the_atlas_reuses_pages() {
     let mut gpu = Gpu::new();
+    // More than ten glyphs on top of each other.
+    let tolerance = Tolerance {
+        channel: if rounds_early(&mut gpu) { 3 } else { 2 },
+        outliers: 0,
+    };
     let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
     for step in 0..100 {
         let size = 60.0 + 4.0 * step as f32;
@@ -317,7 +352,7 @@ fn glyphs_stay_correct_while_the_atlas_reuses_pages() {
         let actual = gpu.render(&picture, 400, 300, Color::WHITE);
         if step % 9 == 0 {
             let expected = pwart_raster::render(&picture, 400, 300, Some(Color::WHITE));
-            assert_images_match(&format!("zoom{step}"), &expected, &actual, CPU_GPU);
+            assert_images_match(&format!("zoom{step}"), &expected, &actual, tolerance);
         }
     }
 }

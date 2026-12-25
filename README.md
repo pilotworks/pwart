@@ -44,8 +44,8 @@ Canvas ──records──> Picture (immutable display list)
 | Platform | Graphics API | Status |
 |---|---|---|
 | macOS | Metal directly, or through `wgpu` | Development platform |
-| Linux | Vulkan through `wgpu` | Untested |
-| Windows | D3D12 or Vulkan through `wgpu` | Untested |
+| Linux | Vulkan through `wgpu` | All tests pass in CI on lavapipe, which is software; never run on a real GPU |
+| Windows | D3D12 or Vulkan through `wgpu` | All tests pass in CI on D3D12 with WARP, which is software; never run on a real GPU |
 | Web | WebGPU through `wgpu` | Runs in Chromium on macOS, all scenes correct; other browsers untested |
 | iOS | Metal directly, or through `wgpu` | Untested |
 | Android | Vulkan through `wgpu` | Untested |

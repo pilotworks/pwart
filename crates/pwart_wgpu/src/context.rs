@@ -1,7 +1,7 @@
 use std::{
     fmt,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -50,9 +50,15 @@ impl WgpuContext {
     }
 
     /// Blocking constructor without a window, for tests and image export.
+    ///
+    /// Every call makes a device of its own, but all of them share one instance. The Vulkan
+    /// loader of Linux can crash while several threads create and drop instances.
     pub fn headless() -> Result<Self, ContextError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        pollster::block_on(Self::new(&instance, None))
+        static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+        let instance = INSTANCE.get_or_init(|| {
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
+        });
+        pollster::block_on(Self::new(instance, None))
     }
 
     /// Unlike `WgpuBackend::new`, this one notices when the device is lost.

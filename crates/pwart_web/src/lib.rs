@@ -181,7 +181,8 @@ impl App {
         let actual = Pixmap::from_premultiplied(width, height, data)
             .ok_or_else(|| JsError::new("the GPU returned the wrong number of pixels"))?;
         let expected = pwart::raster::render(&picture, width, height, clear);
-        let found = difference(&expected, &actual, scene.tolerance());
+        // The page runs on all kinds of GPUs, so it does not expect the best of them.
+        let found = difference(&expected, &actual, scene.tolerance(true));
         Ok(vec![found.max_channel.into(), found.outliers as u32])
     }
 

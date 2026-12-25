@@ -2,7 +2,7 @@
 
 pwart is a general-purpose, cross-platform 2D graphics library on the GPU, written in Rust and following Skia's architecture. A custom browser is its first user, but nothing browser-specific belongs in the library.
 
-**Status: M1 to M10 are written and pass on macOS, except for iOS and Android in M8, and the C ABI and HDR images in M10; CI has never run. The renderer draws through backends: `wgpu` and Metal work, places for Vulkan, Direct3D 12 and OpenGL are reserved. `pwart_notes` is the first real program that uses it. Works in a browser on macOS. Open: running on any other system.** Update this line when a milestone is done.
+**Status: M1 to M10 are written and pass on macOS, except for iOS and Android in M8, and the C ABI and HDR images in M10. CI is green on macOS, Linux and Windows, the latter two with software GPUs. The renderer draws through backends: `wgpu` and Metal work, places for Vulkan, Direct3D 12 and OpenGL are reserved. `pwart_notes` is the first real program that uses it. Works in a browser on macOS. Open: real GPUs other than Apple's.** Update this line when a milestone is done.
 
 ## How to work here
 

@@ -32,7 +32,7 @@ On the same GPU and backend, two ways of rendering the same `Picture` (with or w
 
 ## Measured accuracy
 
-Measured for M8 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. Other GPUs have not been measured and may need a different tolerance.
+Measured for M8 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --workspace -- --nocapture`. CI also runs everything on lavapipe (Linux, Vulkan) and WARP (Windows, Direct3D 12), see "GPUs that round early" below. Real GPUs of other makers have not been measured.
 
 | Comparison | Result |
 |---|---|
@@ -66,6 +66,8 @@ Measured for M8 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --w
 CPU and GPU share the rasterizer for small path masks, so comparing them does not check those. The supersampling tests do. Masks of 128 x 128 pixels and more are computed by a shader, which is independent.
 
 The CPU and the GPU round to 8 bits after every blend, not always in the same direction, so stacks of translucent shapes can drift apart by more than 1. Some blend modes divide by small values and magnify such differences. `blend_groups` therefore has a tolerance of 6, and random pictures leave these modes out. `Overlay` and similar ones only double a difference, and stay in: random pictures have a tolerance of 4. In `filter_colors`, `saturate(2.5)` multiplies a difference of 1 by 3.4.
+
+**GPUs that round early.** Most GPUs compute a blend precisely and then round the result to 8 bits. The software renderers of Linux (lavapipe) and Windows (WARP) round the color once more before. WebGPU allows both, and every blend can then be off by one more. The tests find out which kind they run on, and only allow the second one a difference of 3, and 12 in `blend_groups`. That this is all there is to it was checked twice: with the same rounding in the CPU renderer, 36 wrong pixels in `box_shadow` became none. And on targets with 16-bit floats, all scenes are as close to the CPU as on an Apple GPU, at most 1.4 steps of 1/255.
 
 Where a color jumps, such as hard gradient stops or nearest sampling, rounding decides which side a pixel falls on. Two renderers may then disagree completely about that pixel. Random pictures avoid such jumps, and scenes place them away from pixel centers.
 

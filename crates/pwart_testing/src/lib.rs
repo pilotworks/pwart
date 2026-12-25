@@ -11,7 +11,7 @@ mod reference;
 pub mod scenes;
 
 pub use checking_backend::CheckingBackend;
-pub use compare::{Difference, Tolerance, assert_images_match, difference};
+pub use compare::{Difference, Tolerance, assert_images_match, difference, save_images};
 pub use png_file::{read_png, write_png};
 pub use random::{
     Random, changed_picture, picture_with_rect, random_path, random_picture, strange_picture,

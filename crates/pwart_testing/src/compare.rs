@@ -55,6 +55,12 @@ pub fn assert_images_match(name: &str, expected: &Pixmap, actual: &Pixmap, toler
     if found.outliers <= tolerance.outliers {
         return;
     }
+    save_images(name, expected, actual);
+    panic!("{name}: {found:?} exceeds {tolerance:?}, images saved in target/image-failures");
+}
+
+/// Writes both images and the amplified difference to `target/image-failures`.
+pub fn save_images(name: &str, expected: &Pixmap, actual: &Pixmap) {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/image-failures");
     let amplified = amplified_difference(expected, actual);
     for (kind, image) in [
@@ -67,10 +73,6 @@ pub fn assert_images_match(name: &str, expected: &Pixmap, actual: &Pixmap, toler
             eprintln!("could not write {}: {e}", path.display());
         }
     }
-    panic!(
-        "{name}: {found:?} exceeds {tolerance:?}, images saved in {}",
-        directory.display()
-    );
 }
 
 fn amplified_difference(expected: &Pixmap, actual: &Pixmap) -> Pixmap {

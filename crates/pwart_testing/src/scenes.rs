@@ -116,15 +116,20 @@ impl Scene {
     }
 
     /// How far the GPU may be from the CPU renderer. More than usual only with a reason.
-    pub fn tolerance(&self) -> Tolerance {
-        let channel = match self.name {
+    ///
+    /// `rounds_early` is for GPUs that round a color to 8 bits before blending it, not only
+    /// afterwards. WebGPU allows both. Every blend can then be off by one more.
+    pub fn tolerance(&self, rounds_early: bool) -> Tolerance {
+        let channel = match (self.name, rounds_early) {
             // `ColorBurn` and `Saturation` divide by values that can be small. At soft
             // edges inside a group, they turn a rounding difference of 1 in the layer
             // into several.
-            "blend_groups" => 6,
+            ("blend_groups", false) => 6,
+            ("blend_groups", true) => 12,
             // `saturate(2.5)` turns a rounding difference of 1 in the layer into 3.4.
-            "filter_colors" => 4,
-            _ => 2,
+            ("filter_colors", _) => 4,
+            (_, false) => 2,
+            (_, true) => 3,
         };
         Tolerance {
             channel,
@@ -1902,7 +1907,9 @@ fn text_color_font(c: &mut Canvas) {
             } else {
                 ink.clone()
             };
-            let origin = Point::new(4.0 + 49.0 * column as f32, 50.0 + 58.0 * row as f32);
+            // Away from whole pixels: some colors jump along rays, and where a pixel lies
+            // exactly on one, GPUs may disagree about the side.
+            let origin = Point::new(4.17 + 49.0 * column as f32, 50.29 + 58.0 * row as f32);
             c.draw_glyphs(&shape(face, &text, 46.0).run, origin, &paint);
         }
     }
