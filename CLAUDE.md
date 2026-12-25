@@ -2,7 +2,7 @@
 
 pwart is a general-purpose, cross-platform 2D graphics library on the GPU, written in Rust and following Skia's architecture. A custom browser is its first user, but nothing browser-specific belongs in the library.
 
-**Status: working on M0.** The scaffold is in place; `triangle.wgsl` and `rect.wgsl` are the repo owner's exercises, do not write them for the owner. Update this line when M0 is done.
+**Status: M0 is done, M1 is next.** Update this line when a milestone is done.
 
 ## This is a learning project
 

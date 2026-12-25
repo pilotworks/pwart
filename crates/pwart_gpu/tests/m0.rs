@@ -50,7 +50,6 @@ fn empty_offscreen_is_rejected() {
 }
 
 #[test]
-#[ignore = "M0 exercise 1: write shaders/triangle.wgsl, then remove this line"]
 fn triangle_is_visible() {
     let pixels = render(DemoScene::Triangle, 64, 64, Color::WHITE);
     let covered = pixels
@@ -65,7 +64,6 @@ fn triangle_is_visible() {
 }
 
 #[test]
-#[ignore = "M0 exercise 2: write shaders/rect.wgsl, then remove this line"]
 fn rect_covers_exactly_its_pixels() {
     // Off-center on a non-square target, so a flipped axis cannot pass.
     let (left, top, right, bottom) = (10, 5, 40, 20);

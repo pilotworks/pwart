@@ -4,7 +4,7 @@ A general-purpose, cross-platform 2D graphics library that runs on the GPU, writ
 
 It is meant for anything that draws in 2D: app UIs, editors, charts, 2D games, browsers. A custom browser is the first user and helps decide what gets built first, but the library knows nothing about HTML or CSS.
 
-> **Status: working on M0.** Only the project scaffold, the viewer and GPU pixel readback exist; there is no Canvas API yet. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
+> **Status: M0 is done.** The viewer can draw a triangle and a rect, and GPU pixels can be read back; there is no Canvas API yet. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
 
 ## Goals
 
@@ -74,8 +74,6 @@ Render a scene to a PNG without a window:
 ```bash
 cargo run -p pwart_viewer -- rect --png out.png
 ```
-
-The `triangle` and `rect` scenes show nothing until the two shaders of [M0](docs/roadmap.md#m0-scaffold-and-first-pixels) are written.
 
 Requirements: stable Rust and a GPU supported by `wgpu`.
 

@@ -4,7 +4,7 @@ Milestones are ordered by dependency and carry no dates. A milestone is done whe
 
 **Write by hand** items are the core parts worth writing yourself. The rest can be done with tools or adapted from examples. Reading for each milestone is in [learning](learning.md).
 
-**Current:** M0. The scaffold is done; the two shaders under Write by hand remain.
+**Current:** M0 is done. M1 is next.
 
 ## Platform support
 
@@ -29,16 +29,16 @@ Rules that keep every platform possible from the start:
 - The viewer opens a window, clears the background, and handles resize and DPI.
 - Render to a texture, read it back to the CPU and save a PNG. Every later image test needs this. Note that `bytes_per_row` must be a multiple of 256.
 
-**Write by hand:** a triangle, then a rect given in pixel coordinates. Look for `TODO(M0)` in `crates/pwart_gpu/src/shaders/`:
+**Write by hand:** a triangle, then a rect given in pixel coordinates. Both are in `crates/pwart_gpu/src/shaders/`:
 
 1. `triangle.wgsl`, checked by the test `triangle_is_visible`.
 2. `rect.wgsl`, checked by the test `rect_covers_exactly_its_pixels`.
 
 ```bash
-cargo test -p pwart_gpu --test m0 -- --include-ignored
+cargo test -p pwart_gpu --test m0
 ```
 
-**Done when:** both tests pass and their `#[ignore]` is removed.
+**Done when:** both tests pass.
 
 ## M1. Canvas, Picture and batching
 

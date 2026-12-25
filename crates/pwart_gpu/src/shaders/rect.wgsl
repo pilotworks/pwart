@@ -1,4 +1,4 @@
-// M0 exercise 2: draw a rectangle given in device pixels.
+// Draws a rectangle given in device pixels.
 
 // Mirrors `RectUniforms` in demo.rs.
 struct Uniforms {
@@ -11,15 +11,17 @@ struct Uniforms {
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    // TODO(M0):
-    // 1. Pick a corner of u.rect for each index 0..=5 (two triangles).
-    // 2. Convert it from device pixels to NDC using u.viewport.
-    //
-    // Device: (0, 0) is the top-left, y points DOWN.
-    // NDC:    (-1, 1) is the top-left, y points UP.
-    //
-    // All corners are the same point for now, so nothing is visible.
-    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    // Two triangles covering the unit square: 0 picks left/top, 1 picks right/bottom.
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0),
+        vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
+    );
+    let position_device = mix(u.rect.xy, u.rect.zw, corners[index]);
+
+    // Device pixels have y pointing down, NDC has y pointing up.
+    let normalized = position_device / u.viewport;
+    let ndc = vec2<f32>(normalized.x * 2.0 - 1.0, 1.0 - normalized.y * 2.0);
+    return vec4<f32>(ndc, 0.0, 1.0);
 }
 
 @fragment
