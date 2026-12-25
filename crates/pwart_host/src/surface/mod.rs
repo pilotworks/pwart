@@ -1,5 +1,5 @@
-//! Windows are the one thing that every graphics API does in its own way, so each
-//! backend needs a bit of code here.
+//! Images to draw into, from a window. Every graphics API does that in its own way, so
+//! each backend needs a bit of code here.
 
 #[cfg(target_os = "macos")]
 pub mod metal;

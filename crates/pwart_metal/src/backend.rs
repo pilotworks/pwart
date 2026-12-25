@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, ptr::NonNull, rc::Rc, time::Duration};
 
 use objc2::{
     rc::{Retained, autoreleasepool},
@@ -7,22 +7,24 @@ use objc2::{
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBlendFactor, MTLBlitCommandEncoder, MTLBuffer as _, MTLClearColor, MTLCommandBuffer,
-    MTLCommandEncoder as _, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable,
-    MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLCommandEncoder as _, MTLCommandQueue, MTLComputeCommandEncoder as _,
+    MTLComputePipelineState, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLoadAction,
+    MTLOrigin, MTLPixelFormat, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
     MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat,
     MTLVertexStepFunction,
 };
 use pwart_hal::{
-    Attribute, Backend, BackendError, Binding, BlendFactor, BufferUsage, Capabilities, Extent,
-    Load, PipelineDescriptor, Place, Resource, ShaderSource, Texture, TextureDescriptor,
-    TextureFormat,
+    Attribute, Backend, BackendError, Binding, BlendFactor, BufferUsage, Capabilities,
+    ComputePipelineDescriptor, Extent, Load, PipelineDescriptor, Place, Resource, ShaderSource,
+    Texture, TextureDescriptor, TextureFormat,
 };
 
 use crate::{
-    INSTANCE_SLOT, MetalBuffer, MetalEncoder, MetalPass, MetalShader,
+    ARRAY_SIZES_SLOT, INSTANCE_SLOT, MetalBuffer, MetalEncoder, MetalPass, MetalShader,
     buffer::{RawBuffer, allocate, copy_into},
-    commands::{Commands, Progress, Timing, Uploads},
+    commands::{ARRAY_SIZES, Commands, Progress, Timing, Uploads},
+    slot,
 };
 
 type RawTexture = Retained<ProtocolObject<dyn MTLTexture>>;
@@ -182,6 +184,11 @@ pub(crate) enum BoundResource {
 
 pub struct MetalPipeline(pub(crate) Retained<ProtocolObject<dyn MTLRenderPipelineState>>);
 
+pub struct MetalComputePipeline {
+    state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    workgroup_size: MTLSize,
+}
+
 impl Backend for MetalBackend {
     type Buffer = MetalBuffer;
     type Texture = MetalTexture;
@@ -189,6 +196,7 @@ impl Backend for MetalBackend {
     type BindGroup = MetalBindGroup;
     type Shader = MetalShader;
     type Pipeline = MetalPipeline;
+    type ComputePipeline = MetalComputePipeline;
     type Encoder = MetalEncoder;
     type Pass<'e> = MetalPass<'e>;
 
@@ -330,6 +338,25 @@ impl Backend for MetalBackend {
         }))
     }
 
+    fn create_compute_pipeline(
+        &self,
+        descriptor: &ComputePipelineDescriptor<'_, Self>,
+    ) -> MetalComputePipeline {
+        let function = descriptor.shader.function(descriptor.entry);
+        let device = &self.shared.device;
+        let state = device.newComputePipelineStateWithFunction_error(&function);
+        let [width, height, depth] = descriptor.shader.workgroup_size(descriptor.entry);
+        MetalComputePipeline {
+            state: state.unwrap_or_else(|e| {
+                panic!("Metal rejects the pipeline {}: {e}", descriptor.label);
+            }),
+            workgroup_size: MTLSize {
+                depth: depth as usize,
+                ..size(width, height)
+            },
+        }
+    }
+
     fn create_encoder(&self) -> MetalEncoder {
         MetalEncoder {
             commands: autoreleasepool(|_| self.commands()),
@@ -405,6 +432,83 @@ impl Backend for MetalBackend {
         });
     }
 
+    fn compute(
+        &self,
+        encoder: &mut MetalEncoder,
+        label: &str,
+        pipeline: &MetalComputePipeline,
+        group: &MetalBindGroup,
+        [x, y]: [u32; 2],
+    ) {
+        if x == 0 || y == 0 {
+            return;
+        }
+        autoreleasepool(|_| {
+            let pass = encoder.commands.computeCommandEncoder();
+            let pass = pass.expect("Metal cannot record any more commands");
+            pass.setLabel(Some(&NSString::from_str(label)));
+            pass.setComputePipelineState(&pipeline.state);
+            for (binding, resource) in group.0.iter().enumerate() {
+                let slot = slot(0, binding);
+                // SAFETY: The slot is in the range that Metal has, and the encoder keeps
+                // everything alive.
+                unsafe {
+                    match resource {
+                        BoundResource::Uniform(buffer) | BoundResource::Storage(buffer) => {
+                            pass.setBuffer_offset_atIndex(Some(&buffer.current()), 0, slot);
+                        }
+                        BoundResource::Texture(texture) => {
+                            pass.setTexture_atIndex(Some(texture), slot);
+                        }
+                    }
+                }
+            }
+            let sizes = NonNull::from(&ARRAY_SIZES).cast();
+            // SAFETY: Metal copies the numbers, and all of them are there.
+            unsafe {
+                pass.setBytes_length_atIndex(sizes, size_of_val(&ARRAY_SIZES), ARRAY_SIZES_SLOT);
+            }
+            pass.dispatchThreadgroups_threadsPerThreadgroup(size(x, y), pipeline.workgroup_size);
+            pass.endEncoding();
+        });
+    }
+
+    fn copy_buffer_to_texture(
+        &self,
+        encoder: &mut MetalEncoder,
+        (buffer, offset): (&MetalBuffer, u64),
+        row_bytes: u32,
+        (texture, place): (&MetalTexture, Place),
+        width: u32,
+        height: u32,
+    ) {
+        assert!(place.x + width <= texture.width() && place.y + height <= texture.height());
+        assert!(place.layer < texture.layers());
+        assert!(width * texture.format().bytes_per_pixel() <= row_bytes);
+        let buffer = buffer.current();
+        let length = row_bytes as usize * height as usize;
+        assert!(offset as usize + length <= buffer.length());
+        autoreleasepool(|_| {
+            let blit = encoder.commands.blitCommandEncoder();
+            let blit = blit.expect("Metal cannot record any more commands");
+            // SAFETY: Everything that is read and written was checked above.
+            unsafe {
+                blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                    &buffer,
+                    offset as usize,
+                    row_bytes as usize,
+                    length,
+                    size(width, height),
+                    &texture.0,
+                    place.layer as usize,
+                    0,
+                    origin(place),
+                );
+            }
+            blit.endEncoding();
+        });
+    }
+
     fn submit(&self, encoder: MetalEncoder, ends_frame: bool) {
         let mut progress = self.shared.progress.borrow_mut();
         progress.submit(encoder.commands, ends_frame);
@@ -460,7 +564,7 @@ impl Backend for MetalBackend {
             buffer
                 .contents()
                 .cast::<u8>()
-                .copy_to_nonoverlapping(std::ptr::NonNull::from(&mut data[..]).cast(), length);
+                .copy_to_nonoverlapping(NonNull::from(&mut data[..]).cast(), length);
         }
         Ok(data)
     }

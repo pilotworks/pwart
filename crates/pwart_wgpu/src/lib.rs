@@ -13,8 +13,8 @@ use std::{
 
 use pwart_hal::{
     Attribute, Backend, BackendError, Binding, Blend, BlendFactor, BufferUsage, Capabilities,
-    Extent, Load, PipelineDescriptor, Place, RenderPass, Resource, ShaderSource, Texture,
-    TextureDescriptor, TextureFormat,
+    ComputePipelineDescriptor, Extent, Load, PipelineDescriptor, Place, RenderPass, Resource,
+    ShaderSource, Texture, TextureDescriptor, TextureFormat,
 };
 
 pub use context::{ContextError, WgpuContext};
@@ -138,6 +138,7 @@ impl Backend for WgpuBackend {
     type BindGroup = WgpuBindGroup;
     type Shader = wgpu::ShaderModule;
     type Pipeline = wgpu::RenderPipeline;
+    type ComputePipeline = wgpu::ComputePipeline;
     type Encoder = WgpuEncoder;
     type Pass<'e> = WgpuPass<'e>;
 
@@ -151,6 +152,8 @@ impl Backend for WgpuBackend {
                 .max_buffer_size
                 .min(limits.max_storage_buffer_binding_size),
             uniform_alignment: limits.min_uniform_buffer_offset_alignment,
+            // Old devices behind OpenGL do not have it.
+            has_compute: limits.max_compute_workgroups_per_dimension > 0,
         }
     }
 
@@ -167,6 +170,7 @@ impl Backend for WgpuBackend {
             BufferUsage::Uniform => wgpu::BufferUsages::UNIFORM,
             BufferUsage::Storage => wgpu::BufferUsages::STORAGE,
             BufferUsage::Vertex => wgpu::BufferUsages::VERTEX,
+            BufferUsage::Output => wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         };
         self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -253,7 +257,11 @@ impl Backend for WgpuBackend {
                 Binding::Uniform => (both, buffer(wgpu::BufferBindingType::Uniform, true)),
                 Binding::Storage => {
                     let ty = wgpu::BufferBindingType::Storage { read_only: true };
-                    (both, buffer(ty, false))
+                    (both | wgpu::ShaderStages::COMPUTE, buffer(ty, false))
+                }
+                Binding::Output => {
+                    let ty = wgpu::BufferBindingType::Storage { read_only: false };
+                    (wgpu::ShaderStages::COMPUTE, buffer(ty, false))
                 }
                 Binding::Texture => (
                     wgpu::ShaderStages::FRAGMENT,
@@ -381,6 +389,28 @@ impl Backend for WgpuBackend {
         self.device.create_render_pipeline(&descriptor)
     }
 
+    fn create_compute_pipeline(
+        &self,
+        descriptor: &ComputePipelineDescriptor<'_, Self>,
+    ) -> wgpu::ComputePipeline {
+        let layout = self
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(descriptor.label),
+                bind_group_layouts: &[Some(&descriptor.layout.layout)],
+                immediate_size: 0,
+            });
+        self.device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(descriptor.label),
+                layout: Some(&layout),
+                module: descriptor.shader,
+                entry_point: Some(descriptor.entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+    }
+
     fn create_encoder(&self) -> WgpuEncoder {
         WgpuEncoder {
             encoder: self
@@ -438,6 +468,58 @@ impl Backend for WgpuBackend {
                 width: size.width,
                 height: size.height,
                 depth_or_array_layers: size.layers,
+            },
+        );
+    }
+
+    fn compute(
+        &self,
+        encoder: &mut WgpuEncoder,
+        label: &str,
+        pipeline: &wgpu::ComputePipeline,
+        group: &WgpuBindGroup,
+        [x, y]: [u32; 2],
+    ) {
+        let times = encoder.queries.as_mut().and_then(timer::times_of_pass);
+        let timestamp_writes = times.map(|t| wgpu::ComputePassTimestampWrites {
+            query_set: t.query_set,
+            beginning_of_pass_write_index: t.beginning_of_pass_write_index,
+            end_of_pass_write_index: t.end_of_pass_write_index,
+        });
+        let mut pass = encoder
+            .encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(label),
+                timestamp_writes,
+            });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group.group, &[]);
+        pass.dispatch_workgroups(x, y, 1);
+    }
+
+    fn copy_buffer_to_texture(
+        &self,
+        encoder: &mut WgpuEncoder,
+        (buffer, offset): (&wgpu::Buffer, u64),
+        row_bytes: u32,
+        (texture, place): (&WgpuTexture, Place),
+        width: u32,
+        height: u32,
+    ) {
+        encoder.encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset,
+                    bytes_per_row: Some(row_bytes),
+                    rows_per_image: None,
+                },
+            },
+            at(texture, place),
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
             },
         );
     }

@@ -11,6 +11,7 @@ use crate::{
     Error,
     atlas::Atlas,
     buffer::GrowBuffer,
+    compute::CoveragePipeline,
     filter_pipeline::FilterPipeline,
     images::ImageCache,
     layers::{Backdrop, LayerPool, texture_size},
@@ -66,6 +67,8 @@ pub(crate) struct ShapePipeline<B: Backend> {
     images: ImageCache<B>,
     /// In binding order: masks, small images.
     atlases: [Atlas<B>; 2],
+    /// `None` if the backend has no compute shaders.
+    coverage: Option<CoveragePipeline<B>>,
     layers: LayerPool<B>,
     filters: FilterPipeline<B>,
     format: TextureFormat,
@@ -117,6 +120,10 @@ impl<B: Backend> ShapePipeline<B> {
             instances,
             images,
             atlases,
+            coverage: gpu
+                .capabilities()
+                .has_compute
+                .then(|| CoveragePipeline::new(gpu)),
         }
     }
 
@@ -144,8 +151,8 @@ impl<B: Backend> ShapePipeline<B> {
         ];
         let [mask_atlas, image_atlas] = &mut self.atlases;
         uploaded += caches.masks.slots.upload_bytes() + caches.small_images.upload_bytes();
-        let mut replaced = mask_atlas.sync(gpu, &mut caches.masks.slots);
-        replaced |= image_atlas.sync(gpu, &mut caches.small_images);
+        let (mut replaced, jobs) = mask_atlas.sync(gpu, &mut caches.masks.slots);
+        replaced |= image_atlas.sync(gpu, &mut caches.small_images).0;
 
         // One per layer, as far apart as dynamic offsets have to be.
         let limits = gpu.capabilities();
@@ -183,6 +190,16 @@ impl<B: Backend> ShapePipeline<B> {
         if replaced {
             self.bind_group =
                 create_bind_group(gpu, &self.layout, &self.frames, &self.tables, &self.atlases);
+        }
+        if let Some(coverage) = &mut self.coverage {
+            match coverage.run(gpu, &jobs, self.atlases[0].texture()) {
+                Ok(bytes) => uploaded += bytes,
+                Err(e) => {
+                    // The atlas has places for masks that were never made.
+                    caches.masks.slots.reset();
+                    result = Err(e);
+                }
+            }
         }
         result?;
         let instances: &[u8] = cast_slice(&plan.instances);

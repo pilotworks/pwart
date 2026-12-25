@@ -2,7 +2,7 @@ use pwart_core::{
     Affine, AlphaType, BlendMode, Canvas, Color, Image, Paint, Picture, Pixmap, Point, RRect,
     Radius, Rect, Sampling, Shader, Stop, TileMode,
 };
-use pwart_testing::{Random, strange_picture};
+use pwart_testing::{Random, Tolerance, assert_images_match, scenes, strange_picture};
 
 const BLACK: Paint = Paint::fill(Color::BLACK);
 
@@ -519,5 +519,34 @@ fn neighbors_outside_the_source_do_not_bleed_in() {
 fn strange_input_never_panics() {
     for seed in 0..2000 {
         pwart_raster::render(&strange_picture(seed), 4, 4, None);
+    }
+}
+
+/// Drawing a picture must be the same as drawing what is in it.
+#[test]
+fn pictures_inside_of_pictures_look_like_their_content() {
+    let small = Affine::scale(0.4, 0.4);
+    // Large numbers of commands, and nothing that others do not have as well.
+    let skipped = ["grid_10000", "nested_pictures"];
+    let scenes: Vec<_> = scenes::ALL
+        .iter()
+        .filter(|scene| !skipped.contains(&scene.name))
+        .collect();
+    for pair in scenes.windows(2) {
+        let record = |is_nested: bool| {
+            let mut canvas = Canvas::new(Rect::default());
+            canvas.concat(small);
+            pair[0].record(&mut canvas);
+            if is_nested {
+                let mut inner = Canvas::new(Rect::default());
+                pair[1].record(&mut inner);
+                canvas.draw_picture(&inner.finish(), Affine::IDENTITY);
+            } else {
+                pair[1].record(&mut canvas);
+            }
+            pwart_raster::render(&canvas.finish(), 160, 120, Some(Color::WHITE))
+        };
+        let name = format!("nested-{}", pair[1].name);
+        assert_images_match(&name, &record(false), &record(true), Tolerance::EXACT);
     }
 }

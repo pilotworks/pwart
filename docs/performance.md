@@ -67,14 +67,46 @@ The layer of our own costs nothing that can be measured. Handing work to Metal d
 1. **Skip before computing.** Planning looked at every glyph of a page to find out that it is not visible. Now the bounds of a whole run are enough, and they are remembered.
 2. **Shaders pay for what they could do.** Shadows computed all 16 strips even below the box that hides them. A loop over four corners with an array was slow, but writing the same formula out four times made *every* pixel slower, including those of text: the GPU runs fewer pixels at once when a shader needs more registers. Now there is one place that computes a corner.
 3. **Clips that cover a shape completely are left out** of its chain, so only shapes near an edge pay for them.
-4. **Smaller blurs on a smaller copy.** The limit was at 8 pixels and is now at 4. Below, the result would differ from the exact blur by more than 2 of 255.
+4. **Smaller blurs on a smaller copy.** The limit was at 8 pixels went to 4 in M8, and to 3.5 with a better filter for shrinking. Below, some results would differ from the exact blur by more than 2 of 255.
 5. **Edges that cancel out.** Neighboring pieces of a stroke share an edge, once in each direction. Leaving out both changes nothing, and the time per row grows with the square of the number of edges.
+
+## Paths: CPU and compute shaders
+
+Apple M1 Pro (Metal), 25 December 2026, 3024 x 1964 pixels, `pwart_bench -- metal chang cpu` and `... gpu` in turns, the commit that adds this section. Milliseconds per frame, the fastest of three medians, while other programs were busy. The GPU times include drawing the picture. All paths change in every frame, so no mask can be used again.
+
+| Picture | CPU time: masks by CPU | by compute | GPU time: masks by CPU | by compute |
+|---|--:|--:|--:|--:|
+| Path of 100 px | 0.26 | 0.05 | 1.82 | 1.65 |
+| Path of 250 px | 0.42 | 0.04 | 1.84 | 1.45 |
+| Path of 500 px | 1.09 | 0.07 | 1.47 | 1.46 |
+| Path of 1000 px | 3.08 | 0.13 | 2.19 | 2.04 |
+| Path of 1800 px | 10.04 | 0.21 | 2.99 | 3.93 |
+| Stroke of 800 px | 2.66 | 0.17 | 2.03 | 2.82 |
+| 50 paths of 300 px | 26.82 | 0.98 | 3.75 | 11.47 |
+| Map with 20,000 edges | 147.88 | 1.91 | 3.91 | 15.41 |
+
+## Smaller blurs and photos
+
+Same machine and day, whole screen, GPU time in ms. The column for M8 is from the table at the top, on `wgpu`.
+
+| Sigma | M8 | Now |
+|---|--:|--:|
+| 3 px | | 6.49 |
+| 4 px | 25.08 | 7.02 |
+| 8 px | 10.91 | 5.87 |
+| 32 px | 5.71 | 5.56 |
+| 256 px | 5.62 | 5.84 |
+
+Most of the difference for small blurs is a single check: every sample asked whether it was outside of the image. Pixels that are far enough from the edges now skip that, which alone made a sigma of 3 px three times faster.
+
+Shrinking a photo of 12 million pixels went from 30, 17 and 10 ms to 22, 9 and 5 ms, for a half, a quarter and an eighth of the size.
+
+A key press in a note of 20,000 characters takes 3.7 ms in `pwart_notes`, for the layout, both scroll areas and the glass (`--typing-test`).
 
 ## Still slow
 
-- Blurs with a sigma between 3 and 4 device pixels take 25 ms for a whole 3024 x 1964 screen. Reading two pixels at once with a sampler could halve that.
 - 32 clips inside of each other. A mask would be faster, but no real page with that many is known, see [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader).
-- Shrinking a photo of 12 million pixels takes 43 to 100 ms, once, in the frame that shows it first. See [D23](decisions.md#d23-shrink-images-on-the-cpu-instead-of-using-mipmaps).
+- Many large paths that change in every frame keep the GPU busy: 11 ms more for the map above. Pixels where edges meet take 64 samples each.
 - Layers as large as the screen cost about 1 ms each.
 - After a change, all commands are compared again, not just those that are visible: 1.8 ms for the page above.
 - Nothing has been measured on another GPU, on the web or on a phone.

@@ -82,10 +82,10 @@ impl DeviceFilter {
         };
         let blurred = |sigma: &[f32; 2]| {
             let [dx, dy] = sigma.map(|s| {
-                // On a smaller copy, a blur reaches a little farther: up to one block
-                // each for shrinking, enlarging, and rounding up the kernel.
+                // On a smaller copy, a blur reaches a little farther: up to one block for
+                // rounding up the kernel, and three for shrinking and enlarging.
                 let block = blur_block(s);
-                let extra = if block > 1 { 3 * block } else { 0 };
+                let extra = if block > 1 { 4 * block } else { 0 };
                 kernel_radius(f64::from(s)) as i32 + extra
             });
             moved(r, [-dx, -dy, dx, dy])
@@ -167,11 +167,11 @@ pub fn layer_region(
 }
 
 /// Blurs up to this standard deviation are done at full size. Lower is faster, but
-/// below about 2 pixels the small copy no longer holds a smooth blur.
-const MAX_DIRECT_SIGMA: f32 = 4.0;
+/// below about 1.3 pixels the small copy no longer holds a smooth blur.
+const MAX_DIRECT_SIGMA: f32 = 3.5;
 
 /// How many pixels along an axis the GPU renderer turns into one before it blurs. A
-/// power of two, which leaves a standard deviation between about 2 and 4.
+/// power of two, which leaves a standard deviation between about 1.6 and 3.5.
 ///
 /// Here, because layers have to be large enough for it.
 pub fn blur_block(sigma: f32) -> i32 {

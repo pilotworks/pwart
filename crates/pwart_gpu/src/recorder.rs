@@ -32,6 +32,31 @@ impl<B: Backend> Recorder<B> {
         self.gpu.copy_texture(&mut self.encoder, from, to, size);
     }
 
+    pub fn compute(
+        &mut self,
+        label: &str,
+        pipeline: &B::ComputePipeline,
+        group: &B::BindGroup,
+        workgroups: [u32; 2],
+    ) {
+        let encoder = &mut self.encoder;
+        self.gpu
+            .compute(encoder, label, pipeline, group, workgroups);
+    }
+
+    pub fn copy_buffer(
+        &mut self,
+        from: (&B::Buffer, u64),
+        row_bytes: u32,
+        to: (&B::Texture, Place),
+        width: u32,
+        height: u32,
+    ) {
+        let encoder = &mut self.encoder;
+        self.gpu
+            .copy_buffer_to_texture(encoder, from, row_bytes, to, width, height);
+    }
+
     pub fn submit(self, ends_frame: bool) {
         self.gpu.submit(self.encoder, ends_frame);
     }

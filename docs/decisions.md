@@ -182,7 +182,7 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 
 **Why:** at most 25 samples per pixel and axis, with a result that differs from the exact blur by at most 2 of 255 in all scenes. The CPU renderer always does the exact blur, so this stays checked.
 
-**Cost:** shrinking and enlarging are not exactly Gaussian. Linear interpolation blurs most in the middle between two pixels and not at all on top of one, so M8 replaced it by a quadratic B-spline, which blurs equally everywhere. The small image can then have a sigma as low as 2 instead of 4, which made the slowest blurs more than four times faster.
+**Cost:** shrinking and enlarging are not exactly Gaussian. Linear interpolation blurs most in the middle between two pixels and not at all on top of one, so M8 replaced it by a quadratic B-spline, which blurs equally everywhere. Shrinking had the same problem, so the last halving now uses the weights 1, 3, 3, 1 instead of an average. The small image can then have a sigma as low as 1.6 instead of 4.
 
 **Revisit when:** M8 measures blurs on mobile.
 
@@ -214,9 +214,9 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 
 **Why:** a copy of just the part that is drawn, just as large as needed, has none of these problems. A photo of 48 MB shown as a thumbnail sends less than 1 MB to the GPU. Both renderers share the code. The remaining reduction is less than a half, which linear filtering can do.
 
-**Cost:** the first frame with a large photo waits for the CPU. For 12 million pixels, that took 43 to 100 ms on a machine that was busy with other programs, which is several dropped frames. Copies are made again when an animated size passes a power of two.
+**Cost:** the first frame with a large photo waits for the CPU. For 12 million pixels, that is 5 ms if the copy has an eighth of the size, 9 ms for a quarter and 22 ms for half. `prepare_images` does it in advance, on a thread of the host. Copies are made again when an animated size passes a power of two.
 
-**Revisit when:** the browser shows large photos. The work could move to another thread, since images are immutable.
+**Revisit when:** hosts forget to prepare images, and it shows.
 
 ## D24. Limit work by counting, not by time
 
@@ -226,7 +226,9 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 
 **Cost:** a slow machine waits longer than intended, unless the host lowers the limit. A path of enormous detail that somebody really wants to see is refused, unless the host raises it.
 
-**Revisit when:** paths move to compute shaders in M9.
+**With compute shaders,** only sorting edges into tiles counts, which is little work. How long the GPU takes is not limited, except by the number of edges per tile.
+
+**Revisit when:** a hostile picture is found that keeps the GPU busy for too long.
 
 ## D25. Write shaders in WGSL and translate them
 
@@ -239,3 +241,17 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 **Checks are off:** `wgpu` makes every access to a buffer safe, because shaders from web pages are not to be trusted. Ours are part of the library and compute all indices from data that the renderer made, so the Metal backend leaves these checks out. The two backends therefore differ by one step in some pixels.
 
 **Revisit when:** startup is too slow, or `naga` too large for some host. The translation could then happen when pwart is built.
+
+## D26. Sort edges on the CPU, compute coverage on the GPU
+
+**Considered:** doing everything on the GPU, like Vello: flattening, sorting and coverage in about a dozen shaders with several prefix sums. Also triangles with a stencil buffer, or multisampling, which have few steps of coverage.
+
+**Why this split:** of the time that the CPU needs for a mask, nearly all goes into computing coverage row by row. Flattening and sorting take 2 ms even for 20,000 edges. One shader is much easier to understand and debug than twelve, and the sorting can be tested without a GPU.
+
+**Why the result goes into the atlas:** drawing, clipping and caching stay the same, and a path that does not change costs nothing.
+
+**Why not for small paths:** glyphs would each need a copy from the buffer to the atlas. Below about 100 pixels, neither way is clearly faster.
+
+**Cost:** the backend needs compute shaders, or the CPU does all of it as before. The GPU also spends time on it, which matters if the GPU is the bottleneck.
+
+**Revisit when:** flattening becomes the slowest part, for example for maps with millions of edges.

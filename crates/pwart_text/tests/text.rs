@@ -210,3 +210,24 @@ fn damaged_fonts_never_panic() {
         }
     }
 }
+
+#[test]
+fn cursors_find_their_place_in_shaped_text() {
+    for text in ["Tiếng Việt", "e\u{302}\u{301}x ffi", "a"] {
+        let shaped = shape(&noto(), text);
+        let mut last = -1.0;
+        for (index, c) in text.char_indices() {
+            if ('\u{300}'..'\u{370}').contains(&c) {
+                continue;
+            }
+            let x = shaped.position_of(text, index);
+            assert!(x > last, "{text:?} at {index}: {x}");
+            assert_eq!(shaped.index_at(text, x + 0.1), index, "{text:?}");
+            last = x;
+        }
+        assert_eq!(shaped.position_of(text, text.len()), shaped.advance);
+        assert_eq!(shaped.index_at(text, f32::MAX), text.len());
+        assert_eq!(shaped.index_at(text, -5.0), 0);
+        assert_eq!(shaped.index_at(text, f32::NAN), 0);
+    }
+}

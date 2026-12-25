@@ -1,6 +1,6 @@
 # API
 
-> **Design draft, partly implemented.** Working as described: everything except `draw_picture` on `Canvas`. `Paint` has no `anti_alias` yet. Signatures may change during implementation; when they do, update this document in the same commit.
+> **Design draft, partly implemented.** Working as described: everything. `Paint` has no `anti_alias` yet. Signatures may change during implementation; when they do, update this document in the same commit.
 
 ## Example
 
@@ -169,6 +169,7 @@ pub struct BoxShadow { pub offset: Point, pub blur_sigma: f32, pub spread: f32, 
 - `save_layer` draws what follows on its own, starting out transparent. Clips that are already active apply once, to the finished layer. Clips made inside end with it. `bounds` is in local coordinates and rounded out to whole device pixels; content outside is cut off, which keeps layers small. `with_save` and `with_layer` close themselves.
 - Axis-aligned clip rects are intersected as geometry, so clipping twice along the same edge fades it only once. The coverage of all other clips is multiplied.
 - `draw_drrect` draws the coverage of `outer` minus that of `inner`, used for a `border` with the same color on all four sides. Nothing is left where the edges coincide, so a side may have zero width. An empty `inner` leaves no hole.
+- `draw_picture` copies the commands of another picture, but not the paths, glyphs and images they use. Transforms and clips in it end with it. It belongs to the current layer, so blend modes and backdrop filters in it see what is already there.
 - `draw_image` stretches `src`, in image pixels, over `dst`. Pixels outside `src` never bleed in. The shader of `paint` is ignored; its alpha and blend mode are used.
 
 ## Shadows and filters
@@ -223,6 +224,7 @@ pub struct GlyphRun {
 - `Font` is a handle to a `GlyphSource`, a trait with two functions: the outline of a glyph, and optionally an image of it. `FontFace` implements it for font files; hosts can implement it for their own glyphs, such as icons.
 - Glyph positions are rounded: along the line to a quarter of a device pixel, across to a whole one. Rotated and skewed text uses quarters both ways. Glyphs larger than 128 device pixels are not rounded.
 - Glyphs with an image, such as emoji, keep their colors. Only the alpha of the paint, the alpha of a solid color, and the blend mode apply to them.
+- `ShapedText::position_of` and `index_at` convert between places in the text and on the line, for cursors, selections and clicks. Both are for text from left to right.
 - Fonts are untrusted data. `from_bytes` rejects unusable ones; glyphs that turn out to be broken are not drawn.
 
 Keep a `FontFace` for as long as its text may be drawn again. Glyphs are cached per face, so loading the same file twice does the work twice.
@@ -234,6 +236,8 @@ let image = Image::from_rgba8(width, height, pixels, AlphaType::Unpremultiplied)
 ```
 
 `Image` is immutable; upload happens on first render. Returns an error if the length of `pixels` does not match the size, or if the image is empty. The renderer keeps the texture for as long as the image exists.
+
+Large photos that are drawn small have to be shrunk first. This takes a few milliseconds for each, in the frame that shows them first. To avoid that, call `pwart::raster::prepare_images(&picture)` on another thread before drawing the picture. The copies are kept in the `Image`, so every renderer finds them.
 
 ## Rendering
 
@@ -277,6 +281,10 @@ Anyone can put a path on a web page that takes seconds, or a thousand blurred la
 - `path_steps`: work for turning new paths into masks. What does not fit is left out and counted in `FrameStats::postponed`: draw another frame and it appears. A path that exceeds the limit on its own never does, and is counted in `refused`. The CPU renderer has no such limit.
 - `layer_bytes`: memory for layers and filters. When it runs out, layers are drawn in several parts, which takes longer but changes nothing. Layers that do not even fit alone are left out and counted in `refused`.
 - Not limited: how long the GPU takes.
+
+### Who rasterizes paths
+
+`Renderer::set_path_method` chooses between the CPU and compute shaders. The default, `Auto`, uses compute shaders for masks from 128 x 128 pixels on, if the backend has them. Both look the same, except for a rounding error of at most 2 of 255.
 
 ### Losing the device
 

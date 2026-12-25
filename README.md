@@ -4,7 +4,7 @@ A general-purpose, cross-platform 2D graphics library that runs on the GPU, writ
 
 It is meant for anything that draws in 2D: app UIs, editors, charts, 2D games, browsers. A custom browser is the first user and helps decide what gets built first, but the library knows nothing about HTML or CSS.
 
-> **Status: M8 is written, except for phones.** `Canvas` draws text with color emoji, and fills or strokes rounded rects and arbitrary paths, with colors, gradients and images. It supports nested clips, layers with group opacity, all blend modes of CSS, box shadows, blurs and the other filters of CSS, and any affine transform, on the GPU and on the CPU. Long pages scroll at 120 Hz on the development machine, because finished parts are kept as tiles. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
+> **Status: M9 is written, except for phones.** `Canvas` draws text with color emoji, and fills or strokes rounded rects and arbitrary paths, with colors, gradients and images. It supports nested clips, layers with group opacity, all blend modes of CSS, box shadows, blurs and the other filters of CSS, and any affine transform, on the GPU and on the CPU. Long pages scroll at 120 Hz on the development machine, because finished parts are kept as tiles. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
 
 ## Goals
 
@@ -75,10 +75,14 @@ Open a window (left and right arrows switch scenes, Esc quits):
 cargo run -p pwart_viewer
 ```
 
-The scenes `card` and `chart` show what it looks like when put together. A long page to scroll through:
+The scenes `card` and `chart` show what it looks like when put together. A long page to scroll through, and a small program for notes:
 
 ```bash
 cargo run --release -p pwart_viewer -- page
+```
+
+```bash
+cargo run --release -p pwart_notes
 ```
 
 Show any text in the fonts of the system:

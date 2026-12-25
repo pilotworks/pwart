@@ -2,7 +2,7 @@
 //! each frame.
 
 use pwart::{
-    AlphaType, BlendMode, Canvas, Color, FillRule, Filter, Image, LayerPaint, Paint, Path,
+    Affine, AlphaType, BlendMode, Canvas, Color, FillRule, Filter, Image, LayerPaint, Paint, Path,
     PathBuilder, Picture, Point, RRect, Rect, Sampling, Stroke,
 };
 use pwart_testing::{fonts, page::Page};
@@ -25,12 +25,19 @@ pub const ALL: &[Entry] = &[
     ("long page, scrolling", scrolling),
     ("10,000 rects", || still(rects())),
     ("screen of text", || still(text())),
-    ("path that changes", changing_path),
-    ("stroke that changes", changing_stroke),
+    ("path that changes, 100 px", || changing_path(50.0)),
+    ("path that changes, 250 px", || changing_path(125.0)),
+    ("path that changes, 500 px", || changing_path(250.0)),
+    ("path that changes, 1000 px", || changing_path(500.0)),
+    ("path that changes, 1800 px", || changing_path(900.0)),
+    ("stroke that changes, 800 px", changing_stroke),
+    ("50 paths that change, 300 px", many_paths),
+    ("map that changes, 20,000 edges", changing_map),
     ("clips, 1 deep", || still(clips(1))),
     ("clips, 8 deep", || still(clips(8))),
     ("clips, 32 deep", || still(clips(32))),
     ("clip by path", || still(path_clip())),
+    ("blur 3 px, whole screen", || still(blur(3.0))),
     ("blur 4 px, whole screen", || still(blur(4.0))),
     ("blur 8 px, whole screen", || still(blur(8.0))),
     ("blur 32 px, whole screen", || still(blur(32.0))),
@@ -162,9 +169,9 @@ fn blob(size: f32, phase: f32) -> Path {
     builder.finish(FillRule::NonZero)
 }
 
-fn changing_path() -> Frames {
-    Box::new(|index| {
-        let path = blob(900.0, index as f32 * 0.1);
+fn changing_path(radius: f32) -> Frames {
+    Box::new(move |index| {
+        let path = blob(radius, index as f32 * 0.1);
         frame(record(|c| c.draw_path(&path, &Paint::fill(Color::BLACK))))
     })
 }
@@ -174,6 +181,54 @@ fn changing_stroke() -> Frames {
         let path = blob(400.0, index as f32 * 0.1);
         let paint = Paint::fill(Color::BLACK).with_stroke(Stroke::new(12.0));
         frame(record(|c| c.draw_path(&path, &paint)))
+    })
+}
+
+/// Like a chart or an illustration that is animated.
+fn many_paths() -> Frames {
+    Box::new(|index| {
+        frame(record(|c| {
+            for i in 0..50 {
+                let path = blob(150.0, (index + 7 * i) as f32 * 0.1);
+                let (x, y) = ((i % 10) as f32 * 280.0, (i / 10) as f32 * 350.0);
+                let color = Color::new(i as f32 / 50.0, 0.4, 0.6, 0.8);
+                c.with_save(|c| {
+                    c.concat(Affine::translate(x - 850.0, y - 800.0));
+                    c.draw_path(&path, &Paint::fill(color));
+                });
+            }
+        }))
+    })
+}
+
+/// Countries with ragged borders, while zooming in.
+fn changing_map() -> Frames {
+    Box::new(|index| {
+        let mut builder = PathBuilder::new();
+        for country in 0..40 {
+            let (x, y) = ((country % 8) as f32 * 340.0, (country / 8) as f32 * 360.0);
+            for i in 0..500 {
+                let angle = i as f32 / 500.0 * std::f32::consts::TAU;
+                let ragged = (angle * 37.0 + country as f32).sin() * (angle * 91.0).cos();
+                let radius = 150.0 + 14.0 * ragged;
+                let p = Point::new(
+                    170.0 + x + radius * angle.cos(),
+                    180.0 + y + radius * angle.sin(),
+                );
+                if i == 0 {
+                    builder.move_to(p);
+                } else {
+                    builder.line_to(p);
+                }
+            }
+            builder.close();
+        }
+        let path = builder.finish(FillRule::NonZero);
+        let zoom = 1.0 + index as f32 * 0.001;
+        frame(record(|c| {
+            c.concat(Affine::scale(zoom, zoom));
+            c.draw_path(&path, &Paint::fill(Color::BLACK));
+        }))
     })
 }
 

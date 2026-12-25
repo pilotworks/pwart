@@ -23,7 +23,7 @@ pub use color::Color;
 pub use filter::{BoxShadow, DropShadow, Filter};
 pub use font::{Font, GlyphImage, GlyphRun, GlyphSource, PositionedGlyph};
 pub use geometry::{Point, Rect};
-pub use image::{AlphaType, Image, ImageError, WeakImage};
+pub use image::{AlphaType, CopyKey, Image, ImageError, WeakImage};
 pub use paint::{LayerPaint, Paint, Sampling, Shader, Stop, TileMode};
 pub use path::{FillRule, Path, PathBuilder, PathElement};
 pub use picture::{

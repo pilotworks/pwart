@@ -1,7 +1,9 @@
 // Included once for every backend, by a module with a function `backend`.
 
-use pwart_core::{Affine, AlphaType, BlendMode, Canvas, Image, LayerPaint, Paint, Shader};
-use pwart_testing::{Tolerance, assert_images_match, random_picture, scenes};
+use pwart_core::{
+    Affine, AlphaType, BlendMode, Canvas, Image, LayerPaint, Paint, Shader, Stroke,
+};
+use pwart_testing::{Tolerance, assert_images_match, random_path, random_picture, scenes};
 
 use super::*;
 use crate::{OFFSCREEN_FORMAT, Offscreen};
@@ -254,4 +256,48 @@ fn copies_of_the_target_split_passes() {
     // Apart from each other, one copy is enough.
     assert_eq!(passes(30.0, BlendMode::Multiply), 2);
     assert_eq!(passes(10.0, BlendMode::Multiply), 6);
+}
+
+/// Compute shaders have to agree with the rasterizer of the CPU, for shapes that cross
+/// themselves as well.
+#[test]
+fn computed_paths_match_the_cpu() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: OFFSCREEN_FORMAT,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    let target = Offscreen::new(&gpu, 700, 500).unwrap();
+    let (mut worst, mut off_by_more, mut computed) = (0, 0, 0);
+    for seed in 0..150 {
+        let path = random_path(seed, 700.0, 500.0);
+        let mut canvas = Canvas::new(Rect::default());
+        let mut paint = Paint::fill(Color::BLACK);
+        if seed % 3 == 2 {
+            paint = paint.with_stroke(Stroke::new(3.0 + seed as f32 / 10.0));
+        }
+        canvas.concat(Affine::translate(0.3, 0.7));
+        canvas.draw_path(&path, &paint);
+        let picture = canvas.finish();
+        let mut draw = |method| {
+            // Makes the renderer forget the mask.
+            renderer.caches.masks.slots.reset();
+            renderer.set_path_method(method);
+            let clear = Some(Color::WHITE);
+            renderer.render(&picture, target.texture(), clear).unwrap();
+            (target.read().unwrap(), renderer.caches.masks.computed_rows())
+        };
+        let ((expected, _), (actual, rows)) = (draw(PathMethod::Cpu), draw(PathMethod::Gpu));
+        computed += usize::from(rows > 0);
+        let pairs = expected.pixels().iter().zip(actual.pixels());
+        let differences = pairs.map(|(a, b)| a[0].abs_diff(b[0]));
+        let worst_here = differences.clone().max().unwrap();
+        off_by_more += differences.filter(|d| *d > 2).count();
+        worst = worst.max(worst_here);
+    }
+    println!("{computed} computed, worst {worst}, {off_by_more} off by more than 2");
+    // The rest has too many edges in one place.
+    assert!(computed > 100, "only {computed} were computed");
+    // Pixels where the path crosses itself are measured with samples.
+    assert!(worst <= 4 && off_by_more <= 10, "{worst}, {off_by_more} pixels");
 }

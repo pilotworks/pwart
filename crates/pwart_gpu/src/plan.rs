@@ -10,17 +10,17 @@ use pwart_core::{
 
 use pwart_raster::{
     DeviceFilter, GlyphPlacement, ShrinkFactors, device_filters, image_alpha, layer_region,
-    place_glyphs, shrink_factors,
+    place_glyphs, shrink_factors, shrunk_paint,
 };
 
 use crate::{
     Error,
     bounds::{Placement, RunBounds, op_bounds},
     filters::{Edge, FilterPass, device_rect, pixel_rect, plan_filters, trimmed},
-    images::{ShrunkImages, fits_atlas, small_image_cache},
+    images::{fits_atlas, small_image_cache},
     layers::texture_size,
     masks::{MaskCache, PlacedMask},
-    slots::SlotCache,
+    slots::{Content, SlotCache},
 };
 
 /// How many batches a command may look back through. Keeps planning linear.
@@ -385,7 +385,6 @@ pub(crate) struct Caches {
     pub masks: MaskCache,
     /// Small images by id.
     pub small_images: SlotCache<u64>,
-    pub shrunk: ShrunkImages,
     pub runs: RunBounds,
     /// For all layers of a frame together, in bytes.
     pub max_layer_bytes: u64,
@@ -400,7 +399,6 @@ impl Caches {
         Self {
             masks: MaskCache::new(max_page_size, max_pages),
             small_images: small_image_cache(max_page_size, max_pages),
-            shrunk: ShrunkImages::default(),
             runs: RunBounds::default(),
             max_layer_bytes: DEFAULT_LAYER_BYTES,
             max_texture_size: max_page_size as i32,
@@ -410,7 +408,6 @@ impl Caches {
     pub fn begin_frame(&mut self) {
         self.masks.slots.begin_frame();
         self.small_images.begin_frame();
-        self.shrunk.begin_frame();
     }
 }
 
@@ -1093,7 +1090,7 @@ impl Plan {
         factors: Option<ShrinkFactors>,
         caches: &mut Caches,
     ) -> Result<PaintUse, Error> {
-        let shrunk = factors.and_then(|factors| caches.shrunk.get(paint, factors));
+        let shrunk = factors.and_then(|factors| shrunk_paint(paint, factors));
         let paint = shrunk.as_ref().unwrap_or(paint);
         self.paints.push(gpu_paint(paint, &mut self.stops));
         let id = (self.paints.len() - 1) as u32;
@@ -1118,7 +1115,7 @@ impl Plan {
     ) -> Result<Option<BatchTexture>, Error> {
         if fits_atlas(image) {
             let (width, height) = (image.width(), image.height());
-            let pixels = || image.pixels().data().to_vec();
+            let pixels = || Content::Pixels(image.pixels().data().to_vec());
             let slot = caches
                 .small_images
                 .get_or_insert(image.id(), width, height, pixels)?;
@@ -1953,8 +1950,8 @@ mod tests {
             });
         });
         // Three standard deviations more than the clip, which has a margin of one. And
-        // three blocks of two pixels, because this blur works on a smaller copy.
-        assert_eq!(plan.layers[0].region, square(100.0).outset(22.0, 22.0));
+        // four blocks of two pixels, because this blur works on a smaller copy.
+        assert_eq!(plan.layers[0].region, square(100.0).outset(24.0, 24.0));
         assert_eq!(plan.instances[1].rect_local, [99.0, 9.0, 121.0, 31.0]);
     }
 

@@ -80,6 +80,26 @@ fn fs_downsample(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
     return sum / f32(params.step.x * params.step.y);
 }
 
+// Shrinks to half the size with the weights 1, 3, 3, 1 along each axis that has a step
+// of 2. Unlike plain averages, this blurs nearly the same everywhere.
+@fragment
+fn fs_halve(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let start = vec2<i32>(position.xy) * params.step + params.source_offset;
+    let is_halved = params.step == vec2<i32>(2);
+    let first = select(vec2<i32>(0), vec2<i32>(-1), is_halved);
+    let last = select(vec2<i32>(0), vec2<i32>(2), is_halved);
+    var sum = vec4<f32>(0.0);
+    for (var y = first.y; y <= last.y; y++) {
+        for (var x = first.x; x <= last.x; x++) {
+            let is_inner = vec2<bool>(x == 0 || x == 1, y == 0 || y == 1);
+            let halved = select(vec2<f32>(0.125), vec2<f32>(0.375), is_inner);
+            let weight = select(vec2<f32>(1.0), halved, is_halved);
+            sum += weight.x * weight.y * source_pixel(start + vec2<i32>(x, y));
+        }
+    }
+    return sum;
+}
+
 // Weighted average along one axis. The pixel itself is in the middle of an odd
 // number of samples, so nothing can move.
 @fragment
@@ -96,6 +116,19 @@ fn fs_blur(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let shrinks = exp(-1.0 / (params.sigma * params.sigma));
     var factor = sqrt(shrinks);
     var weight = 1.0;
+    // Most pixels are so far from the edges that nothing has to be checked.
+    let reach = radius * params.step;
+    if all(center >= reach) && all(center + reach < params.source_size) {
+        for (var i = 1; i <= radius; i++) {
+            weight *= factor;
+            factor *= shrinks;
+            let offset = i * params.step;
+            sum += weight * (textureLoad(source, center - offset, 0)
+                + textureLoad(source, center + offset, 0));
+            weights += 2.0 * weight;
+        }
+        return sum / weights;
+    }
     for (var i = 1; i <= radius; i++) {
         weight *= factor;
         factor *= shrinks;

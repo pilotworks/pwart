@@ -1,4 +1,4 @@
-use std::str::FromStr;
+use std::{ops::Range, str::FromStr};
 
 use harfrust::{Buffer, Feature, Language, ShaperFont, Tag, shape};
 use pwart_core::{GlyphRun, Point, PositionedGlyph};
@@ -41,6 +41,68 @@ impl ShapedText {
     pub fn has_missing_glyphs(&self) -> bool {
         self.run.glyphs.iter().any(|glyph| glyph.id == 0)
     }
+
+    /// Where a text cursor stands before the character at a byte index, from the start
+    /// of the run. `text` is what was shaped.
+    ///
+    /// A glyph for several characters, such as a ligature, is divided evenly. Only for
+    /// text from left to right.
+    pub fn position_of(&self, text: &str, index: usize) -> f32 {
+        let mut x = 0.0;
+        for (cluster, advance) in self.clusters(text.len()) {
+            if index >= cluster.end {
+                x += advance;
+            } else if index > cluster.start {
+                let part = &text[cluster.clone()];
+                let count = |s: &str| s.chars().filter(|c| !is_mark(*c)).count().max(1);
+                let before = text
+                    .get(cluster.start..index)
+                    .map_or(0, |s| s.chars().filter(|c| !is_mark(*c)).count());
+                return x + advance * before as f32 / count(part) as f32;
+            } else {
+                break;
+            }
+        }
+        x
+    }
+
+    /// The byte index of the character boundary that is closest to a position. The
+    /// inverse of [`position_of`](Self::position_of).
+    pub fn index_at(&self, text: &str, x: f32) -> usize {
+        // Far away, rounding would make all distances the same.
+        let x = x.clamp(0.0, self.advance.max(0.0));
+        let starts = text.char_indices().filter(|(_, c)| !is_mark(*c));
+        let boundaries = starts.map(|(index, _)| index).chain([text.len()]);
+        let distance = |index: usize| (self.position_of(text, index) - x).abs();
+        boundaries
+            .min_by(|a, b| distance(*a).total_cmp(&distance(*b)))
+            .unwrap_or(0)
+    }
+
+    /// Text ranges that share their glyphs, and how wide they are.
+    fn clusters(&self, end: usize) -> Vec<(Range<usize>, f32)> {
+        let mut clusters: Vec<(Range<usize>, f32)> = Vec::new();
+        for (start, advance) in self.clusters.iter().zip(&self.advances) {
+            match clusters.last_mut() {
+                Some((range, sum)) if range.start == *start => *sum += advance,
+                last => {
+                    if let Some((range, _)) = last {
+                        range.end = *start;
+                    }
+                    clusters.push((*start..end, *advance));
+                }
+            }
+        }
+        clusters
+    }
+}
+
+/// Belongs to the character before, so a cursor never stands in front of it.
+fn is_mark(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x300..=0x36f | 0x200d | 0xfe00..=0xfe0f | 0x1f3fb..=0x1f3ff
+    )
 }
 
 impl FontFace {

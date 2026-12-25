@@ -18,7 +18,7 @@ pub(crate) const FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// Runs the passes of `Plan::filter_passes`.
 pub(crate) struct FilterPipeline<B: Backend> {
     /// In the order of `FilterKind::ALL`.
-    pipelines: [B::Pipeline; 5],
+    pipelines: [B::Pipeline; 6],
     layout: B::BindGroupLayout,
     image_layout: B::BindGroupLayout,
     /// One `GpuFilter` per pass, selected by an offset.
@@ -46,6 +46,7 @@ impl<B: Backend> FilterPipeline<B> {
                     vertex_entry: "vs_main",
                     fragment_entry: match kind {
                         FilterKind::Downsample => "fs_downsample",
+                        FilterKind::Halve => "fs_halve",
                         FilterKind::Blur => "fs_blur",
                         FilterKind::Upsample => "fs_upsample",
                         FilterKind::Shadow => "fs_shadow",

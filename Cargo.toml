@@ -12,6 +12,7 @@ publish = false
 pwart = { path = "crates/pwart" }
 pwart_core = { path = "crates/pwart_core" }
 pwart_gpu = { path = "crates/pwart_gpu" }
+pwart_host = { path = "crates/pwart_host" }
 pwart_hal = { path = "crates/pwart_hal" }
 pwart_metal = { path = "crates/pwart_metal" }
 pwart_raster = { path = "crates/pwart_raster" }

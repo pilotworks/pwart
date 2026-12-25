@@ -1,7 +1,7 @@
 // These tests need a GPU adapter.
 
 use pwart_core::{
-    Affine, AlphaType, Canvas, Color, FillRule, Filter, GlyphRun, Image, Paint, Path, PathBuilder,
+    Affine, AlphaType, Canvas, Color, FillRule, Filter, GlyphRun, Image, LayerPaint, Paint, Path, PathBuilder,
     Picture, Pixmap, Point, PositionedGlyph, RRect, Rect, Shader,
 };
 use pwart_gpu::{
@@ -495,5 +495,30 @@ fn frames_in_a_row_do_not_disturb_each_other() {
                 assert!((i32::from(*value) - expected).abs() <= 1, "frame {i}: {pixel:?}");
             }
         }
+    }
+}
+
+/// Blurs switch to a smaller copy at certain sizes. Thin lines and sharp corners at
+/// uneven places show any difference there.
+#[test]
+fn blurs_of_every_size_match_the_cpu() {
+    let mut gpu = Gpu::new();
+    for sigma in [
+        0.7, 1.5, 2.4, 2.51, 2.8, 3.3, 4.1, 5.05, 6.5, 9.0, 10.1, 14.0, 21.0, 45.0,
+    ] {
+        let picture = record(|c| {
+            let blur = LayerPaint::new().with_filter(Filter::Blur(sigma));
+            c.with_layer(None, &blur, |c| {
+                let paint = Paint::fill(Color::BLACK);
+                for i in 0..12 {
+                    let x = 7.0 + 13.0 * i as f32;
+                    c.draw_rect(Rect::from_xywh(x, 5.0, 1.0, 40.0), &paint);
+                    c.draw_rect(Rect::from_xywh(x, 60.0 + i as f32, 9.0, 20.0), &paint);
+                }
+            });
+        });
+        let actual = gpu.render(&picture, 180, 110, Color::WHITE);
+        let expected = pwart_raster::render(&picture, 180, 110, Some(Color::WHITE));
+        assert_images_match(&format!("blur-{sigma}"), &expected, &actual, CPU_GPU);
     }
 }

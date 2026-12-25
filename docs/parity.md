@@ -17,7 +17,8 @@ This table is the only place that records which features actually work.
 | Linear, radial, conic gradients | `SkGradientShader` | ✅ | ✅ | M2 |
 | Images, smooth at any size | `drawImageRect` | ✅ | ✅ | M2, M8 |
 | Rect and rrect clips | `clipRect`, `clipRRect` | ✅ | ✅ | M2 |
-| Path fill | `drawPath` | ✅ | ✅ | M3 |
+| Path fill | `drawPath` | ✅ | ✅ | M3, M9 |
+| Pictures inside of pictures | `drawPicture` | ✅ | ✅ | M9 |
 | Path clip | `clipPath` | ✅ | ✅ | M3 |
 | Glyphs (no COLR, no hinting) | `drawGlyphs` | ✅ | ✅ | M4 |
 | Layers | `saveLayer` | ✅ | ✅ | M5 |

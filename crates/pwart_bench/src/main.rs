@@ -1,6 +1,8 @@
 //! Measures how long frames take, on the CPU and on the GPU.
 //!
-//! `cargo run --release -p pwart_bench [-- <backend> [<part of a name>]]`
+//! `cargo run --release -p pwart_bench [-- <backend> [<part of a name> [cpu | gpu]]]`
+//!
+//! The last argument says who turns paths into masks.
 
 mod pictures;
 mod report;
@@ -15,8 +17,8 @@ use pwart::{
     Color, Picture, Point, Rect,
     backend::wgpu::WgpuContext,
     gpu::{
-        OFFSCREEN_FORMAT, Offscreen, Renderer, RendererOptions, TileCache, TiledPicture,
-        hal::Backend,
+        OFFSCREEN_FORMAT, Offscreen, PathMethod, Renderer, RendererOptions, TileCache,
+        TiledPicture, hal::Backend,
     },
 };
 use report::{Measured, Report};
@@ -105,11 +107,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let backend = args.next().unwrap_or_else(|| "wgpu".into());
     let filter = args.next().unwrap_or_default();
+    let method = match args.next().as_deref() {
+        Some("cpu") => PathMethod::Cpu,
+        Some("gpu") => PathMethod::Gpu,
+        _ => PathMethod::Auto,
+    };
     println!("{backend}, {WIDTH} x {HEIGHT}");
     match backend.as_str() {
-        "wgpu" => run_all(&filter, || Ok(WgpuContext::headless()?.backend())),
+        "wgpu" => run_all(&filter, method, || Ok(WgpuContext::headless()?.backend())),
         #[cfg(target_vendor = "apple")]
-        "metal" => run_all(&filter, || {
+        "metal" => run_all(&filter, method, || {
             let backend = pwart::backend::metal::MetalBackend::system_default();
             Ok(backend.ok_or("there is no GPU with Metal")?)
         }),
@@ -119,6 +126,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 fn run_all<B: Backend>(
     filter: &str,
+    method: PathMethod,
     backend: impl Fn() -> Result<B, Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     println!("median of {FRAMES} frames in ms, and the worst one\n");
@@ -129,7 +137,9 @@ fn run_all<B: Backend>(
         if name.contains(filter) {
             // A new device each time, so that nothing is cached already.
             let bench = Bench::new(backend()?);
-            let report = bench?.run(make(), is_tiled.then(TileCache::new))?;
+            let mut bench = bench?;
+            bench.renderer.set_path_method(method);
+            let report = bench.run(make(), is_tiled.then(TileCache::new))?;
             println!("{}", report.row(name));
         }
     }

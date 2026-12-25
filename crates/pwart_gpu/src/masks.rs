@@ -3,11 +3,12 @@
 use std::collections::HashSet;
 
 use pwart_core::{Affine, Cap, Join, Path, Rect, Stroke};
-use pwart_raster::{PixelRect, WorkLimit, path_bounds, path_mask_within, snap_position};
+use pwart_raster::{PixelRect, WorkLimit, path_bounds, path_mask_within, snap_position, tile_path};
 
 use crate::{
     Error,
-    slots::{Slot, SlotCache, SlotCacheOptions},
+    compute::{MAX_WIDTH, output_rows},
+    slots::{Content, Slot, SlotCache, SlotCacheOptions},
 };
 
 /// Masks up to this size are rasterized as a whole, even if partly hidden, so
@@ -68,7 +69,30 @@ pub(crate) struct MaskCache {
     pub postponed: usize,
     /// Masks that were left out because they are too expensive.
     pub refused: usize,
+    pub method: PathMethod,
+    /// The GPU can compute masks.
+    pub has_compute: bool,
+    /// Rows of the output that the masks of this frame already need.
+    computed_rows: u32,
 }
+
+/// Who turns paths into masks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PathMethod {
+    /// The GPU for large ones, and the CPU for all others.
+    #[default]
+    Auto,
+    Cpu,
+    /// The GPU whenever it can. For measurements and tests.
+    Gpu,
+}
+
+/// Smaller masks take the CPU less time than it would take to prepare the work for the
+/// GPU. In pixels.
+const MIN_COMPUTED_AREA: u64 = 128 * 128;
+
+/// 64 MiB of output per frame.
+const MAX_COMPUTED_ROWS: u32 = (64 << 20) / MAX_WIDTH;
 
 /// Costs about 0.2 seconds on the development machine.
 pub(crate) const DEFAULT_WORK: u64 = 32_000_000;
@@ -92,6 +116,9 @@ impl MaskCache {
             too_expensive: HashSet::new(),
             postponed: 0,
             refused: 0,
+            method: PathMethod::Auto,
+            has_compute: false,
+            computed_rows: 0,
         }
     }
 
@@ -100,6 +127,7 @@ impl MaskCache {
         self.limit = WorkLimit::new(self.work_per_frame);
         self.postponed = 0;
         self.refused = 0;
+        self.computed_rows = 0;
     }
 
     /// Finds or makes the masks of a path, filled or with a stroke. Together they
@@ -121,7 +149,7 @@ impl MaskCache {
         };
         let Outline { full, shown, .. } = outline;
         if outline.is_small() {
-            self.rasterize(&outline, full)?.map(found);
+            self.rasterize(&outline, full, self.method)?.map(found);
             return Ok(());
         }
         // Cells are counted from the origin of the path. Each one is always made in the
@@ -133,7 +161,9 @@ impl MaskCache {
                 let (left, top) = (x * size, y * size);
                 let end = |start: i32| start.saturating_add(size);
                 let cell = PixelRect::new(left, top, end(left), end(top));
-                if let Some(mask) = self.rasterize(&outline, cell.intersection(full))? {
+                if let Some(mask) =
+                    self.rasterize(&outline, cell.intersection(full), self.method)?
+                {
                     found(mask);
                 }
             }
@@ -153,18 +183,21 @@ impl MaskCache {
             return Ok(None);
         };
         let is_small = outline.is_small();
-        let region = if is_small {
-            outline.full
+        // Which part is visible must not decide who makes the mask, because both round
+        // differently.
+        let (region, method) = if is_small {
+            (outline.full, self.method)
         } else {
-            outline.shown
+            (outline.shown, PathMethod::Cpu)
         };
-        self.rasterize(&outline, region)
+        self.rasterize(&outline, region, method)
     }
 
     fn rasterize(
         &mut self,
         outline: &Outline<'_>,
         region: PixelRect,
+        method: PathMethod,
     ) -> Result<Option<PlacedMask>, Error> {
         let Outline {
             path,
@@ -188,7 +221,7 @@ impl MaskCache {
             }
             None => {
                 let had_everything = self.limit.left() >= self.work_per_frame;
-                let mask = path_mask_within(path, stroke, relative, region, &self.limit);
+                let mask = self.make(path, stroke, relative, region, method);
                 let Some(mask) = mask else {
                     if had_everything {
                         if self.too_expensive.len() >= MAX_REMEMBERED {
@@ -214,6 +247,43 @@ impl MaskCache {
             shift(region.bottom, dy),
         );
         Ok(Some(PlacedMask { device, slot }))
+    }
+}
+
+impl MaskCache {
+    #[cfg(test)]
+    pub fn computed_rows(&self) -> u32 {
+        self.computed_rows
+    }
+
+    /// `None` if that takes more work than is left for this frame.
+    fn make(
+        &mut self,
+        path: &Path,
+        stroke: Option<&Stroke>,
+        transform: Affine,
+        region: PixelRect,
+        method: PathMethod,
+    ) -> Option<Content> {
+        let (width, height) = (region.width(), region.height());
+        let is_worth_it = match method {
+            PathMethod::Auto => u64::from(width) * u64::from(height) >= MIN_COMPUTED_AREA,
+            PathMethod::Cpu => false,
+            PathMethod::Gpu => true,
+        };
+        let rows = self.computed_rows + output_rows(height);
+        let has_room = width <= MAX_WIDTH && rows <= MAX_COMPUTED_ROWS;
+        if self.has_compute && is_worth_it && has_room {
+            if let Some(tiles) = tile_path(path, stroke, transform, region, &self.limit) {
+                self.computed_rows = rows;
+                return Some(Content::Path(tiles));
+            }
+            if self.limit.is_spent() {
+                return None;
+            }
+            // Too many edges in one place.
+        }
+        path_mask_within(path, stroke, transform, region, &self.limit).map(Content::Pixels)
     }
 }
 

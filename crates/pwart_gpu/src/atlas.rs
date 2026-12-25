@@ -2,7 +2,11 @@ use std::hash::Hash;
 
 use pwart_hal::{Backend, Extent, Place, Texture, TextureDescriptor, TextureFormat};
 
-use crate::{recorder::Recorder, slots::SlotCache};
+use crate::{
+    compute::Job,
+    recorder::Recorder,
+    slots::{Content, SlotCache},
+};
 
 /// Texture array holding the pages of a `SlotCache`.
 pub(crate) struct Atlas<B: Backend> {
@@ -27,10 +31,12 @@ impl<B: Backend> Atlas<B> {
 
     /// Brings the texture up to date. Returns true when it was replaced, which
     /// invalidates every bind group using it.
-    pub fn sync<K: Eq + Hash>(&mut self, gpu: &B, slots: &mut SlotCache<K>) -> bool {
+    ///
+    /// Also returns the masks that still have to be computed.
+    pub fn sync<K: Eq + Hash>(&mut self, gpu: &B, slots: &mut SlotCache<K>) -> (bool, Vec<Job>) {
         let (size, pages) = (slots.page_size(), slots.page_count());
         if pages == 0 {
-            return false;
+            return (false, Vec::new());
         }
         let is_current = self.generation == slots.generation;
         let (old_size, old_pages) = (self.texture.width(), self.texture.layers());
@@ -58,6 +64,7 @@ impl<B: Backend> Atlas<B> {
         }
         self.generation = slots.generation;
 
+        let mut jobs = Vec::new();
         for upload in slots.uploads.drain(..) {
             let place = Place {
                 x: upload.slot.x,
@@ -65,9 +72,19 @@ impl<B: Backend> Atlas<B> {
                 layer: upload.slot.page,
             };
             let (width, height) = (upload.width, upload.height);
-            gpu.write_texture(&self.texture, place, width, height, &upload.data);
+            match upload.content {
+                Content::Pixels(data) => {
+                    gpu.write_texture(&self.texture, place, width, height, &data);
+                }
+                Content::Path(path) => jobs.push(Job {
+                    path,
+                    place,
+                    width,
+                    height,
+                }),
+            }
         }
-        !is_right_size
+        (!is_right_size, jobs)
     }
 }
 

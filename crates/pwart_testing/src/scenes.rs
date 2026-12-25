@@ -86,6 +86,7 @@ pub const ALL: &[Scene] = scenes![
     filter_shadows,
     filter_clipped,
     filter_backdrop,
+    nested_pictures,
     chart,
     grid_10000,
 ];
@@ -100,8 +101,13 @@ impl Scene {
         let area = Rect::from_ltrb(0.0, 0.0, WIDTH as f32, HEIGHT as f32);
         let mut canvas = Canvas::new(root.map_rect_bounds(area));
         canvas.concat(root);
-        (self.draw)(&mut canvas);
+        self.record(&mut canvas);
         canvas.finish()
+    }
+
+    /// Records the scene into a canvas that may have other things in it.
+    pub fn record(&self, canvas: &mut Canvas) {
+        canvas.with_save(self.draw);
     }
 }
 
@@ -810,6 +816,41 @@ pub(crate) fn large_image() -> Image {
 }
 
 /// Large and small images mixed, so both ways of reading texels are used.
+/// A few whole scenes in a grid, some of them twice, and one inside of another. Commands
+/// of every kind have to find their data in the merged tables.
+fn nested_pictures(c: &mut Canvas) {
+    let names = [
+        "card",
+        "stroke_text",
+        "filter_backdrop",
+        "clip_path",
+        "box_shadow",
+        "layer_mask",
+        "border",
+        "card",
+    ];
+    let scene = |name| find(name).map(|scene| scene.picture(Affine::IDENTITY));
+    let mut grid = Canvas::new(Rect::from_ltrb(0.0, 0.0, 400.0, 300.0));
+    for (i, picture) in names.into_iter().filter_map(scene).enumerate() {
+        let (column, row) = ((i % 3) as f32, (i / 3) as f32);
+        let place =
+            Affine::scale(0.3, 0.3).then(Affine::translate(8.0 + 130.0 * column, 5.0 + 98.0 * row));
+        grid.with_save(|c| {
+            let cell = Rect::from_ltrb(0.0, 0.0, 400.0, 300.0);
+            c.clip_rect(place.map_rect_bounds(cell));
+            c.draw_picture(&picture, place);
+        });
+    }
+    let grid = grid.finish();
+    c.draw_picture(&grid, Affine::IDENTITY);
+    // The state of the picture must not stay behind.
+    let turned = Affine::scale(0.28, 0.28)
+        .then(Affine::rotate(0.2))
+        .then(Affine::translate(285.0, 205.0));
+    c.draw_picture(&grid, turned);
+    c.draw_rect(Rect::from_xywh(0.0, 296.0, 400.0, 4.0), &Paint::fill(RED));
+}
+
 /// Thin lines and small dots that must fade to an even gray instead of flickering.
 fn image_shrunk(c: &mut Canvas) {
     let image = fine_image();

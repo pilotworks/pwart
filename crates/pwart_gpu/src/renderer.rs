@@ -5,7 +5,7 @@ use pwart_hal::{Backend, Extent, Load, Place, Texture, TextureFormat};
 use pwart_raster::PixelRect;
 
 use crate::{
-    Error, TileStats,
+    Error, PathMethod, TileStats,
     filters::{device_rect, pixel_rect, trimmed},
     layers::{create_target, texture_size},
     masks::DEFAULT_WORK,
@@ -176,7 +176,7 @@ impl<B: Backend> Renderer<B> {
             return Err(Error::SrgbTarget(format));
         }
         let limits = gpu.capabilities();
-        Ok(Self {
+        let mut renderer = Self {
             format,
             shape: ShapePipeline::new(&gpu, format),
             tiles: TilePipeline::new(&gpu, format),
@@ -189,7 +189,14 @@ impl<B: Backend> Renderer<B> {
             refused_layers: 0,
             times: FrameTimes::default(),
             clock: None,
-        })
+        };
+        renderer.caches.masks.has_compute = limits.has_compute;
+        Ok(renderer)
+    }
+
+    /// Paths look the same either way, except for rounding.
+    pub fn set_path_method(&mut self, method: PathMethod) {
+        self.caches.masks.method = method;
     }
 
     pub fn set_limits(&mut self, limits: RenderLimits) {

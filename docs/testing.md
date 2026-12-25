@@ -36,11 +36,14 @@ Measured for M8 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --w
 
 | Comparison | Result |
 |---|---|
-| CPU vs GPU, 57 scenes at 1x and 1.5x | at most 1 per channel; 2 for blend modes and large blurs, 4 in `blend_groups` and `filter_colors`, see below |
+| CPU vs GPU, 58 scenes at 1x and 1.5x | at most 1 per channel; 2 for blend modes and large blurs, 4 in `blend_groups` and `filter_colors`, see below |
 | CPU vs GPU, 100 random pictures, and once 1000 | at most 4 per channel; 45 pixels of 30 million were off by more than 2 |
 | Box shadows vs a blur at four times the resolution, 4 shapes and 3 sizes | at most 0.0101; CSS allows 0.05 |
 | Blurs vs the two-dimensional definition, 3 sizes | less than 0.008 |
 | Metal vs `wgpu` on the same GPU, 57 scenes and 100 random pictures | 128 identical, 28 differ by 1, one by 2 in a single pixel |
+| Paths from compute shaders vs the CPU, 120 random paths, a third of them strokes | at most 2 per channel |
+| Blurs vs the CPU, 14 sizes, thin lines | at most 2 per channel |
+| Pictures inside of pictures vs their commands, all scenes | identical |
 | With vs without batching, 100 random pictures | identical |
 | On tiles vs directly, all scenes | identical |
 | Tiles after random changes and scrolling vs new tiles, 144 frames, and once 720 | identical |
@@ -57,7 +60,7 @@ Measured for M8 on an Apple Silicon Mac (Metal, macOS 27.2) with `cargo test --w
 | Round strokes vs their definition, 9 paths and 40 random curves | at most 0.05 per pixel, most of it from the 12x12 samples; no bias |
 | 200 random polylines vs `tiny-skia` | at most 53 of 255 in single pixels, because it samples coarsely; at most 0.16 of 255 on average |
 
-CPU and GPU share the rasterizer for path masks, so comparing them does not check the masks themselves. The supersampling tests do.
+CPU and GPU share the rasterizer for small path masks, so comparing them does not check those. The supersampling tests do. Masks of 128 x 128 pixels and more are computed by a shader, which is independent.
 
 The CPU and the GPU round to 8 bits after every blend, not always in the same direction, so stacks of translucent shapes can drift apart by more than 1. Some blend modes divide by small values and magnify such differences. `blend_groups` therefore has a tolerance of 6, and random pictures leave these modes out. `Overlay` and similar ones only double a difference, and stay in: random pictures have a tolerance of 4. In `filter_colors`, `saturate(2.5)` multiplies a difference of 1 by 3.4.
 

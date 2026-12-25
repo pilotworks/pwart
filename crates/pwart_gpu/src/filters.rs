@@ -16,6 +16,7 @@ const MAX_STEP: i32 = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FilterKind {
     Downsample,
+    Halve,
     Blur,
     Upsample,
     Shadow,
@@ -23,8 +24,9 @@ pub(crate) enum FilterKind {
 }
 
 impl FilterKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Downsample,
+        Self::Halve,
         Self::Blur,
         Self::Upsample,
         Self::Shadow,
@@ -242,8 +244,9 @@ impl Chain<'_> {
         // Each small pixel is the average of a block. A mirror has to be applied
         // here already, since its edge may lie inside of a block.
         let margin = match self.edge {
-            Edge::Transparent => [0; 2],
-            Edge::Mirror => small_sigma.map(|s| kernel_radius(f64::from(s)) as i32 + 1),
+            // Halving reaches one pixel farther than the input.
+            Edge::Transparent => [1; 2],
+            Edge::Mirror => small_sigma.map(|s| kernel_radius(f64::from(s)) as i32 + 3),
         };
         //
         // Blocks begin at multiples of their size, wherever the input begins. The
@@ -268,13 +271,24 @@ impl Chain<'_> {
         };
         // An average of averages is still an average. A single large step would leave
         // the GPU with few pixels that take very long each.
+        //
+        // The last halving is done with a smoother filter. How much an average blurs
+        // depends on where a pixel is in its block. That does not show if the blocks are
+        // small compared to the blur.
+        let halvings = factors.map(|f| f.min(2));
         let mut left = factors;
         let mut shrunk = input;
         while left != [1, 1] {
-            params.step = left.map(|f| f.min(MAX_STEP));
+            let kind = if left == halvings {
+                params.step = halvings;
+                FilterKind::Halve
+            } else {
+                params.step = [0, 1].map(|i| (left[i] / halvings[i]).min(MAX_STEP));
+                FilterKind::Downsample
+            };
             left = [0, 1].map(|i| left[i] / params.step[i]);
             let region = PixelRect::new(0, 0, small.right * left[0], small.bottom * left[1]);
-            shrunk = self.push(FilterKind::Downsample, shrunk, None, region, params);
+            shrunk = self.push(kind, shrunk, None, region, params);
             params = GpuFilter {
                 source_size: size(region),
                 ..GpuFilter::zeroed()
@@ -374,11 +388,13 @@ fn sigma_after_shrinking(sigma: f32, factor: i32) -> f32 {
         return sigma;
     }
     let squared = (factor * factor) as f32;
-    // Of `factor` pixels next to each other.
-    let averaging = (squared - 1.0) / 12.0;
+    // Of `factor / 2` pixels next to each other.
+    let averaging = (squared / 4.0 - 1.0) / 12.0;
+    // The weights 1, 3, 3, 1 for what is left after that.
+    let halving = 0.75 * squared / 4.0;
     // The B-spline used for enlarging.
     let interpolation = squared / 4.0;
-    ((sigma * sigma - averaging - interpolation) / squared).sqrt()
+    ((sigma * sigma - averaging - halving - interpolation) / squared).sqrt()
 }
 
 #[cfg(test)]
@@ -411,15 +427,17 @@ mod tests {
 
     #[test]
     fn only_large_blurs_work_on_a_smaller_copy() {
-        use FilterKind::{Blur, Downsample, Upsample};
-        let (passes, region) = plan(&[DeviceFilter::Blur([4.0; 2])], Edge::Transparent);
+        use FilterKind::{Blur, Downsample, Halve, Upsample};
+        let (passes, region) = plan(&[DeviceFilter::Blur([3.0; 2])], Edge::Transparent);
         assert_eq!(kinds(&passes), [Blur, Blur]);
-        assert_eq!(region, PixelRect::new(88, 88, 212, 162));
+        assert_eq!(region, PixelRect::new(91, 91, 209, 159));
 
         let (passes, _) = plan(&[DeviceFilter::Blur([30.0; 2])], Edge::Transparent);
-        assert_eq!(kinds(&passes), [Downsample, Blur, Blur, Upsample]);
-        // Blocks of 8 pixels, from 96 to 200 and from 96 to 152.
-        assert_eq!(passes[0].size, (13, 7));
+        assert_eq!(kinds(&passes), [Downsample, Halve, Blur, Blur, Upsample]);
+        // Blocks of 16 pixels, from 96 to 208 and from 96 to 160, and one more on every
+        // side. First, they are only shrunk to twice that size.
+        assert_eq!(passes[0].size, (18, 12));
+        assert_eq!(passes[1].size, (9, 6));
     }
 
     /// The parts have to add up to the blur that was asked for.
@@ -428,9 +446,10 @@ mod tests {
         for sigma in [4.1, 8.5, 16.0, 100.0, 256.0] {
             let factor = blur_block(sigma);
             let small = sigma_after_shrinking(sigma, factor);
-            assert!((1.9..=4.0).contains(&small), "{sigma} became {small}");
+            assert!((1.5..=3.5).contains(&small), "{sigma} became {small}");
             let n = factor as f32;
-            let variance = small * small * n * n + (n * n - 1.0) / 12.0 + n * n / 4.0;
+            let shrinking = (n * n / 4.0 - 1.0) / 12.0 + 0.75 * n * n / 4.0;
+            let variance = small * small * n * n + shrinking + n * n / 4.0;
             assert!((variance.sqrt() - sigma).abs() < 1e-2);
         }
     }

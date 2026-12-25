@@ -370,6 +370,96 @@ impl Canvas {
         );
     }
 
+    /// Draws everything in another picture, with its own state: transforms and clips in
+    /// it end with it. It becomes part of the current layer.
+    ///
+    /// The commands are copied, but not the paths, glyphs and images they use.
+    pub fn draw_picture(&mut self, picture: &Picture, transform: Affine) {
+        if picture.ops().is_empty() {
+            return;
+        }
+        self.save();
+        if transform != Affine::IDENTITY {
+            self.concat(transform);
+        }
+        let to = &mut self.recording;
+        let start = |length: usize| length as u32;
+        let (paints, rrects) = (start(to.paints.len()), start(to.rrects.len()));
+        let (paths, runs) = (start(to.paths.len()), start(to.glyph_runs.len()));
+        let (strokes, layers) = (start(to.strokes.len()), start(to.layers.len()));
+        let filters = start(to.filters.len());
+        to.paints.extend_from_slice(picture.paints());
+        to.rrects.extend_from_slice(picture.rrects());
+        to.paths.extend_from_slice(picture.paths());
+        to.glyph_runs.extend_from_slice(picture.glyph_runs());
+        to.strokes.extend_from_slice(picture.strokes());
+        to.layers.extend_from_slice(picture.layers());
+        to.filters.extend_from_slice(picture.filters());
+        // The same commands, with ids that count from the new places.
+        let ops = picture.ops().iter().map(|op| {
+            let mut op = *op;
+            match &mut op {
+                Op::Save | Op::Restore | Op::Concat(_) | Op::ClipRect(_) => {}
+                Op::SaveLayer { paint, .. } => paint.0 += layers,
+                Op::ClipRRect(id) => id.0 += rrects,
+                Op::ClipPath(id) => id.0 += paths,
+                Op::DrawRect { paint, .. } => paint.0 += paints,
+                Op::DrawRRect { rrect, paint } => {
+                    rrect.0 += rrects;
+                    paint.0 += paints;
+                }
+                Op::DrawDRRect {
+                    outer,
+                    inner,
+                    paint,
+                } => {
+                    outer.0 += rrects;
+                    inner.0 += rrects;
+                    paint.0 += paints;
+                }
+                Op::DrawPath {
+                    path,
+                    stroke,
+                    paint,
+                } => {
+                    path.0 += paths;
+                    if let Some(stroke) = stroke {
+                        stroke.0 += strokes;
+                    }
+                    paint.0 += paints;
+                }
+                Op::DrawGlyphs {
+                    run, stroke, paint, ..
+                } => {
+                    run.0 += runs;
+                    if let Some(stroke) = stroke {
+                        stroke.0 += strokes;
+                    }
+                    paint.0 += paints;
+                }
+                Op::DrawBoxShadow {
+                    caster,
+                    shape,
+                    paint,
+                    ..
+                } => {
+                    caster.0 += rrects;
+                    shape.0 += rrects;
+                    paint.0 += paints;
+                }
+                Op::FilterBackdrop { shape, filters: id } => {
+                    shape.0 += rrects;
+                    id.0 += filters;
+                }
+            }
+            op
+        });
+        to.ops.extend(ops);
+        // It is no longer the last one in the table.
+        self.last_paint = None;
+        self.restore();
+    }
+
     /// `None` when the paint draws nothing.
     fn add_paint(&mut self, paint: &Paint) -> Option<PaintId> {
         // Runs of the same paint are common; a full lookup is not worth it.

@@ -119,7 +119,7 @@ impl Progress {
 
 /// Enough for the largest shader. The values do not matter: the shaders are translated
 /// without any checks that would read them.
-static ARRAY_SIZES: [u32; 16] = [0; 16];
+pub(crate) static ARRAY_SIZES: [u32; 16] = [0; 16];
 
 /// A render pass that is being recorded.
 pub struct MetalPass<'e> {

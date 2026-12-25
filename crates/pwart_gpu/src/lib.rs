@@ -5,6 +5,7 @@
 mod atlas;
 mod bounds;
 mod buffer;
+mod compute;
 mod damage;
 mod error;
 mod filter_pipeline;
@@ -22,6 +23,7 @@ mod tile_pipeline;
 mod tiles;
 
 pub use error::Error;
+pub use masks::PathMethod;
 pub use offscreen::{OFFSCREEN_FORMAT, Offscreen};
 /// What a graphics API has to provide.
 pub use pwart_hal as hal;

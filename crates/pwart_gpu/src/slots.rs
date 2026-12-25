@@ -3,6 +3,8 @@
 
 use std::{collections::HashMap, hash::Hash};
 
+use pwart_raster::TiledPath;
+
 use crate::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,7 +19,14 @@ pub(crate) struct Upload {
     pub slot: Slot,
     pub width: u32,
     pub height: u32,
-    pub data: Vec<u8>,
+    pub content: Content,
+}
+
+/// Where the pixels come from.
+pub(crate) enum Content {
+    Pixels(Vec<u8>),
+    /// A mask that the GPU has to compute.
+    Path(TiledPath),
 }
 
 #[derive(Clone, Copy)]
@@ -73,7 +82,12 @@ impl<K: Eq + Hash> SlotCache<K> {
     }
 
     pub fn upload_bytes(&self) -> u64 {
-        self.uploads.iter().map(|u| u.data.len() as u64).sum()
+        let size = |upload: &Upload| match &upload.content {
+            Content::Pixels(data) => data.len() as u64,
+            // Counted when they are computed.
+            Content::Path(_) => 0,
+        };
+        self.uploads.iter().map(size).sum()
     }
 
     /// Call before the first use in a frame. Slots handed out in this frame stay
@@ -105,7 +119,7 @@ impl<K: Eq + Hash> SlotCache<K> {
         key: K,
         width: u32,
         height: u32,
-        make: impl FnOnce() -> Vec<u8>,
+        make: impl FnOnce() -> Content,
     ) -> Result<Slot, Error> {
         if let Some(slot) = self.get(&key) {
             return Ok(slot);
@@ -116,7 +130,7 @@ impl<K: Eq + Hash> SlotCache<K> {
             slot,
             width,
             height,
-            data: make(),
+            content: make(),
         });
         self.misses += 1;
         self.slots.insert(key, slot);
@@ -180,7 +194,7 @@ impl<K: Eq + Hash> SlotCache<K> {
     }
 
     /// Forgets everything.
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.page_size = self.options.page_size.min(self.options.max_page_size);
         self.pages.clear();
         self.slots.clear();
@@ -259,7 +273,7 @@ mod tests {
 
     /// Slots of 32 x 32: four fit on a page.
     fn quarter(cache: &mut SlotCache<u32>, key: u32) -> Result<Slot, Error> {
-        cache.get_or_insert(key, 32, 32, || vec![0; 32 * 32])
+        cache.get_or_insert(key, 32, 32, || Content::Pixels(vec![0; 32 * 32]))
     }
 
     #[test]
@@ -346,13 +360,15 @@ mod tests {
         let mut cache = SlotCache::new(OPTIONS);
         cache.begin_frame();
         let small = quarter(&mut cache, 1).unwrap();
-        let large = cache.get_or_insert(2, 300, 10, Vec::new).unwrap();
+        let large = cache
+            .get_or_insert(2, 300, 10, || Content::Pixels(Vec::new()))
+            .unwrap();
         assert_eq!(cache.page_size(), 512);
         assert_ne!(small, large);
         assert_eq!(quarter(&mut cache, 1).unwrap(), small);
         cache.begin_frame();
         assert_eq!(cache.page_size(), 64);
-        let error = cache.get_or_insert(3, 1025, 1, Vec::new);
+        let error = cache.get_or_insert(3, 1025, 1, || Content::Pixels(Vec::new()));
         assert!(matches!(error, Err(Error::InvalidSize { .. })));
     }
 

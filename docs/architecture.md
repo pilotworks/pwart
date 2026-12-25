@@ -16,8 +16,10 @@ This document describes the target design. See [parity](parity.md) for what actu
 | `pwart_vulkan`, `pwart_d3d12`, `pwart_gl` | Reserved for more backends, no code yet | none |
 | `pwart` | Gathers the public API | all of the above |
 | `pwart_testing` | Scenes, a long page, fonts, random pictures, image comparison, not published | `core`, `text` |
+| `pwart_notes` | A small program for notes, to use the API like any other host, not published | `pwart`, `host` |
+| `pwart_host` | Windows and system fonts for the programs here, not published | `pwart` |
 | `pwart_bench` | Measures frames on the CPU and the GPU, not published | `pwart`, `testing` |
-| `pwart_viewer` | `winit` app for viewing scenes, not published | `pwart`, `testing` |
+| `pwart_viewer` | `winit` app for viewing scenes, not published | `pwart`, `host`, `testing` |
 
 Dependencies go one way only. `pwart_core` does not know the GPU exists, so the browser can build and test display lists without one. `pwart_gpu` does not know which graphics APIs exist, see [Backends](#backends).
 
@@ -160,7 +162,7 @@ The bounds of all clips are intersected on the CPU as well. They cull commands t
 
 ## Paths
 
-Paths are rasterized into coverage masks on the CPU, placed in the atlas, and drawn as quads that read one texel per pixel. From M9 on, a compute shader may take over for paths that are large or change every frame. The CPU version remains the reference.
+Paths are rasterized into coverage masks, placed in the atlas, and drawn as quads that read one texel per pixel. The CPU makes small masks, a compute shader large ones. The CPU version remains the reference.
 
 **Flattening.** Curves become lines that stray at most 0.025 device pixels, so control points must be transformed first. Lines cut every bend slightly short, and a looser tolerance would visibly shrink small circles.
 
@@ -171,6 +173,12 @@ Paths are rasterized into coverage masks on the CPU, placed in the atlas, and dr
 3. Add the area to the right of each such edge, as differences between neighboring pixels. A running sum then gives the coverage of the row.
 
 Crossings are found by comparing the order at the top and at the bottom of a band: the first one is always between neighbors. Bands are never thinner than 1/1024 of a pixel, and corners are rounded to the same steps, so the number of bands per row is limited. With more than about a thousand edges in one row, bands get higher still. This bounds the work for hostile paths.
+
+**On the GPU.** The CPU still flattens curves and builds strokes, but then only sorts the edges into tiles of 16 pixels (`tiles.rs` in `pwart_raster`). A tile gets the edges inside of it, the winding number at its top left corner, and the places where edges cross its left side. Two prefix sums do that: one over the number of edges, which says where those of each tile begin, and one over the changes of the winding number along each row of tiles.
+
+A compute shader (`coverage.wgsl`) then handles every tile on its own. It adds up the exact area to the right of each edge, which gives the average winding number of a pixel. That is the coverage as long as the pixel only has two winding numbers, one apart. Where a path crosses or repeats itself, there can be more. The shader notices, and measures 64 rows inside of that pixel instead.
+
+The result goes from a buffer into the atlas, so nothing after that knows who made a mask. Tiles with more than 64 edges are too much for the shader, and the CPU takes over the whole mask.
 
 **Cache.** A mask is found again by path id, fill rule, stroke, matrix, subpixel position and the rasterized region. Moving by whole pixels changes none of them. Paths up to 1024 pixels are rasterized as a whole, larger ones in cells of that size, counted from the origin of the path. Scrolling then only adds cells, and each one always looks the same. Clips need a single mask, so large ones are cut to the visible part.
 
@@ -245,7 +253,7 @@ A pixel is an area, not a point. Averaging over it is a blur of its own with a v
 
 **Blur.** One pass along x, one along y. The pixel itself is in the middle of an odd number of samples, so nothing moves by half a pixel. Samples outside of the layer are transparent and still count, and colors are premultiplied, so edges fade without getting darker.
 
-For a sigma above 4 pixels, blocks of 2, 4, 8 or more pixels are averaged first, at most 8 at a time. The small image is blurred with a sigma of 2 to 4 and enlarged with a quadratic B-spline. Averaging and enlarging are blurs as well. Variances add up, so theirs are subtracted from the one in the middle, and the total is what was asked for. Blocks begin at multiples of their size in device space, so the result does not depend on which part of a layer is drawn.
+For a sigma above 3.5 pixels, the image is shrunk by 2, 4, 8 or more. All but the last halving average blocks of pixels, the last one uses the weights 1, 3, 3, 1. The small image is blurred with a sigma of about 1.6 to 3.5 and enlarged with a quadratic B-spline. Shrinking and enlarging are blurs as well. Variances add up, so theirs are subtracted from the one in the middle, and the total is what was asked for. Blocks begin at multiples of their size in device space, so the result does not depend on which part of a layer is drawn.
 
 Intermediate results have 16-bit floats per channel. With 8 bits, wide and faint shadows would show steps.
 

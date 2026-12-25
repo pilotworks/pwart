@@ -2,13 +2,13 @@
 
 mod export;
 mod scrolling;
-mod surface;
 mod system_text;
 mod window;
 
 use std::{error::Error, path::PathBuf, process::ExitCode, time::Duration};
 
 use pwart::{Affine, Picture, backend::wgpu::WgpuContext};
+use pwart_host::surface;
 use pwart_testing::scenes;
 
 const USAGE: &str = "usage: pwart_viewer [scene | --text <text>] [--png <path> [--cpu]]

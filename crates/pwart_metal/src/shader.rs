@@ -18,34 +18,51 @@ const VERSION: ((u8, u8), MTLLanguageVersion) = ((2, 3), MTLLanguageVersion::Ver
 /// A shader file, translated and compiled.
 pub struct MetalShader {
     library: Retained<ProtocolObject<dyn objc2_metal::MTLLibrary>>,
+    entries: HashMap<String, Entry>,
+}
+
+/// An entry point.
+struct Entry {
     /// Some names mean something else in Metal and have to change.
-    names: HashMap<String, String>,
+    name: String,
+    /// Only for compute shaders. Metal wants to know it at every call.
+    workgroup_size: [u32; 3],
 }
 
 impl MetalShader {
     /// Panics if the shader is wrong. All of them are part of pwart, so that is a bug.
     pub(crate) fn new(device: &ProtocolObject<dyn MTLDevice>, source: &ShaderSource<'_>) -> Self {
-        let (code, names) = translate(source.wgsl)
+        let (code, entries) = translate(source.wgsl)
             .unwrap_or_else(|e| panic!("cannot translate the shader {}: {e}", source.label));
         let options = MTLCompileOptions::new();
         options.setLanguageVersion(VERSION.1);
         let library = device
             .newLibraryWithSource_options_error(&NSString::from_str(&code), Some(&options))
             .unwrap_or_else(|e| panic!("Metal rejects the shader {}: {e}", source.label));
-        Self { library, names }
+        Self { library, entries }
     }
 
     pub(crate) fn function(&self, entry: &str) -> Retained<ProtocolObject<dyn MTLFunction>> {
-        let name = self.names.get(entry).map_or(entry, String::as_str);
+        let name = NSString::from_str(&self.entry(entry).name);
         self.library
-            .newFunctionWithName(&NSString::from_str(name))
+            .newFunctionWithName(&name)
+            .unwrap_or_else(|| panic!("the shader lost its entry point {entry}"))
+    }
+
+    pub(crate) fn workgroup_size(&self, entry: &str) -> [u32; 3] {
+        self.entry(entry).workgroup_size
+    }
+
+    fn entry(&self, entry: &str) -> &Entry {
+        self.entries
+            .get(entry)
             .unwrap_or_else(|| panic!("the shader has no entry point {entry}"))
     }
 }
 
-/// Turns WGSL into the shading language of Metal. Also returns the new names of all
-/// entry points.
-fn translate(wgsl: &str) -> Result<(String, HashMap<String, String>), String> {
+/// Turns WGSL into the shading language of Metal. Also returns all entry points by their
+/// old names.
+fn translate(wgsl: &str) -> Result<(String, HashMap<String, Entry>), String> {
     let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| e.emit_to_string(wgsl))?;
     let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
         .validate(&module)
@@ -66,8 +83,10 @@ fn translate(wgsl: &str) -> Result<(String, HashMap<String, String>), String> {
                 texture: slot,
                 ..Default::default()
             },
-            _ => msl::BindTarget {
+            space => msl::BindTarget {
                 buffer: slot,
+                mutable: matches!(space, naga::AddressSpace::Storage { access }
+                    if access.contains(naga::StorageAccess::STORE)),
                 ..Default::default()
             },
         };
@@ -98,7 +117,11 @@ fn translate(wgsl: &str) -> Result<(String, HashMap<String, String>), String> {
         .map_err(|e| e.to_string())?;
     let mut names = HashMap::new();
     for (entry, name) in entries.zip(translation.entry_point_names) {
-        names.insert(entry.name.clone(), name.map_err(|e| e.to_string())?);
+        let new = Entry {
+            name: name.map_err(|e| e.to_string())?,
+            workgroup_size: entry.workgroup_size,
+        };
+        names.insert(entry.name.clone(), new);
     }
     Ok((code, names))
 }
@@ -120,7 +143,7 @@ mod tests {
         .unwrap();
         assert!(code.contains("[[buffer(2)]]"), "{code}");
         assert!(code.contains("[[texture(10)]]"), "{code}");
-        assert!(code.contains(&names["fs_main"]));
+        assert!(code.contains(&names["fs_main"].name));
     }
 
     #[test]

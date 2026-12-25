@@ -21,7 +21,7 @@ impl<B: Backend> GrowBuffer<B> {
             usage,
             size: Self::INITIAL_SIZE,
             max_size: match usage {
-                BufferUsage::Storage => limits.max_storage_buffer_size,
+                BufferUsage::Storage | BufferUsage::Output => limits.max_storage_buffer_size,
                 BufferUsage::Uniform | BufferUsage::Vertex => limits.max_buffer_size,
             },
             buffer: gpu.create_buffer(label, usage, Self::INITIAL_SIZE),

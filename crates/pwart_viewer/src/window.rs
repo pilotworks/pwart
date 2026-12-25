@@ -4,6 +4,7 @@ use pwart::{
     Affine,
     gpu::{Renderer, RendererOptions, TileCache, hal::Texture},
 };
+use pwart_host::surface::{NextFrame, Surface};
 use pwart_testing::scenes;
 use winit::{
     application::ApplicationHandler,
@@ -14,10 +15,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
-use crate::{
-    Content,
-    surface::{NextFrame, Surface},
-};
+use crate::Content;
 
 pub fn run<S: Surface>(content: Content) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;

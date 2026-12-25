@@ -5,8 +5,8 @@
 //!
 //! The model is the smallest common part of Metal, Vulkan, Direct3D 12 and WebGPU:
 //! render passes with one color target, pipelines that are created up front, and
-//! groups of resources. There are no compute shaders, samplers, depth buffers or
-//! explicit barriers yet, because the renderer uses none.
+//! groups of resources. Compute shaders are optional. There are no samplers, depth buffers
+//! or explicit barriers, because the renderer uses none.
 #![forbid(unsafe_code)]
 
 use std::{fmt, ops::Range, time::Duration};
@@ -31,6 +31,7 @@ pub trait Backend: Clone + 'static {
     type BindGroup: 'static;
     type Shader: 'static;
     type Pipeline: 'static;
+    type ComputePipeline: 'static;
     /// Commands that are being recorded.
     type Encoder;
     /// A render pass that is being recorded. Ends when it is dropped.
@@ -80,6 +81,12 @@ pub trait Backend: Clone + 'static {
     /// Slow, so never call it during a frame.
     fn create_pipeline(&self, descriptor: &PipelineDescriptor<'_, Self>) -> Self::Pipeline;
 
+    /// Only called if `Capabilities::has_compute`. Slow, like `create_pipeline`.
+    fn create_compute_pipeline(
+        &self,
+        descriptor: &ComputePipelineDescriptor<'_, Self>,
+    ) -> Self::ComputePipeline;
+
     fn create_encoder(&self) -> Self::Encoder;
 
     fn begin_pass<'e>(
@@ -97,6 +104,29 @@ pub trait Backend: Clone + 'static {
         from: (&Self::Texture, Place),
         to: (&Self::Texture, Place),
         size: Extent,
+    );
+
+    /// Runs a compute shader with this many workgroups along x and y. The group has the
+    /// number 0. Commands that are recorded later see the results.
+    fn compute(
+        &self,
+        encoder: &mut Self::Encoder,
+        label: &str,
+        pipeline: &Self::ComputePipeline,
+        group: &Self::BindGroup,
+        workgroups: [u32; 2],
+    );
+
+    /// Copies pixels from a buffer with `BufferUsage::Output`. `offset` and `row_bytes` are
+    /// multiples of 256.
+    fn copy_buffer_to_texture(
+        &self,
+        encoder: &mut Self::Encoder,
+        from: (&Self::Buffer, u64),
+        row_bytes: u32,
+        to: (&Self::Texture, Place),
+        width: u32,
+        height: u32,
     );
 
     /// Does not wait for the GPU. A frame can consist of several submissions;
@@ -159,6 +189,9 @@ pub struct Capabilities {
     pub max_storage_buffer_size: u64,
     /// Offsets into uniform buffers must be a multiple of this.
     pub uniform_alignment: u32,
+    /// Whether `compute` and everything that belongs to it works. Without it, the CPU does
+    /// that work.
+    pub has_compute: bool,
 }
 
 impl Capabilities {
@@ -170,6 +203,7 @@ impl Capabilities {
         max_buffer_size: 256 << 20,
         max_storage_buffer_size: 128 << 20,
         uniform_alignment: 256,
+        has_compute: true,
     };
 }
 
@@ -179,6 +213,8 @@ pub enum BufferUsage {
     /// Read-only in shaders.
     Storage,
     Vertex,
+    /// Written by compute shaders, and then copied.
+    Output,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,13 +281,15 @@ pub enum Binding {
     /// Read with `textureLoad` in the fragment stage. Never filtered.
     Texture,
     TextureArray,
+    /// An array that a compute shader writes.
+    Output,
 }
 
 /// Something to put into a bind group.
 pub enum Resource<'a, B: Backend> {
     /// Part of a buffer with this size in bytes, beginning at the offset given later.
     Uniform(&'a B::Buffer, u64),
-    /// All of a buffer.
+    /// All of a buffer. Also for `Binding::Output`.
     Storage(&'a B::Buffer),
     Texture(&'a B::Texture),
 }
@@ -277,6 +315,13 @@ pub struct PipelineDescriptor<'a, B: Backend> {
     pub target_format: TextureFormat,
     /// `None` replaces what is in the target.
     pub blend: Option<Blend>,
+}
+
+pub struct ComputePipelineDescriptor<'a, B: Backend> {
+    pub label: &'a str,
+    pub shader: &'a B::Shader,
+    pub entry: &'a str,
+    pub layout: &'a B::BindGroupLayout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

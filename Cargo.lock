@@ -1511,6 +1511,20 @@ name = "pwart_hal"
 version = "0.1.0"
 
 [[package]]
+name = "pwart_host"
+version = "0.1.0"
+dependencies = [
+ "fontique",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-quartz-core 0.3.2",
+ "pollster",
+ "pwart",
+ "raw-window-metal",
+ "winit",
+]
+
+[[package]]
 name = "pwart_metal"
 version = "0.1.0"
 dependencies = [
@@ -1519,6 +1533,16 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-metal 0.3.2",
  "pwart_hal",
+]
+
+[[package]]
+name = "pwart_notes"
+version = "0.1.0"
+dependencies = [
+ "pwart",
+ "pwart_host",
+ "pwart_testing",
+ "winit",
 ]
 
 [[package]]
@@ -1556,14 +1580,9 @@ dependencies = [
 name = "pwart_viewer"
 version = "0.1.0"
 dependencies = [
- "fontique",
- "objc2 0.6.5",
- "objc2-core-foundation",
- "objc2-quartz-core 0.3.2",
- "pollster",
  "pwart",
+ "pwart_host",
  "pwart_testing",
- "raw-window-metal",
  "winit",
 ]
 

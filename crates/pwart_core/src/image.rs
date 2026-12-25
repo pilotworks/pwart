@@ -1,7 +1,7 @@
 use std::{
     fmt,
     sync::{
-        Arc, Weak,
+        Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -25,7 +25,16 @@ pub struct Image {
 struct Inner {
     id: u64,
     pixels: Pixmap,
+    /// The one used last is at the end.
+    copies: Mutex<Vec<(CopyKey, Image)>>,
 }
+
+/// Which part of an image was changed, and how. The meaning is up to who makes the
+/// copy.
+pub type CopyKey = [u32; 6];
+
+/// Zooming needs one copy for every halving, and sprites one for each of them.
+const MAX_COPIES: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageError {
@@ -69,7 +78,11 @@ impl Image {
             })?;
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
-            inner: Arc::new(Inner { id, pixels }),
+            inner: Arc::new(Inner {
+                id,
+                pixels,
+                copies: Mutex::default(),
+            }),
         })
     }
 
@@ -88,6 +101,28 @@ impl Image {
 
     pub fn pixels(&self) -> &Pixmap {
         &self.inner.pixels
+    }
+
+    /// A smaller copy that was made before, or the result of `make`. Copies live as long
+    /// as the image, and all threads share them. If another thread is making one at the
+    /// moment, this waits for it.
+    ///
+    /// For renderers.
+    pub fn copy(&self, key: CopyKey, make: impl FnOnce() -> Option<Self>) -> Option<Self> {
+        // Entries are complete at all times, so a panic elsewhere does no harm.
+        let copies = &self.inner.copies;
+        let mut copies = copies.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = copies.iter().position(|(k, _)| *k == key);
+        let entry = match known {
+            Some(index) => copies.remove(index),
+            None => (key, make()?),
+        };
+        if copies.len() >= MAX_COPIES {
+            copies.remove(0);
+        }
+        let copy = entry.1.clone();
+        copies.push(entry);
+        Some(copy)
     }
 
     /// Lets a cache notice when the image is gone, without keeping it alive.
@@ -151,6 +186,21 @@ mod tests {
         assert_eq!(unpremultiplied.pixels().pixel(0, 0), [128, 50, 0, 128]);
         let premultiplied = image(AlphaType::Premultiplied);
         assert_eq!(premultiplied.pixels().pixel(0, 0), [128, 100, 0, 128]);
+    }
+
+    #[test]
+    fn copies_are_made_once_and_forgotten_after_a_while() {
+        let new = || Image::from_rgba8(1, 1, vec![0; 4], AlphaType::Premultiplied).unwrap();
+        let image = new();
+        let copy = |i: u32| image.copy([i; 6], || Some(new())).unwrap();
+        let first = copy(0);
+        for i in 1..100 {
+            assert_eq!(copy(0), first, "used all the time");
+            copy(i);
+        }
+        let old = image.copy([1; 6], || None);
+        assert!(old.is_none(), "not used for a long time");
+        assert!(image.clone().copy([99; 6], || None).is_some());
     }
 
     #[test]

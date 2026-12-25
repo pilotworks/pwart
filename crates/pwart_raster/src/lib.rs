@@ -14,6 +14,7 @@ mod mask;
 mod shade;
 mod shrink;
 mod stroke;
+mod tiles;
 
 use std::{mem, rc::Rc};
 
@@ -29,7 +30,8 @@ pub use mask::{
 use pwart_core::{
     Affine, BlendMode, Color, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader, Stroke, Style,
 };
-pub use shrink::{ShrinkFactors, shrink_factors, shrunk_paint};
+pub use shrink::{ShrinkFactors, prepare_images, shrink_factors, shrunk_paint};
+pub use tiles::{PathTile, TILE_SIZE, TiledPath, tile_path};
 
 /// Draws `picture` on top of `clear`, or on transparent pixels when `None`.
 pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) -> Pixmap {
@@ -533,7 +535,7 @@ fn fill(surface: &mut Surface, shape: &Shape<'_>, transform: Affine, clip: &Clip
     if region.is_empty() {
         return;
     }
-    let shrunk = shrink_factors(paint, transform).and_then(|f| shrunk_paint(paint, f, None));
+    let shrunk = shrink_factors(paint, transform).and_then(|f| shrunk_paint(paint, f));
     let paint = shrunk.as_ref().unwrap_or(paint);
     for row in region.top..region.bottom {
         for column in region.left..region.right {

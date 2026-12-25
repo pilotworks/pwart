@@ -16,7 +16,9 @@ mod buffer;
 mod commands;
 mod shader;
 
-pub use backend::{MetalBackend, MetalBindGroup, MetalLayout, MetalPipeline, MetalTexture};
+pub use backend::{
+    MetalBackend, MetalBindGroup, MetalComputePipeline, MetalLayout, MetalPipeline, MetalTexture,
+};
 pub use buffer::MetalBuffer;
 pub use commands::{MetalEncoder, MetalPass};
 /// Re-exported so hosts always use the same version as the backend.
