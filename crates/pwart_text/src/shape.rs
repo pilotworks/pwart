@@ -151,10 +151,12 @@ impl FontFace {
         for (info, position) in buffer.glyph_infos().iter().zip(buffer.glyph_positions()) {
             let glyph_x = x + i64::from(position.x_offset);
             let glyph_y = y + i64::from(position.y_offset);
+            // Font units have y pointing up. What is higher, such as an accent, is also further
+            // to the side in a slanted font.
+            let (glyph_x, glyph_y) = (glyph_x as f32 * scale, glyph_y as f32 * scale);
             glyphs.push(PositionedGlyph {
                 id: info.glyph_id,
-                // Font units have y pointing up.
-                offset: Point::new(glyph_x as f32 * scale, -(glyph_y as f32) * scale),
+                offset: Point::new(glyph_x + self.lean * glyph_y, -glyph_y),
             });
             advances.push(position.x_advance as f32 * scale);
             clusters.push(info.cluster as usize);

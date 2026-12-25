@@ -298,6 +298,7 @@ pub struct GlyphRun {
 - `ShapeOptions` can set the direction, the language and OpenType features. The script is guessed from the text.
 - `FontFace::metrics` gives ascent, descent, line gap and underline for a size. Draw underlines with `draw_rect`.
 - **Variable fonts:** `face.axes()` lists what can be changed, and `face.with_variations(&[(*b"wght", 650.0)])` returns a face with other values. Keep it, like any other face.
+- **Slanted fonts:** `face.with_slant(FontFace::ITALIC_ANGLE)` is for families without an italic font. It slants outlines, images and drawings around the baseline by 14 degrees, as browsers do. The glyphs are slanted, not the canvas: baselines stay sharp, and gradients stay as they are. For a bold font, see [strokes](#strokes).
 - **Color fonts:** glyphs from `COLR` tables, versions 0 and 1, are drawings that stay sharp at any size. They become part of the picture while text is being recorded. `face.with_palette(1)` chooses other colors, if the font has them. The color of the text is used where the font asks for it.
 - `Font` is a handle to a `GlyphSource`, a trait with three functions: the outline of a glyph, and optionally a picture or an image of it. `FontFace` implements it for font files; hosts can implement it for their own glyphs, such as icons.
 - Glyph positions are rounded: along the line to a quarter of a device pixel, across to a whole one. Rotated and skewed text uses quarters both ways. Glyphs larger than 128 device pixels are not rounded.

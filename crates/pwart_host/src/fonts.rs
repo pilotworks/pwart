@@ -36,8 +36,8 @@ impl Default for FontStyle {
     }
 }
 
-/// A font file, an index in it, and the bits of values on its axes.
-type FaceKey = (u64, u32, Vec<([u8; 4], u32)>);
+/// A font file, an index in it, the bits of values on its axes, and whether to slant it.
+type FaceKey = (u64, u32, Vec<([u8; 4], u32)>, bool);
 
 #[derive(Default)]
 pub struct SystemFonts {
@@ -52,8 +52,8 @@ impl SystemFonts {
         self.itemize_styled(text, &FontStyle::default())
     }
 
-    /// The same with a certain font. If the system has none that is bold or italic, the
-    /// result is not either: pwart cannot make one from another.
+    /// The same with a certain font. If the system has none that is italic, another one is
+    /// slanted. If it has none that is bold, the result is not either.
     pub fn itemize_styled<'t>(
         &mut self,
         text: &'t str,
@@ -128,15 +128,20 @@ impl SystemFonts {
         query.matches_with(|font| {
             let axes = font.synthesis.variation_settings();
             let axes: Vec<_> = axes.map(|(tag, v)| (tag.to_bytes(), v.to_bits())).collect();
+            // The font is neither italic nor has an axis for it.
+            let is_slanted = font.synthesis.skew().is_some();
             let face = faces
-                .entry((font.blob.id(), font.index, axes))
-                .or_insert_with_key(|(_, _, axes)| {
-                    let face = FontFace::from_bytes(font.blob.data(), font.index).ok()?;
-                    if axes.is_empty() {
-                        return Some(face);
+                .entry((font.blob.id(), font.index, axes, is_slanted))
+                .or_insert_with_key(|(_, _, axes, _)| {
+                    let mut face = FontFace::from_bytes(font.blob.data(), font.index).ok()?;
+                    if !axes.is_empty() {
+                        let axes = axes.iter().map(|(tag, v)| (*tag, f32::from_bits(*v)));
+                        face = face.with_variations(&axes.collect::<Vec<_>>());
                     }
-                    let axes: Vec<_> = axes.iter().map(|(t, v)| (*t, f32::from_bits(*v))).collect();
-                    Some(face.with_variations(&axes))
+                    if is_slanted {
+                        face = face.with_slant(FontFace::ITALIC_ANGLE);
+                    }
+                    Some(face)
                 });
             let Some(face) = face else {
                 return QueryStatus::Continue;
@@ -200,6 +205,25 @@ mod tests {
         let texts: Vec<_> = pieces.iter().map(|(_, text)| *text).collect();
         assert_eq!(texts, ["a", "天", ","]);
         assert_eq!(pieces[0].0.font(), pieces[2].0.font());
+    }
+
+    #[test]
+    fn families_without_italics_are_slanted() {
+        let mut fonts = SystemFonts::default();
+        let mut width = |name: &str, is_italic| {
+            let style = FontStyle {
+                families: vec![FontFamily::Named(name.into())],
+                is_italic,
+                ..FontStyle::default()
+            };
+            let face = fonts.find('l', &style).unwrap();
+            let shaped = face.shape("l", 1.0, &ShapeOptions::default()).unwrap();
+            let outline = face.font().outline(shaped.run.glyphs[0].id).unwrap();
+            outline.bounds().width()
+        };
+        // Tahoma has a straight l, about 0.76 high, and no italic font.
+        let difference = width("Tahoma", true) - width("Tahoma", false);
+        assert!((difference - 0.19).abs() < 0.02, "{difference}");
     }
 
     #[test]

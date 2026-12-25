@@ -146,7 +146,7 @@ impl Sink<'_> {
 
     fn outline(&self, glyph: GlyphId) -> Option<Path> {
         let mut builder = PathBuilder::new();
-        draw_outline(self.font, glyph, [1.0, 1.0], &mut builder)?;
+        draw_outline(self.font, glyph, Affine::IDENTITY, &mut builder)?;
         Some(builder.finish(FillRule::NonZero))
     }
 

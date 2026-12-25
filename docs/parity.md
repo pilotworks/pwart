@@ -77,4 +77,5 @@ Every feature that is done works on both backends, because the renderer is the s
 | `transform` 3D | `save_layer_3d` | ✅ | M10 |
 | `color(display-p3 ...)`, `rec2020` | `Color::from_space` | ✅ | M10 |
 | `font-variation-settings`, `font-palette` | `with_variations`, `with_palette` | ✅ | M10 |
+| `font-synthesis` | `with_slant`, `Stroke::with_fill` | ✅ | M10 |
 | SVG paths, `-webkit-text-stroke` | `draw_path`, `draw_glyphs` | ✅ | M3, M6 |

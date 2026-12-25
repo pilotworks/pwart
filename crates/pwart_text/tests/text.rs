@@ -1,4 +1,4 @@
-use pwart_core::{Color, PathElement, Point};
+use pwart_core::{Color, PathElement, Point, PositionedGlyph};
 use pwart_text::{Direction, FontError, FontFace, ShapeOptions, ShapedText};
 
 fn noto() -> FontFace {
@@ -287,4 +287,63 @@ fn color_glyphs_use_the_palette_and_the_color_of_the_text() {
         face.font().picture(missing, red).is_none(),
         "refers to itself"
     );
+}
+
+#[test]
+fn slanted_glyphs_lean_around_the_baseline() {
+    let face = noto();
+    let slanted = face.with_slant(FontFace::ITALIC_ANGLE);
+    assert_ne!(slanted.font(), face.font());
+    // An accent that is placed on its own, high above the baseline.
+    let (a, b) = (
+        shape(&face, "x\u{302}\u{300}"),
+        shape(&slanted, "x\u{302}\u{300}"),
+    );
+    assert_eq!((a.advance, &a.advances), (b.advance, &b.advances));
+    assert!(a.run.glyphs.iter().any(|glyph| glyph.offset.y < -1.0));
+    let size = a.run.size;
+    for (a, b) in a.run.glyphs.iter().zip(b.run.glyphs.iter()) {
+        let points = |face: &FontFace, glyph: &PositionedGlyph| -> Vec<Point> {
+            let path = face.font().outline(glyph.id).unwrap();
+            let points = path.elements().iter().filter_map(|element| match element {
+                PathElement::MoveTo(p) | PathElement::LineTo(p) => Some(*p),
+                _ => None,
+            });
+            let place = |p: Point| {
+                let Point { x, y } = glyph.offset;
+                Point::new(p.x * size + x, p.y * size + y)
+            };
+            points.map(place).collect()
+        };
+        for (p, q) in points(&face, a).into_iter().zip(points(&slanted, b)) {
+            assert_eq!(p.y, q.y);
+            assert!((q.x - (p.x - p.y / 4.0)).abs() < 1e-3, "{p:?} {q:?}");
+        }
+    }
+}
+
+#[test]
+fn slants_are_kept_replaced_and_limited() {
+    let face = noto();
+    let glyph = shape(&face, "l").run.glyphs[0].id;
+    // The top of the letter. Its bottom stays where it is.
+    let right = |face: &FontFace| face.font().outline(glyph).unwrap().bounds().right;
+    let slanted = face.with_slant(0.5);
+    assert!(right(&slanted) > right(&face) + 0.1);
+    assert_eq!(right(&slanted.with_palette(0)), right(&slanted));
+    assert_eq!(right(&slanted.with_variations(&[])), right(&slanted));
+    assert_eq!(right(&slanted.with_slant(0.5)), right(&slanted));
+    for angle in [0.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(right(&slanted.with_slant(angle)), right(&face));
+    }
+    // Straight to the side would be infinitely wide.
+    let extreme = |angle: f32| {
+        face.with_slant(angle)
+            .font()
+            .outline(glyph)
+            .unwrap()
+            .bounds()
+    };
+    assert_eq!(extreme(1.6), extreme(100.0));
+    assert!(extreme(1.6).width() < 5.0);
 }

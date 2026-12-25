@@ -13,7 +13,8 @@ use harfrust::{
     },
 };
 use pwart_core::{
-    Color, FillRule, Font, GlyphImage, GlyphSource, Path, PathBuilder, Picture, Point,
+    Affine, Canvas, Color, FillRule, Font, GlyphImage, GlyphSource, Path, PathBuilder, Picture,
+    Point,
 };
 
 use crate::{bitmap, color};
@@ -23,6 +24,8 @@ use crate::{bitmap, color};
 pub struct FontFace {
     pub(crate) parsed: harfrust::Font,
     palette: u32,
+    /// How far glyphs lean to the right for each unit above the baseline.
+    pub(crate) lean: f32,
     font: Font,
 }
 
@@ -63,6 +66,10 @@ pub struct FontMetrics {
 }
 
 impl FontFace {
+    /// What browsers slant letters by if there is no italic font: 14 degrees, or one to the
+    /// side for four up.
+    pub const ITALIC_ANGLE: f32 = 0.244_978_66;
+
     /// `index` selects a font in a collection (`.ttc`), and is 0 otherwise.
     ///
     /// Fonts from the web are untrusted data. Broken ones are either rejected
@@ -73,15 +80,16 @@ impl FontFace {
         if parsed.units_per_em() == 0 || parsed.num_glyphs() == 0 {
             return Err(FontError::Unsupported);
         }
-        Ok(Self::with_parsed(parsed, 0))
+        Ok(Self::with_parsed(parsed, 0, 0.0))
     }
 
-    fn with_parsed(parsed: harfrust::Font, palette: u32) -> Self {
+    fn with_parsed(parsed: harfrust::Font, palette: u32, lean: f32) -> Self {
         let source = Source {
             has_images: !parsed.bitmap_strikes().is_empty(),
             has_colors: !parsed.color_glyphs().is_empty(),
             parsed: parsed.clone(),
             palette,
+            lean,
             outlines: Cache::new(16_384),
             images: Cache::new(1024),
             pictures: Cache::new(1024),
@@ -89,6 +97,7 @@ impl FontFace {
         Self {
             parsed,
             palette,
+            lean,
             font: Font::new(source),
         }
     }
@@ -116,7 +125,7 @@ impl FontFace {
             .filter(|(_, value)| value.is_finite())
             .map(|(tag, value)| Variation::new(Tag::new(tag), *value));
         let parsed = self.parsed.instance_builder().variations(values).build();
-        Self::with_parsed(parsed, self.palette)
+        Self::with_parsed(parsed, self.palette, self.lean)
     }
 
     /// How many sets of colors there are for glyphs with several colors.
@@ -126,7 +135,25 @@ impl FontFace {
 
     /// The same font with other colors. Indices that do not exist stand for the first one.
     pub fn with_palette(&self, index: u32) -> Self {
-        Self::with_parsed(self.parsed.clone(), index)
+        Self::with_parsed(self.parsed.clone(), index, self.lean)
+    }
+
+    /// The same font with all glyphs slanted to the right by an angle in radians, for
+    /// families without an italic font. Browsers use [`Self::ITALIC_ANGLE`]. This replaces
+    /// the angle of `self`, and does not add to it.
+    ///
+    /// Letters of a real italic font have other shapes, and look better. Fonts with an axis
+    /// such as `slnt` can do this by themselves, see [`with_variations`].
+    ///
+    /// Everything stays on the baseline, and advances do not change. Angles are limited to
+    /// 60 degrees to either side. NaN and infinity count as 0.
+    ///
+    /// [`with_variations`]: Self::with_variations
+    pub fn with_slant(&self, angle: f32) -> Self {
+        let angle = if angle.is_finite() { angle } else { 0.0 };
+        let limit = std::f32::consts::FRAC_PI_3;
+        let lean = angle.clamp(-limit, limit).tan();
+        Self::with_parsed(self.parsed.clone(), self.palette, lean)
     }
 
     /// The handle that canvases and renderers work with.
@@ -183,6 +210,8 @@ struct Source {
     has_images: bool,
     has_colors: bool,
     palette: u32,
+    /// See `FontFace`.
+    lean: f32,
     outlines: Cache<u32, Path>,
     images: Cache<bitmap::Key, GlyphImage>,
     /// By glyph and the bits of the foreground color.
@@ -192,7 +221,7 @@ struct Source {
 impl GlyphSource for Source {
     fn outline(&self, glyph: u32) -> Option<Path> {
         self.outlines
-            .get_or_insert(glyph, || read_outline(&self.parsed, glyph))
+            .get_or_insert(glyph, || read_outline(&self.parsed, glyph, self.lean))
     }
 
     fn picture(&self, glyph: u32, foreground: Color) -> Option<Picture> {
@@ -202,7 +231,13 @@ impl GlyphSource for Source {
         let Color { r, g, b, a } = foreground;
         let key = (glyph, [r, g, b, a].map(f32::to_bits));
         self.pictures.get_or_insert(key, || {
-            color::read(&self.parsed, self.palette, glyph, foreground)
+            let picture = color::read(&self.parsed, self.palette, glyph, foreground)?;
+            if self.lean == 0.0 {
+                return Some(picture);
+            }
+            let mut canvas = Canvas::new();
+            canvas.draw_picture(&picture, self.slant());
+            Some(canvas.finish())
         })
     }
 
@@ -215,8 +250,18 @@ impl GlyphSource for Source {
         let halvings = bitmap::halvings(f32::from(bitmap.ppem()), size);
         let key = (glyph, bitmap.ppem(), halvings);
         let units_per_em = self.parsed.units_per_em();
-        self.images
-            .get_or_insert(key, || bitmap::read(&bitmap, halvings, units_per_em))
+        self.images.get_or_insert(key, || {
+            let GlyphImage { image, transform } = bitmap::read(&bitmap, halvings, units_per_em)?;
+            let transform = transform.then(self.slant());
+            Some(GlyphImage { image, transform })
+        })
+    }
+}
+
+impl Source {
+    /// In em units, where y points down.
+    fn slant(&self) -> Affine {
+        Affine::skew(-self.lean, 0.0)
     }
 }
 
@@ -250,25 +295,26 @@ impl<K: Eq + Hash, V: Clone> Cache<K, V> {
     }
 }
 
-fn read_outline(font: &harfrust::Font, glyph: u32) -> Option<Path> {
+fn read_outline(font: &harfrust::Font, glyph: u32, lean: f32) -> Option<Path> {
     let scale = 1.0 / f32::from(font.units_per_em());
     let mut builder = PathBuilder::new();
     // From font units with y pointing up.
-    draw_outline(font, GlyphId::new(glyph), [scale, -scale], &mut builder)?;
+    let to_em = Affine::new(scale, 0.0, lean * scale, -scale, 0.0, 0.0);
+    draw_outline(font, GlyphId::new(glyph), to_em, &mut builder)?;
     // Fonts are designed for this rule; contours often overlap.
     let path = builder.finish(FillRule::NonZero);
     (!path.is_empty() && path.is_finite()).then_some(path)
 }
 
-/// Adds the outline of a glyph in font units times `scale`. `None` if it has none.
+/// Adds the outline of a glyph. `transform` starts from font units. `None` if it has none.
 pub(crate) fn draw_outline(
     font: &harfrust::Font,
     glyph: GlyphId,
-    scale: [f32; 2],
+    transform: Affine,
     builder: &mut PathBuilder,
 ) -> Option<()> {
     let outline = font.outline_glyphs().get(glyph)?;
-    let mut sink = Sink { builder, scale };
+    let mut sink = Sink { builder, transform };
     outline
         .draw(&DrawOptions::new(), DrawMemory::Scratch, &mut sink)
         .ok()?;
@@ -277,12 +323,12 @@ pub(crate) fn draw_outline(
 
 struct Sink<'a> {
     builder: &'a mut PathBuilder,
-    scale: [f32; 2],
+    transform: Affine,
 }
 
 impl Sink<'_> {
     fn point(&self, x: f32, y: f32) -> Point {
-        Point::new(x * self.scale[0], y * self.scale[1])
+        self.transform.map_point(Point::new(x, y))
     }
 }
 

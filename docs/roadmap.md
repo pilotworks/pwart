@@ -185,7 +185,8 @@ What it showed about pwart:
 - The API was sufficient: every box of CSS is one or two commands.
 - `FontFace::has_char` is false for letters that a font can put together, such as "ồ" in Menlo. Programs that only ask that switch to another font in the middle of a word.
 - Text was thinner than in Chrome on macOS. `Stroke::with_fill` and `text::macos_smoothing` solve that, see [D34](decisions.md#d34-bolder-text-is-a-stroke-that-fills). The example now differs in 0.5% of its pixels.
-- There is no way to make a slanted font from a normal one. Browsers do that if a family lacks one.
+- There was no way to make a slanted font from a normal one, for families that lack one. `FontFace::with_slant` does it, by the same angle as Chrome.
+- Emoji of Apple are 1/8 of the font size higher than in Chrome. macOS lowers them, and nothing in the font says so. Still open.
 
 ## Deliberately postponed
 

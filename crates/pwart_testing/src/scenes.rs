@@ -16,6 +16,7 @@ use crate::{
     Tolerance,
     fonts::{color, emoji, sans, shape, variable},
 };
+use pwart_text::FontFace;
 
 const BLUE: Color = Color::new(0.2, 0.4, 1.0, 1.0);
 const RED: Color = Color::new(0.9, 0.2, 0.25, 1.0);
@@ -94,6 +95,7 @@ pub const ALL: &[Scene] = scenes![
     nested_pictures,
     text_color_font,
     text_variable,
+    text_slanted,
     path_ops,
     layer_3d,
     layer_3d_effects,
@@ -1992,6 +1994,42 @@ fn text_variable(c: &mut Canvas) {
         let outline = Paint::solid(Color::BLACK).with_stroke(Stroke::new(1.5));
         c.draw_glyphs(&run, Point::new(210.0, y), &outline);
     }
+}
+
+/// Outlines, images and drawings, all slanted. Accents have to stay above their letters,
+/// and gradients do not slant.
+fn text_slanted(c: &mut Canvas) {
+    let slanted = sans().with_slant(FontFace::ITALIC_ANGLE);
+    let word = "Nghiêng x\u{302}\u{300}";
+    let colors = Shader::LinearGradient {
+        start: Point::new(10.0, 0.0),
+        end: Point::new(250.0, 0.0),
+        stops: stops(&RAINBOW[..3]),
+        tile: TileMode::Clamp,
+    };
+    for (row, face) in [sans(), &slanted].into_iter().enumerate() {
+        let run = shape(face, word, 42.0).run;
+        let origin = Point::new(12.0, 45.0 + 50.0 * row as f32);
+        c.draw_glyphs(&run, origin, &Paint::new(colors.clone()));
+    }
+    let backwards = shape(&sans().with_slant(-0.5), word, 42.0).run;
+    let outline = Paint::solid(BLUE).with_stroke(Stroke::new(1.5));
+    c.draw_glyphs(&backwards, Point::new(30.0, 145.0), &outline);
+    c.with_save(|c| {
+        c.translate(385.0, 15.0);
+        c.rotate(std::f32::consts::FRAC_PI_2);
+        let run = shape(&slanted, word, 42.0).run;
+        c.draw_glyphs(&run, Point::new(0.0, 40.0), &Paint::solid(GREEN));
+    });
+    let hands = emoji().with_slant(FontFace::ITALIC_ANGLE);
+    let run = shape(&hands, "✍✍", 64.0).run;
+    c.draw_glyphs(&run, Point::new(15.0, 250.0), &Paint::solid(Color::BLACK));
+    let drawings = color().with_slant(FontFace::ITALIC_ANGLE);
+    let codes = COLOR_GLYPHS.iter().take(3);
+    let word: String = codes.filter_map(|code| char::from_u32(*code)).collect();
+    let run = shape(&drawings, &word, 46.0).run;
+    // Not on whole pixels, as in `text_color_font`.
+    c.draw_glyphs(&run, Point::new(185.17, 250.29), &Paint::solid(RED));
 }
 
 /// Two shapes, then what they have in common, and so on. Outlines show the pieces.
