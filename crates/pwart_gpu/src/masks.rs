@@ -82,6 +82,7 @@ pub enum PathMethod {
     /// The GPU for large ones, and the CPU for all others.
     #[default]
     Auto,
+    /// The CPU always. The same on every GPU.
     Cpu,
     /// The GPU whenever it can. For measurements and tests.
     Gpu,

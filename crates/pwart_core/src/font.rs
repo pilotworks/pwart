@@ -35,6 +35,7 @@ pub trait GlyphSource: Send + Sync {
     fn image(&self, glyph: u32, size: f32) -> Option<GlyphImage>;
 }
 
+/// A glyph in the form of pixels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphImage {
     pub image: Image,
@@ -56,6 +57,7 @@ struct Inner {
 }
 
 impl Font {
+    /// Every call makes a different font, even with the same source.
     pub fn new(source: impl GlyphSource + 'static) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         Self {
@@ -99,8 +101,10 @@ impl fmt::Debug for Font {
     }
 }
 
+/// One glyph of a [`GlyphRun`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PositionedGlyph {
+    /// Its number in the font. Not a character.
     pub id: u32,
     /// From the origin of the run to the origin of the glyph.
     pub offset: Point,

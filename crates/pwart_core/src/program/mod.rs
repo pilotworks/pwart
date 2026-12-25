@@ -71,6 +71,7 @@ pub struct Param {
 
 /// What is wrong with the source of a program.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ProgramError {
     /// Counted from 1.
     pub line: usize,
@@ -131,6 +132,7 @@ pub struct Instruction {
 }
 
 impl Program {
+    /// Translates the source. The error says where a mistake is.
     pub fn new(source: &str) -> Result<Self, ProgramError> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         let parsed = parse::parse(source)?;
@@ -145,6 +147,7 @@ impl Program {
         })
     }
 
+    /// What a paint has to provide, in this order.
     pub fn params(&self) -> &[Param] {
         &self.inner.params
     }

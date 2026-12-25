@@ -23,16 +23,20 @@ impl Default for Affine {
 }
 
 impl Affine {
+    /// Changes nothing.
     pub const IDENTITY: Self = Self::new(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
 
+    /// In the order of CSS `matrix()`.
     pub const fn new(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> Self {
         Self { a, b, c, d, e, f }
     }
 
+    /// Moves by this much.
     pub const fn translate(x: f32, y: f32) -> Self {
         Self::new(1.0, 0.0, 0.0, 1.0, x, y)
     }
 
+    /// Enlarges away from the origin. Negative numbers mirror.
     pub const fn scale(x: f32, y: f32) -> Self {
         Self::new(x, 0.0, 0.0, y, 0.0, 0.0)
     }
@@ -60,6 +64,7 @@ impl Affine {
         }
     }
 
+    /// False if any number is NaN or infinite.
     pub fn is_finite(self) -> bool {
         [self.a, self.b, self.c, self.d, self.e, self.f]
             .iter()
@@ -71,6 +76,7 @@ impl Affine {
         f64::from(self.a) * f64::from(self.d) - f64::from(self.b) * f64::from(self.c)
     }
 
+    /// Where a point ends up.
     pub fn map_point(self, p: Point) -> Point {
         Point::new(
             self.a * p.x + self.c * p.y + self.e,

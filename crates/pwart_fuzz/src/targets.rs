@@ -1,7 +1,7 @@
 use pwart_core::{
-    Affine, AlphaType, BlendMode, BoxShadow, Canvas, Cap, Color, DropShadow, FillRule, Filter,
-    Image, Join, LayerPaint, Matrix4, Paint, Path, PathBuilder, PathOp, Picture, Point, Program,
-    RRect, Radius, Rect, Sampling, Shader, Stop, Stroke, TileMode,
+    Affine, AlphaType, BlendMode, BoxShadow, Canvas, Cap, Color, ColorStop, DropShadow, FillRule,
+    Filter, Image, Join, LayerPaint, Matrix4, Paint, Path, PathBuilder, PathOp, Picture, Point,
+    Program, RRect, Radius, Rect, Sampling, Shader, Stroke, TileMode,
 };
 use pwart_gpu::{PathMethod, RenderLimits, Renderer, RendererOptions, TileCache, TiledPicture};
 use pwart_hal::TextureFormat;
@@ -74,10 +74,10 @@ fn path(data: &[u8]) {
     let transform = read_transform(&mut bytes);
     let stroke = read_stroke(&mut bytes);
     let path = read_path(&mut bytes, 100);
-    let mut canvas = Canvas::new(Rect::default());
+    let mut canvas = Canvas::new();
     canvas.concat(transform);
-    canvas.draw_path(&path, &Paint::fill(Color::BLACK));
-    canvas.draw_path(&path, &Paint::fill(Color::WHITE).with_stroke(stroke));
+    canvas.draw_path(&path, &Paint::solid(Color::BLACK));
+    canvas.draw_path(&path, &Paint::solid(Color::WHITE).with_stroke(stroke));
     draw(&canvas.finish());
 }
 
@@ -105,7 +105,7 @@ fn program(data: &[u8]) {
         params,
         image: Some(test_image()),
     };
-    let mut canvas = Canvas::new(Rect::default());
+    let mut canvas = Canvas::new();
     canvas.draw_rect(Rect::from_ltrb(0.0, 0.0, 9.0, 9.0), &Paint::new(shader));
     let picture = canvas.finish();
     pwart_raster::render(&picture, 9, 9, None);
@@ -124,7 +124,7 @@ fn path_ops(data: &[u8]) {
     let mut result = read_path(&mut bytes, 30);
     for _ in 0..3 {
         let next = read_path(&mut bytes, 30);
-        let Some(combined) = result.combine(&next, bytes.pick(&ops)) else {
+        let Ok(combined) = result.combine(&next, bytes.pick(&ops)) else {
             return;
         };
         assert!(combined.is_finite());
@@ -151,7 +151,7 @@ fn reference(data: &[u8]) {
 }
 
 fn read_picture(bytes: &mut Bytes<'_>) -> Picture {
-    let mut canvas = Canvas::new(Rect::default());
+    let mut canvas = Canvas::new();
     let mut depth = 0;
     for _ in 0..40 {
         if bytes.is_empty() {
@@ -166,9 +166,7 @@ fn read_picture(bytes: &mut Bytes<'_>) -> Picture {
 /// its commands are checked.
 fn draw(picture: &Picture) {
     let gpu = CheckingBackend::default();
-    let options = RendererOptions {
-        target_format: TextureFormat::Rgba8Unorm,
-    };
+    let options = RendererOptions::new(TextureFormat::Rgba8Unorm);
     let mut renderer = Renderer::new(gpu.clone(), options).expect("a valid format");
     // Tries more input in the same time. The limits work the same way at any size.
     renderer.set_limits(RenderLimits {
@@ -289,7 +287,7 @@ fn read_shader(bytes: &mut Bytes<'_>) -> Shader {
         };
     }
     let stops = (0..bytes.below(12))
-        .map(|_| Stop::new(f32::from(bytes.byte()) / 250.0, read_color(bytes)))
+        .map(|_| ColorStop::new(f32::from(bytes.byte()) / 250.0, read_color(bytes)))
         .collect();
     match kind {
         3 if bytes.below(2) == 1 => Shader::TwoCircleGradient {
@@ -458,7 +456,7 @@ fn draw_something(canvas: &mut Canvas, depth: &mut usize, bytes: &mut Bytes<'_>)
             canvas.filter_backdrop(&read_rrect(bytes), &filters);
         }
         _ => {
-            let mut inner = Canvas::new(Rect::default());
+            let mut inner = Canvas::new();
             inner.save_layer(None, &LayerPaint::new().with_alpha(0.5));
             inner.clip_rect(read_rect(bytes));
             inner.draw_rrect(&read_rrect(bytes), &read_paint(bytes));
@@ -508,7 +506,7 @@ fn font(data: &[u8]) {
 }
 
 fn try_font(face: &FontFace) {
-    let mut canvas = Canvas::new(Rect::default());
+    let mut canvas = Canvas::new();
     let _ = face.metrics(20.0);
     for text in ["fi Ế1", "سلام", "✌🏽"] {
         face.has_char(text.chars().next().unwrap_or(' '));
@@ -517,7 +515,7 @@ fn try_font(face: &FontFace) {
             canvas.draw_glyphs(
                 &shaped.run,
                 Point::new(2.0, 30.0),
-                &Paint::fill(Color::BLACK),
+                &Paint::solid(Color::BLACK),
             );
         }
     }

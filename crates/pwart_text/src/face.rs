@@ -37,7 +37,9 @@ pub struct Axis {
     pub max: f32,
 }
 
+/// Why a font cannot be used, or not for some text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FontError {
     /// Not a font in a supported format, no font at the index, or no glyphs.
     Unsupported,
@@ -47,6 +49,7 @@ pub enum FontError {
 
 /// Vertical measures of a font at a certain size.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct FontMetrics {
     /// Height above the baseline.
     pub ascent: f32,
@@ -138,6 +141,7 @@ impl FontFace {
         glyph.is_some_and(|glyph| glyph.to_u32() != 0)
     }
 
+    /// In the units of `size`.
     pub fn metrics(&self, size: f32) -> FontMetrics {
         let scale = f64::from(size) / f64::from(self.parsed.units_per_em());
         let line = self.parsed.metrics().h_line();

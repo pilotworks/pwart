@@ -10,6 +10,7 @@ use crate::{Color, Point, RRect, Radius};
 pub enum Filter {
     /// Gaussian blur with this standard deviation, in local units.
     Blur(f32),
+    /// Puts a blurred copy in a single color behind the content.
     DropShadow(DropShadow),
     /// Four rows for red, green, blue and alpha of the result. Each one has the
     /// factors for red, green, blue and alpha of the source, and a number to add.
@@ -22,8 +23,20 @@ pub enum Filter {
 pub struct DropShadow {
     /// In local units, like the blur.
     pub offset: Point,
+    /// Standard deviation, in local units.
     pub blur_sigma: f32,
     pub color: Color,
+}
+
+impl DropShadow {
+    /// `blur_sigma` is the standard deviation, as in CSS `drop-shadow()`.
+    pub const fn new(offset: Point, blur_sigma: f32, color: Color) -> Self {
+        Self {
+            offset,
+            blur_sigma,
+            color,
+        }
+    }
 }
 
 impl Filter {
@@ -139,6 +152,7 @@ fn mix(a: [[f32; 3]; 3], b: [[f32; 3]; 3], t: f32) -> [[f32; 3]; 3] {
 /// Shadow of a box, as in CSS. Much cheaper than a [`DropShadow`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxShadow {
+    /// In local units, like all lengths here.
     pub offset: Point,
     /// Standard deviation. The blur radius of CSS is twice as large.
     pub blur_sigma: f32,
@@ -151,6 +165,29 @@ pub struct BoxShadow {
 }
 
 impl BoxShadow {
+    /// An outer shadow with the size of the box.
+    pub const fn new(offset: Point, blur_sigma: f32, color: Color) -> Self {
+        Self {
+            offset,
+            blur_sigma,
+            spread: 0.0,
+            color,
+            inset: false,
+        }
+    }
+
+    /// Sets how much larger the shadow is than the box.
+    pub const fn with_spread(mut self, spread: f32) -> Self {
+        self.spread = spread;
+        self
+    }
+
+    /// Turns it into a shadow inside of the box.
+    pub const fn into_inset(mut self) -> Self {
+        self.inset = true;
+        self
+    }
+
     pub(crate) fn is_finite(&self) -> bool {
         self.offset.is_finite() && self.blur_sigma.is_finite() && self.spread.is_finite()
     }

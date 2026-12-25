@@ -11,9 +11,7 @@ use crate::{OFFSCREEN_FORMAT, Offscreen};
 #[test]
 fn batching_does_not_change_a_single_pixel() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     let target = Offscreen::new(&gpu, 200, 150).unwrap();
     let mut saved_draw_calls = 0;
@@ -41,15 +39,13 @@ fn batching_does_not_change_a_single_pixel() {
 #[test]
 fn textures_live_as_long_as_their_image() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     let target = Offscreen::new(&gpu, 8, 8).unwrap();
     let area = Rect::from_ltrb(0.0, 0.0, 8.0, 8.0);
 
     let image = Image::from_rgba8(300, 1, vec![255; 1200], AlphaType::Premultiplied).unwrap();
-    let mut canvas = Canvas::new(area);
+    let mut canvas = Canvas::new();
     canvas.draw_rect(area, &Paint::new(Shader::image(image)));
     let picture = canvas.finish();
     for _ in 0..2 {
@@ -57,7 +53,7 @@ fn textures_live_as_long_as_their_image() {
         assert_eq!(renderer.shape.cached_images(), 1);
     }
     drop(picture);
-    let empty = Canvas::new(area).finish();
+    let empty = Canvas::new().finish();
     renderer.render(&empty, target.texture(), None).unwrap();
     assert_eq!(renderer.shape.cached_images(), 0);
 }
@@ -66,9 +62,7 @@ fn textures_live_as_long_as_their_image() {
 #[test]
 fn unreadable_targets_look_the_same() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     let target = Offscreen::new(&gpu, scenes::WIDTH, scenes::HEIGHT).unwrap();
     let picture = scenes::find("blend_groups")
@@ -92,19 +86,16 @@ fn unreadable_targets_look_the_same() {
 #[test]
 fn layers_share_textures_and_give_them_back() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     let target = Offscreen::new(&gpu, 200, 200).unwrap();
-    let area = Rect::from_ltrb(0.0, 0.0, 200.0, 200.0);
     let half = LayerPaint::new().with_alpha(0.5);
     // Ten groups in a row. Each one has a group inside, which is finished
     // before the next one begins.
-    let mut canvas = Canvas::new(area);
+    let mut canvas = Canvas::new();
     for i in 0..10 {
         let rect = Rect::from_xywh(5.0 * i as f32, 10.0, 30.0, 30.0);
-        let paint = Paint::fill(Color::BLACK);
+        let paint = Paint::solid(Color::BLACK);
         canvas.with_layer(None, &half, |c| {
             c.draw_rect(rect, &paint);
             c.with_layer(None, &half, |c| {
@@ -120,7 +111,7 @@ fn layers_share_textures_and_give_them_back() {
         assert_eq!(renderer.shape.layer_textures(), 11);
         assert_eq!(renderer.stats().passes, 21);
     }
-    let empty = Canvas::new(area).finish();
+    let empty = Canvas::new().finish();
     for _ in 0..40 {
         renderer.render(&empty, target.texture(), None).unwrap();
     }
@@ -131,9 +122,7 @@ fn layers_share_textures_and_give_them_back() {
 #[test]
 fn little_memory_is_enough_for_many_layers() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     let target = Offscreen::new(&gpu, 256, 256).unwrap();
     let limited = RenderLimits {
@@ -142,14 +131,14 @@ fn little_memory_is_enough_for_many_layers() {
         ..Default::default()
     };
     // A row of groups, some of them inside of others, that all cover everything.
-    let mut canvas = Canvas::new(Rect::default());
+    let mut canvas = Canvas::new();
     let half = LayerPaint::new().with_alpha(0.3);
     let multiply = half.clone().with_blend(BlendMode::Multiply);
     let draw = |c: &mut Canvas, i: usize| {
         let color = [Color::BLACK, Color::WHITE, Color::new(1.0, 0.3, 0.1, 1.0)][i % 3];
         for x in [0.0, 100.0] {
             let rect = Rect::from_xywh(x, 5.0 * i as f32, 156.0, 200.0);
-            c.draw_rect(rect, &Paint::fill(color));
+            c.draw_rect(rect, &Paint::solid(color));
         }
     };
     for i in 0..50 {
@@ -180,9 +169,7 @@ fn little_memory_is_enough_for_many_layers() {
     }
     let mut renderer = Renderer::new(
         gpu.clone(),
-        RendererOptions {
-            target_format: OFFSCREEN_FORMAT,
-        },
+        RendererOptions::new(OFFSCREEN_FORMAT),
     )
     .unwrap();
     renderer.set_limits(limited);
@@ -198,9 +185,7 @@ fn little_memory_is_enough_for_many_layers() {
 #[test]
 fn random_pictures_look_the_same_with_little_memory() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     let target = Offscreen::new(&gpu, 200, 150).unwrap();
     let (mut complete, mut split) = (0, 0);
@@ -236,16 +221,14 @@ fn random_pictures_look_the_same_with_little_memory() {
 #[test]
 fn copies_of_the_target_split_passes() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     let target = Offscreen::new(&gpu, 200, 200).unwrap();
     let mut passes = |step: f32, blend| {
-        let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, 200.0, 200.0));
+        let mut canvas = Canvas::new();
         for i in 0..5 {
             let rect = Rect::from_xywh(step * i as f32, 10.0, 20.0, 20.0);
-            canvas.draw_rect(rect, &Paint::fill(Color::BLACK).with_blend(blend));
+            canvas.draw_rect(rect, &Paint::solid(Color::BLACK).with_blend(blend));
         }
         renderer
             .render(&canvas.finish(), target.texture(), None)
@@ -263,16 +246,14 @@ fn copies_of_the_target_split_passes() {
 #[test]
 fn computed_paths_match_the_cpu() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     let target = Offscreen::new(&gpu, 700, 500).unwrap();
     let (mut worst, mut off_by_more, mut computed) = (0, 0, 0);
     for seed in 0..150 {
         let path = random_path(seed, 700.0, 500.0);
-        let mut canvas = Canvas::new(Rect::default());
-        let mut paint = Paint::fill(Color::BLACK);
+        let mut canvas = Canvas::new();
+        let mut paint = Paint::solid(Color::BLACK);
         if seed % 3 == 2 {
             paint = paint.with_stroke(Stroke::new(3.0 + seed as f32 / 10.0));
         }
@@ -305,9 +286,7 @@ fn computed_paths_match_the_cpu() {
 #[test]
 fn freed_memory_does_not_change_the_image() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     renderer.set_path_method(PathMethod::Gpu);
     let target = Offscreen::new(&gpu, scenes::WIDTH, scenes::HEIGHT).unwrap();
@@ -335,9 +314,7 @@ fn freed_memory_does_not_change_the_image() {
 #[test]
 fn endless_work_for_the_gpu_is_refused() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     let target = Offscreen::new(&gpu, 64, 64).unwrap();
     let screen = Rect::from_ltrb(0.0, 0.0, 64.0, 64.0);
@@ -345,13 +322,13 @@ fn endless_work_for_the_gpu_is_refused() {
         pixels: 100 * 64 * 64,
         ..Default::default()
     });
-    let mut canvas = Canvas::new(screen);
+    let mut canvas = Canvas::new();
     for _ in 0..1000 {
-        canvas.draw_rect(screen, &Paint::fill(Color::BLACK));
+        canvas.draw_rect(screen, &Paint::solid(Color::BLACK));
     }
     let blur = LayerPaint::new().with_filter(pwart_core::Filter::Blur(5.0));
     canvas.with_layer(None, &blur, |canvas| {
-        canvas.draw_rect(screen, &Paint::fill(Color::BLACK));
+        canvas.draw_rect(screen, &Paint::solid(Color::BLACK));
     });
     let picture = canvas.finish();
     renderer
@@ -370,9 +347,7 @@ fn endless_work_for_the_gpu_is_refused() {
 #[test]
 fn program_operations_match_the_cpu() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     let target = Offscreen::new(&gpu, 64, 64).unwrap();
     let expressions = [
@@ -398,7 +373,7 @@ fn program_operations_match_the_cpu() {
             params: [].into(),
             image: Some(scenes::test_image()),
         };
-        let mut canvas = Canvas::new(Rect::default());
+        let mut canvas = Canvas::new();
         let screen = Rect::from_ltrb(0.0, 0.0, 64.0, 64.0);
         canvas.draw_rect(screen, &Paint::new(shader));
         let picture = canvas.finish();
@@ -421,9 +396,7 @@ fn program_operations_match_the_cpu() {
 #[test]
 fn wide_targets_match_the_cpu() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: TextureFormat::Rgba16Float,
-    };
+    let options = RendererOptions::new(TextureFormat::Rgba16Float);
     let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
     let (width, height) = (scenes::WIDTH, scenes::HEIGHT);
     let target = Offscreen::new_wide(&gpu, width, height).unwrap();

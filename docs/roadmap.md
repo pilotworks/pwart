@@ -167,7 +167,7 @@ Done:
 
 Open:
 
-- A C ABI, then bindings for languages such as Swift, Kotlin and JavaScript. Wait until the Rust API is stable, because every change would break all bindings.
+- A C ABI, then bindings for languages such as Swift, Kotlin and JavaScript. The Rust API has been reviewed for this, see [stability](api.md#stability). A page from the browser should be drawn first, as it may show what is still missing.
 
 ## Deliberately postponed
 

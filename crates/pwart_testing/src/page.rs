@@ -3,8 +3,8 @@
 use std::sync::{Arc, OnceLock};
 
 use pwart_core::{
-    Affine, AlphaType, BoxShadow, Canvas, Color, FillRule, GlyphRun, Image, LayerPaint, Paint,
-    Path, PathBuilder, Picture, Point, RRect, Rect, Sampling, Shader, Stop, Stroke, TileMode,
+    Affine, AlphaType, BoxShadow, Canvas, Color, ColorStop, FillRule, GlyphRun, Image, LayerPaint,
+    Paint, Path, PathBuilder, Picture, Point, RRect, Rect, Sampling, Shader, Stroke, TileMode,
 };
 
 use crate::fonts::{sans, shape};
@@ -51,11 +51,11 @@ impl Page {
     pub fn scrolled(&self, by: f32) -> Picture {
         let area = Rect::from_ltrb(0.0, 0.0, PAGE_WIDTH, self.height());
         let to_device = Affine::scale(self.scale, self.scale);
-        let mut canvas = Canvas::new(to_device.map_rect_bounds(area));
+        let mut canvas = Canvas::new();
         canvas.concat(Affine::translate(0.0, -by));
         canvas.save();
         canvas.concat(to_device);
-        canvas.draw_rect(area, &Paint::fill(BACKGROUND));
+        canvas.draw_rect(area, &Paint::solid(BACKGROUND));
         for index in 0..self.cards {
             let Point { x, y } = Self::card_position(index);
             canvas.with_save(|c| {
@@ -65,7 +65,7 @@ impl Page {
         }
         canvas.restore();
         if self.cursor {
-            canvas.draw_rect(self.cursor_rect(), &Paint::fill(Color::BLACK));
+            canvas.draw_rect(self.cursor_rect(), &Paint::solid(Color::BLACK));
         }
         canvas.finish()
     }
@@ -131,29 +131,29 @@ fn card(c: &mut Canvas, index: u32) {
         inset: false,
     };
     c.draw_box_shadow(&outline, &shadow);
-    c.draw_rrect(&outline, &Paint::fill(Color::WHITE));
+    c.draw_rrect(&outline, &Paint::solid(Color::WHITE));
     c.with_save(|c| {
         c.clip_rrect(&outline);
         let photo = &assets.photos[pick(assets.photos.len())];
         let source = Rect::from_ltrb(0.0, 0.0, photo.width() as f32, photo.height() as f32);
-        let paint = Paint::fill(Color::BLACK);
+        let paint = Paint::solid(Color::BLACK);
         let place = Rect::from_ltrb(0.0, 0.0, CARD.right, 120.0);
         c.draw_image(photo, source, place, Sampling::Linear, &paint);
     });
     let title = &assets.title[pick(assets.title.len())];
-    c.draw_glyphs(title, Point::new(20.0, 154.0), &Paint::fill(INK));
+    c.draw_glyphs(title, Point::new(20.0, 154.0), &Paint::solid(INK));
     for line in 0..5 {
         let run = &assets.lines[pick(1000).wrapping_add(line) % assets.lines.len()];
         let y = 184.0 + 20.0 * line as f32;
-        c.draw_glyphs(run, Point::new(20.0, y), &Paint::fill(GRAY));
+        c.draw_glyphs(run, Point::new(20.0, y), &Paint::solid(GRAY));
     }
     let button = RRect::uniform(Rect::from_xywh(20.0, 284.0, 110.0, 30.0), 15.0);
     let gradient = Shader::LinearGradient {
         start: Point::new(0.0, 284.0),
         end: Point::new(0.0, 314.0),
         stops: Arc::from([
-            Stop::new(0.0, Color::new(0.39, 0.4, 0.95, 1.0)),
-            Stop::new(1.0, Color::new(0.31, 0.27, 0.9, 1.0)),
+            ColorStop::new(0.0, Color::new(0.39, 0.4, 0.95, 1.0)),
+            ColorStop::new(1.0, Color::new(0.31, 0.27, 0.9, 1.0)),
         ]),
         tile: TileMode::Clamp,
     };
@@ -163,7 +163,7 @@ fn card(c: &mut Canvas, index: u32) {
         c.draw_glyphs(
             &assets.button,
             Point::new(41.0, 304.0),
-            &Paint::fill(Color::WHITE),
+            &Paint::solid(Color::WHITE),
         );
     };
     if index.is_multiple_of(5) {
@@ -173,7 +173,7 @@ fn card(c: &mut Canvas, index: u32) {
     }
     c.with_save(|c| {
         c.concat(Affine::translate(396.0, 288.0));
-        let paint = Paint::fill(Color::new(0.9, 0.2, 0.3, 1.0));
+        let paint = Paint::solid(Color::new(0.9, 0.2, 0.3, 1.0));
         let paint = if index.is_multiple_of(3) {
             paint
         } else {
@@ -181,7 +181,7 @@ fn card(c: &mut Canvas, index: u32) {
         };
         c.draw_path(&assets.heart, &paint);
     });
-    let border = Paint::fill(Color::new(0.0, 0.0, 0.0, 0.1)).with_stroke(Stroke::new(1.0));
+    let border = Paint::solid(Color::new(0.0, 0.0, 0.0, 0.1)).with_stroke(Stroke::new(1.0));
     c.draw_rrect(&RRect::uniform(CARD.outset(-0.5, -0.5), 13.5), &border);
 }
 

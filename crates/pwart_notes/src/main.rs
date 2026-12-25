@@ -91,9 +91,7 @@ impl<S: Surface> View<S> {
         let window = Arc::new(event_loop.create_window(attributes)?);
         window.set_ime_allowed(true);
         let surface = S::new(event_loop, window.clone(), false)?;
-        let options = RendererOptions {
-            target_format: surface.format(),
-        };
+        let options = RendererOptions::new(surface.format());
         Ok(Self {
             renderer: Renderer::new(surface.backend(), options)?,
             caches: Caches::default(),
@@ -279,9 +277,7 @@ impl<S: Surface> ApplicationHandler for Program<S> {
 /// Types into a long note, without a window, and tells how long a key press takes.
 fn typing_test(mut app: App) -> Result<(), Box<dyn Error>> {
     let backend = default_backend()?;
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(backend.clone(), options)?;
     let mut caches = Caches::default();
     let target = Offscreen::new(&backend, 2000, 1360)?;
@@ -324,9 +320,7 @@ fn snapshot<B: Backend>(
     app: &mut App,
     scale: f32,
 ) -> Result<pwart::Pixmap, Box<dyn Error>> {
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(backend.clone(), options)?;
     let size = |v: f32| (v * scale) as u32;
     let target = Offscreen::new(backend, size(1000.0), size(680.0))?;

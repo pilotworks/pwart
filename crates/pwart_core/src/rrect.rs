@@ -1,4 +1,4 @@
-use crate::Rect;
+use crate::{Point, Rect};
 
 /// Radii of one elliptical corner.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -8,12 +8,15 @@ pub struct Radius {
 }
 
 impl Radius {
+    /// A square corner.
     pub const ZERO: Self = Self::new(0.0, 0.0);
 
+    /// An elliptical corner.
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
 
+    /// The same along x and y.
     pub const fn circular(r: f32) -> Self {
         Self::new(r, r)
     }
@@ -28,6 +31,7 @@ pub struct RRect {
 }
 
 impl RRect {
+    /// Radii in the order top left, top right, bottom right, bottom left.
     pub const fn new(rect: Rect, radii: [Radius; 4]) -> Self {
         Self { rect, radii }
     }
@@ -37,6 +41,23 @@ impl RRect {
         Self::new(rect, [Radius::circular(radius); 4])
     }
 
+    /// A circle, as a square with corners that meet.
+    pub const fn circle(center: Point, radius: f32) -> Self {
+        let Point { x, y } = center;
+        let rect = Rect::from_ltrb(x - radius, y - radius, x + radius, y + radius);
+        Self::uniform(rect, radius)
+    }
+
+    /// The largest ellipse in a rect.
+    pub const fn ellipse(rect: Rect) -> Self {
+        let radius = Radius::new(
+            0.5 * (rect.right - rect.left),
+            0.5 * (rect.bottom - rect.top),
+        );
+        Self::new(rect, [radius; 4])
+    }
+
+    /// False if any number is NaN or infinite.
     pub fn is_finite(&self) -> bool {
         self.rect.is_finite()
             && self

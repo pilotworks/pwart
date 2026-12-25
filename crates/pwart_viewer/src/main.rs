@@ -30,7 +30,7 @@ impl Content {
         match self {
             Self::Scene(index) => scenes::ALL[*index].picture(root),
             Self::Text(paragraph) => paragraph.picture(root),
-            Self::Page(_) => pwart::Canvas::new(Default::default()).finish(),
+            Self::Page(_) => pwart::Canvas::new().finish(),
         }
     }
 

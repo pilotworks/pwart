@@ -24,9 +24,7 @@ mod tiles {
 }
 
 fn draw_all<B: Backend>(backend: &B, pictures: &[(String, Picture)]) -> Vec<Pixmap> {
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(backend.clone(), options).unwrap();
     let target = Offscreen::new(backend, scenes::WIDTH, scenes::HEIGHT).unwrap();
     let mut draw = |picture| {

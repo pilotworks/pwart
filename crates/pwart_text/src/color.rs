@@ -3,11 +3,11 @@
 
 use harfrust::{
     GlyphId,
-    font::glyph::color::{Brush, ColorStop, CompositeMode, Extend, PaintSink},
+    font::glyph::color::{Brush, ColorStop as FontStop, CompositeMode, Extend, PaintSink},
 };
 use pwart_core::{
-    Affine, BlendMode, Canvas, Color, FillRule, LayerPaint, Paint, Path, PathBuilder, Picture,
-    Point, Rect, Shader, Stop, TileMode,
+    Affine, BlendMode, Canvas, Color, ColorStop, FillRule, LayerPaint, Paint, Path, PathBuilder,
+    Picture, Point, Rect, Shader, TileMode,
 };
 
 use read_fonts::types::{BoundingBox, Matrix};
@@ -32,7 +32,7 @@ pub(crate) fn read(
     let palettes = font.palettes();
     let palette = palettes.get(palette).or_else(|| palettes.get(0));
     let colors = palette.map_or(&[][..], |palette| palette.colors());
-    let mut canvas = Canvas::new(Rect::default());
+    let mut canvas = Canvas::new();
     // From font units, where y points up.
     let scale = 1.0 / f32::from(font.units_per_em());
     canvas.concat(Affine::scale(scale, -scale));
@@ -83,8 +83,8 @@ impl Sink<'_> {
         }
     }
 
-    fn stops(&self, stops: &[ColorStop]) -> Vec<Stop> {
-        let stop = |s: &ColorStop| Stop::new(s.offset, self.color(s.palette_index, s.alpha));
+    fn stops(&self, stops: &[FontStop]) -> Vec<ColorStop> {
+        let stop = |s: &FontStop| ColorStop::new(s.offset, self.color(s.palette_index, s.alpha));
         stops.iter().map(stop).collect()
     }
 
@@ -137,7 +137,7 @@ impl Sink<'_> {
                     center: point(c0),
                     start_angle: 0.0,
                     stops: reversed
-                        .map(|stop| Stop::new(1.0 - stop.offset, stop.color))
+                        .map(|stop| ColorStop::new(1.0 - stop.offset, stop.color))
                         .collect(),
                 }
             }
@@ -296,7 +296,7 @@ fn blend_mode(mode: CompositeMode) -> BlendMode {
 
 /// Turns a gradient between two angles in degrees into one that goes around exactly once,
 /// from 0 to 360, which is all that is ever visible.
-fn sweep(stops: &[Stop], [start, end]: [f32; 2], extend: Extend) -> Vec<Stop> {
+fn sweep(stops: &[ColorStop], [start, end]: [f32; 2], extend: Extend) -> Vec<ColorStop> {
     let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
         return Vec::new();
     };
@@ -304,10 +304,10 @@ fn sweep(stops: &[Stop], [start, end]: [f32; 2], extend: Extend) -> Vec<Stop> {
     let turn = |angle: f32| angle / 360.0;
     let mut all = Vec::new();
     if tile(extend) == TileMode::Clamp || sector <= 0.0 {
-        all.push(Stop::new(turn(start).min(0.0), first.color));
-        let place = |s: &Stop| Stop::new(turn(start + sector * s.offset), s.color);
+        all.push(ColorStop::new(turn(start).min(0.0), first.color));
+        let place = |s: &ColorStop| ColorStop::new(turn(start + sector * s.offset), s.color);
         all.extend(stops.iter().map(place));
-        all.push(Stop::new(turn(end).max(1.0), last.color));
+        all.push(ColorStop::new(turn(end).max(1.0), last.color));
     } else {
         // Casts saturate.
         let from = (-start / sector).floor() as i32;
@@ -315,13 +315,13 @@ fn sweep(stops: &[Stop], [start, end]: [f32; 2], extend: Extend) -> Vec<Stop> {
         for index in from..to.min(from.saturating_add(MAX_SWEEPS)) {
             let begin = start + sector * index as f32;
             let is_reversed = extend == Extend::Reflect && index.rem_euclid(2) == 1;
-            let place = |s: &Stop| {
+            let place = |s: &ColorStop| {
                 let offset = if is_reversed {
                     1.0 - s.offset
                 } else {
                     s.offset
                 };
-                Stop::new(turn(begin + sector * offset), s.color)
+                ColorStop::new(turn(begin + sector * offset), s.color)
             };
             if is_reversed {
                 all.extend(stops.iter().rev().map(place));
@@ -334,15 +334,15 @@ fn sweep(stops: &[Stop], [start, end]: [f32; 2], extend: Extend) -> Vec<Stop> {
 }
 
 /// Only what is between 0 and 1, with the right colors at both ends.
-fn cut(stops: &[Stop]) -> Vec<Stop> {
-    let mut result: Vec<Stop> = Vec::new();
-    let mut previous: Option<Stop> = None;
+fn cut(stops: &[ColorStop]) -> Vec<ColorStop> {
+    let mut result: Vec<ColorStop> = Vec::new();
+    let mut previous: Option<ColorStop> = None;
     for stop in stops {
         if let Some(before) = previous {
             for edge in [0.0, 1.0] {
                 if before.offset < edge && stop.offset > edge {
                     let t = (edge - before.offset) / (stop.offset - before.offset);
-                    result.push(Stop::new(edge, mix(before.color, stop.color, t)));
+                    result.push(ColorStop::new(edge, mix(before.color, stop.color, t)));
                 }
             }
         }
@@ -370,7 +370,10 @@ mod tests {
 
     fn offsets(range: [f32; 2], extend: Extend) -> Vec<(f32, f32)> {
         let gray = |v: f32| Color::new(v, v, v, 1.0);
-        let stops = [Stop::new(0.0, gray(0.0)), Stop::new(1.0, gray(1.0))];
+        let stops = [
+            ColorStop::new(0.0, gray(0.0)),
+            ColorStop::new(1.0, gray(1.0)),
+        ];
         let round = |v: f32| (v * 1000.0).round() / 1000.0;
         let around = sweep(&stops, range, extend);
         let pairs = around.iter().map(|s| (round(s.offset), round(s.color.r)));

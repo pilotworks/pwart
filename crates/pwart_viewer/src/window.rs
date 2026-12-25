@@ -153,9 +153,7 @@ impl<S: Surface> WindowState<S> {
         let attributes = Window::default_attributes().with_inner_size(size);
         let window = Arc::new(event_loop.create_window(attributes)?);
         let surface = S::new(event_loop, window.clone(), is_wide)?;
-        let options = RendererOptions {
-            target_format: surface.format(),
-        };
+        let options = RendererOptions::new(surface.format());
         let renderer = Renderer::new(surface.backend(), options)?;
         window.request_redraw();
         Ok(Self {

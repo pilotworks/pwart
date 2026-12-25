@@ -1468,12 +1468,16 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 name = "pwart"
 version = "0.1.0"
 dependencies = [
+ "png",
+ "pollster",
  "pwart_core",
  "pwart_gpu",
  "pwart_metal",
  "pwart_raster",
  "pwart_text",
  "pwart_wgpu",
+ "ttf-noto-sans",
+ "winit",
 ]
 
 [[package]]

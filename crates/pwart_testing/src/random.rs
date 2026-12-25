@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use pwart_core::{
-    Affine, BlendMode, BoxShadow, Canvas, Cap, Color, DropShadow, FillRule, Filter, GlyphRun, Join,
-    LayerPaint, Paint, Path, PathBuilder, Picture, Point, PositionedGlyph, RRect, Radius, Rect,
-    Sampling, Shader, Stop, Stroke, TileMode,
+    Affine, BlendMode, BoxShadow, Canvas, Cap, Color, ColorStop, DropShadow, FillRule, Filter,
+    GlyphRun, Join, LayerPaint, Paint, Path, PathBuilder, Picture, Point, PositionedGlyph, RRect,
+    Radius, Rect, Sampling, Shader, Stroke, TileMode,
 };
 
 use crate::{
@@ -68,9 +68,9 @@ pub fn picture_with_rect(
     commands: usize,
     rect: Rect,
 ) -> Picture {
-    let mut canvas = Canvas::new(rect);
+    let mut canvas = Canvas::new();
     canvas.with_save(|c| record_into(c, seed, None, width, height, commands));
-    canvas.draw_rect(rect, &Paint::fill(Color::BLACK));
+    canvas.draw_rect(rect, &Paint::solid(Color::BLACK));
     canvas.finish()
 }
 
@@ -81,7 +81,7 @@ fn record_random(
     height: f32,
     commands: usize,
 ) -> Canvas {
-    let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, width, height));
+    let mut canvas = Canvas::new();
     record_into(&mut canvas, seed, changed, width, height, commands);
     canvas
 }
@@ -259,9 +259,9 @@ fn random_paint(random: &mut Random, width: f32, height: f32) -> Paint {
     let tile = [TileMode::Clamp, TileMode::Mirror][(random.next_u64() % 2) as usize];
     let [first, second, third] = [0; 3].map(|_| random_color(random));
     let middle = random.range(0.2, 0.8);
-    let stops = |last| -> Arc<[Stop]> {
+    let stops = |last| -> Arc<[ColorStop]> {
         [(0.0, first), (middle, second), (1.0, last)]
-            .map(|(offset, color)| Stop::new(offset, color))
+            .map(|(offset, color)| ColorStop::new(offset, color))
             .into()
     };
     let shader = match random.next_u64() % 10 {
@@ -403,8 +403,8 @@ pub fn strange_picture(seed: u64) -> Picture {
         VALUES[(random.next_u64() % count) as usize]
     };
     let full = Rect::from_ltrb(0.0, 0.0, 32.0, 32.0);
-    let black = Paint::fill(Color::BLACK);
-    let mut canvas = Canvas::new(full);
+    let black = Paint::solid(Color::BLACK);
+    let mut canvas = Canvas::new();
     for round in 0..3 {
         let color = Color::new(pick(), pick(), pick(), pick());
         let rect = Rect::from_ltrb(pick(), pick(), pick(), pick());
@@ -414,7 +414,11 @@ pub fn strange_picture(seed: u64) -> Picture {
         let gradient = Shader::RadialGradient {
             center: Point::new(pick(), pick()),
             radius: radii[0],
-            stops: [Stop::new(pick(), color), Stop::new(pick(), Color::WHITE)].into(),
+            stops: [
+                ColorStop::new(pick(), color),
+                ColorStop::new(pick(), Color::WHITE),
+            ]
+            .into(),
             tile: TileMode::Mirror,
         };
         let pattern = Shader::Image {
@@ -447,7 +451,7 @@ pub fn strange_picture(seed: u64) -> Picture {
             .with_cap(Cap::Round)
             .with_miter_limit(pick())
             .with_dash(&[pick(), pick()], pick());
-        let line = Paint::fill(Color::BLACK).with_stroke(stroke);
+        let line = Paint::solid(Color::BLACK).with_stroke(stroke);
         canvas.draw_path(&path, &line);
         canvas.draw_rrect(&rrect, &line);
         let glyphs = [0, 1, 40, u32::MAX].map(|id| PositionedGlyph {

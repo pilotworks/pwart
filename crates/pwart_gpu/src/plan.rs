@@ -4,8 +4,8 @@ use std::{collections::HashMap, ops::Range};
 
 use bytemuck::{Pod, Zeroable};
 use pwart_core::{
-    Affine, BlendMode, ColorRange, ColorSpace, GlyphRun, Image, LayerPaint, Op, Paint, Path,
-    Picture, Point, RRect, RRectId, Rect, Sampling, Shader, Stroke, StrokeId, Style, TileMode,
+    Affine, BlendMode, ColorRange, ColorSpace, GlyphRun, Image, LayerPaint, Op, Paint, PaintStyle,
+    Path, Picture, Point, RRect, RRectId, Rect, Sampling, Shader, Stroke, StrokeId, TileMode,
 };
 
 use pwart_raster::{
@@ -1385,7 +1385,7 @@ impl Plan {
             shader: Shader::image(image.clone()),
             alpha: image_alpha(paint),
             blend: paint.blend,
-            style: Style::Fill,
+            style: PaintStyle::Fill,
         };
         let factors = shrink_factors(&paint, to_device);
         let used = self.add_paint(&paint, factors, caches)?;
@@ -1850,7 +1850,7 @@ mod tests {
     use super::*;
 
     const VIEWPORT: Rect = Rect::from_ltrb(0.0, 0.0, 400.0, 300.0);
-    const OVER: Paint = Paint::fill(Color::BLACK);
+    const OVER: Paint = Paint::solid(Color::BLACK);
     const PLUS: Paint = OVER.with_blend(BlendMode::Plus);
 
     impl Plan {
@@ -1870,7 +1870,7 @@ mod tests {
     }
 
     fn record(f: impl FnOnce(&mut Canvas)) -> Plan {
-        let mut canvas = Canvas::new(VIEWPORT);
+        let mut canvas = Canvas::new();
         f(&mut canvas);
         plan(&canvas.finish())
     }
@@ -2245,7 +2245,7 @@ mod tests {
     #[test]
     fn unreadable_targets_are_replaced_by_a_layer_only_if_needed() {
         let build = |blend| {
-            let mut canvas = Canvas::new(VIEWPORT);
+            let mut canvas = Canvas::new();
             canvas.draw_rect(square(0.0), &OVER.clone().with_blend(blend));
             let mut plan = Plan::default();
             let caches = &mut Caches::new(8192, 256);

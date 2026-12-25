@@ -3,9 +3,9 @@
 use std::sync::{Arc, OnceLock};
 
 use pwart_core::{
-    Affine, AlphaType, BlendMode, BoxShadow, Canvas, Cap, Color, ColorSpace, DropShadow, FillRule,
-    Filter, Image, Join, LayerPaint, Matrix4, Paint, Path, PathBuilder, PathOp, Picture, Point,
-    Program, RRect, Radius, Rect, Sampling, Shader, Stop, Stroke, TileMode,
+    Affine, AlphaType, BlendMode, BoxShadow, Canvas, Cap, Color, ColorSpace, ColorStop, DropShadow,
+    FillRule, Filter, Image, Join, LayerPaint, Matrix4, Paint, Path, PathBuilder, PathOp, Picture,
+    Point, Program, RRect, Radius, Rect, Sampling, Shader, Stroke, TileMode,
 };
 
 pub const WIDTH: u32 = 400;
@@ -109,8 +109,7 @@ pub fn find(name: &str) -> Option<&'static Scene> {
 impl Scene {
     /// Records the scene with `root` as the outermost transform.
     pub fn picture(&self, root: Affine) -> Picture {
-        let area = Rect::from_ltrb(0.0, 0.0, WIDTH as f32, HEIGHT as f32);
-        let mut canvas = Canvas::new(root.map_rect_bounds(area));
+        let mut canvas = Canvas::new();
         canvas.concat(root);
         self.record(&mut canvas);
         canvas.finish()
@@ -142,11 +141,11 @@ impl Scene {
 fn rect_basic(c: &mut Canvas) {
     c.draw_rect(
         Rect::from_xywh(40.0, 40.0, 200.0, 100.0),
-        &Paint::fill(BLUE),
+        &Paint::solid(BLUE),
     );
     c.draw_rect(
         Rect::from_xywh(180.0, 110.0, 160.0, 140.0),
-        &Paint::fill(RED),
+        &Paint::solid(RED),
     );
 }
 
@@ -157,12 +156,15 @@ fn rect_subpixel(c: &mut Canvas) {
         let y = 10.0 + 14.0 * i as f32;
         c.draw_rect(
             Rect::from_xywh(20.0 + t, y + t, 60.0, 8.0),
-            &Paint::fill(BLUE),
+            &Paint::solid(BLUE),
         );
-        c.draw_rect(Rect::from_xywh(120.0, y, 240.0, t + 0.1), &Paint::fill(RED));
+        c.draw_rect(
+            Rect::from_xywh(120.0, y, 240.0, t + 0.1),
+            &Paint::solid(RED),
+        );
         c.draw_rect(
             Rect::from_xywh(100.3 + 13.0 * i as f32, 0.0, t + 0.1, 300.0),
-            &Paint::fill(GREEN).with_alpha(0.6),
+            &Paint::solid(GREEN).with_alpha(0.6),
         );
     }
 }
@@ -175,7 +177,7 @@ fn rect_rotated_nonuniform_scale(c: &mut Canvas) {
             c.concat(Affine::scale(8.0, 0.4));
             c.draw_rect(
                 Rect::from_ltrb(3.0, -20.0, 17.0, 20.0),
-                &Paint::fill(BLUE).with_alpha(0.7),
+                &Paint::solid(BLUE).with_alpha(0.7),
             );
         });
     }
@@ -186,13 +188,13 @@ fn rect_skewed(c: &mut Canvas) {
         c.concat(Affine::skew(0.8, 0.0));
         c.draw_rect(
             Rect::from_xywh(20.0, 30.0, 120.0, 100.0),
-            &Paint::fill(GREEN),
+            &Paint::solid(GREEN),
         );
     });
     c.concat(Affine::skew(0.3, 1.5));
     c.draw_rect(
         Rect::from_xywh(120.0, -120.0, 60.0, 80.0),
-        &Paint::fill(RED),
+        &Paint::solid(RED),
     );
 }
 
@@ -202,7 +204,7 @@ fn overlapping_alpha(c: &mut Canvas) {
         let offset = 25.0 * i as f32;
         c.draw_rect(
             Rect::from_xywh(20.0 + offset, 20.0 + offset * 0.8, 160.0, 110.0),
-            &Paint::fill(color).with_alpha(0.4),
+            &Paint::solid(color).with_alpha(0.4),
         );
     }
 }
@@ -211,12 +213,12 @@ fn overlapping_alpha(c: &mut Canvas) {
 fn blend_plus(c: &mut Canvas) {
     c.draw_rect(
         Rect::from_xywh(20.0, 20.0, 360.0, 260.0),
-        &Paint::fill(Color::BLACK),
+        &Paint::solid(Color::BLACK),
     );
     for i in 0..9 {
         let color = [BLUE, RED, GREEN][i % 3];
         let blend = [BlendMode::Plus, BlendMode::SrcOver][i % 2];
-        let paint = Paint::fill(color).with_alpha(0.6).with_blend(blend);
+        let paint = Paint::solid(color).with_alpha(0.6).with_blend(blend);
         c.draw_rect(
             Rect::from_xywh(30.0 + 30.0 * i as f32, 40.0 + 15.0 * i as f32, 90.0, 80.0),
             &paint,
@@ -232,7 +234,7 @@ fn nested_transforms(c: &mut Canvas) {
         let color = [BLUE, RED, GREEN][i % 3];
         c.draw_rect(
             Rect::from_ltrb(-160.0, -120.0, 160.0, 120.0),
-            &Paint::fill(color),
+            &Paint::solid(color),
         );
     }
 }
@@ -241,12 +243,12 @@ fn nested_transforms(c: &mut Canvas) {
 fn rect_huge(c: &mut Canvas) {
     c.draw_rect(
         Rect::from_ltrb(-50_000.0, 100.5, 100_000.0, 50_000.0),
-        &Paint::fill(GREEN),
+        &Paint::solid(GREEN),
     );
     c.concat(Affine::rotate(0.3));
     c.draw_rect(
         Rect::from_ltrb(150.0, -50_000.0, 200.0, 50_000.0),
-        &Paint::fill(BLUE),
+        &Paint::solid(BLUE),
     );
 }
 
@@ -255,15 +257,15 @@ fn grid_10000(c: &mut Canvas) {
         for x in 0..100_u8 {
             let rect = Rect::from_xywh(f32::from(x) * 4.0, f32::from(y) * 3.0, 3.0, 2.0);
             let color = Color::from_rgba8(x * 2, y * 2, 160, 255);
-            c.draw_rect(rect, &Paint::fill(color));
+            c.draw_rect(rect, &Paint::solid(color));
         }
     }
 }
 
 const WHITE: Color = Color::WHITE;
 
-fn stops(stops: &[(f32, Color)]) -> Arc<[Stop]> {
-    stops.iter().map(|(o, c)| Stop::new(*o, *c)).collect()
+fn stops(stops: &[(f32, Color)]) -> Arc<[ColorStop]> {
+    stops.iter().map(|(o, c)| ColorStop::new(*o, *c)).collect()
 }
 
 fn rrect_radii(c: &mut Canvas) {
@@ -288,7 +290,7 @@ fn rrect_radii(c: &mut Canvas) {
         let (column, row) = ((i % 3) as f32, (i / 3) as f32);
         let rect = Rect::from_xywh(20.0 + 125.0 * column, 15.0 + 95.0 * row, 110.0, 80.0);
         let color = [BLUE, RED, GREEN][i % 3];
-        c.draw_rrect(&RRect::new(rect, radii), &Paint::fill(color));
+        c.draw_rrect(&RRect::new(rect, radii), &Paint::solid(color));
     }
 }
 
@@ -315,7 +317,7 @@ fn rrect_transformed(c: &mut Canvas) {
         c.with_save(|c| {
             c.concat(Affine::translate(80.0 + 120.0 * column, 80.0 + 140.0 * row));
             c.concat(transform);
-            c.draw_rrect(&shape, &Paint::fill([BLUE, RED, GREEN][i % 3]));
+            c.draw_rrect(&shape, &Paint::solid([BLUE, RED, GREEN][i % 3]));
         });
     }
 }
@@ -327,7 +329,7 @@ fn border(c: &mut Canvas) {
         let outer = RRect::uniform(rect, 20.0);
         // The widest border leaves no hole at all.
         let inner = RRect::uniform(rect.outset(-width, -width), 20.0 - width);
-        c.draw_drrect(&outer, &inner, &Paint::fill(BLUE));
+        c.draw_drrect(&outer, &inner, &Paint::solid(BLUE));
     }
 }
 
@@ -343,14 +345,14 @@ fn border_uneven(c: &mut Canvas) {
             Radius::new(20.0, 32.0),
         ],
     );
-    c.draw_drrect(&outer, &inner, &Paint::fill(RED));
+    c.draw_drrect(&outer, &inner, &Paint::solid(RED));
     c.concat(Affine::translate(300.0, 150.0));
     c.concat(Affine::rotate(0.4));
     c.concat(Affine::scale(1.0, 1.8));
     c.draw_drrect(
         &RRect::uniform(Rect::from_ltrb(-60.0, -40.0, 60.0, 40.0), 25.0),
         &RRect::uniform(Rect::from_ltrb(-50.0, -36.0, 40.0, 20.0), 12.0),
-        &Paint::fill(GREEN).with_alpha(0.7),
+        &Paint::solid(GREEN).with_alpha(0.7),
     );
 }
 
@@ -358,7 +360,7 @@ fn stripes(c: &mut Canvas) {
     for i in 0..40_u8 {
         let color = [BLUE, RED, GREEN, WHITE][usize::from(i % 4)];
         let rect = Rect::from_xywh(f32::from(i) * 10.0, 0.0, 10.0, 300.0);
-        c.draw_rect(rect, &Paint::fill(color));
+        c.draw_rect(rect, &Paint::solid(color));
     }
 }
 
@@ -385,7 +387,10 @@ fn clip_rrect_nested(c: &mut Canvas) {
         Rect::from_ltrb(20.0, 20.0, 380.0, 280.0),
         50.0,
     ));
-    c.draw_rect(Rect::from_ltrb(0.0, 0.0, 400.0, 300.0), &Paint::fill(WHITE));
+    c.draw_rect(
+        Rect::from_ltrb(0.0, 0.0, 400.0, 300.0),
+        &Paint::solid(WHITE),
+    );
     c.with_save(|c| {
         c.concat(Affine::translate(200.0, 150.0));
         c.concat(Affine::rotate(0.3));
@@ -403,7 +408,7 @@ fn clip_rrect_nested(c: &mut Canvas) {
     });
     c.draw_rrect(
         &RRect::uniform(Rect::from_ltrb(330.0, 230.0, 420.0, 320.0), 10.0),
-        &Paint::fill(BLUE),
+        &Paint::solid(BLUE),
     );
 }
 
@@ -437,7 +442,10 @@ fn gradient_linear(c: &mut Canvas) {
 }
 
 fn gradient_transparent(c: &mut Canvas) {
-    c.draw_rect(Rect::from_ltrb(0.0, 0.0, 400.0, 300.0), &Paint::fill(WHITE));
+    c.draw_rect(
+        Rect::from_ltrb(0.0, 0.0, 400.0, 300.0),
+        &Paint::solid(WHITE),
+    );
     for (i, color) in [RED, GREEN, BLUE].into_iter().enumerate() {
         let shader = Shader::LinearGradient {
             start: Point::new(20.0, 0.0),
@@ -533,7 +541,7 @@ fn image_sampling(c: &mut Canvas) {
         .enumerate()
     {
         let y = 10.0 + 145.0 * i as f32;
-        let paint = Paint::fill(Color::BLACK);
+        let paint = Paint::solid(Color::BLACK);
         let mut draw = |src, dst| c.draw_image(&image, src, dst, sampling, &paint);
         draw(whole, Rect::from_xywh(10.0, y, 180.0, 135.0));
         draw(part, Rect::from_xywh(200.5, y + 0.5, 100.0, 100.0));
@@ -597,7 +605,7 @@ fn card(c: &mut Canvas) {
 
     let border = RRect::uniform(Rect::from_ltrb(80.0, 40.0, 320.0, 260.0), 16.0);
     let padding = RRect::uniform(Rect::from_ltrb(81.0, 41.0, 319.0, 259.0), 15.0);
-    c.draw_rrect(&padding, &Paint::fill(WHITE));
+    c.draw_rrect(&padding, &Paint::solid(WHITE));
     c.with_save(|c| {
         c.clip_rrect(&padding);
         c.draw_image(
@@ -605,11 +613,11 @@ fn card(c: &mut Canvas) {
             Rect::from_ltrb(0.0, 1.0, 8.0, 5.0),
             Rect::from_ltrb(81.0, 41.0, 319.0, 160.0),
             Sampling::Linear,
-            &Paint::fill(Color::BLACK),
+            &Paint::solid(Color::BLACK),
         );
     });
     let gray = Color::from_rgba8(0xd4, 0xd4, 0xd8, 0xff);
-    c.draw_drrect(&border, &padding, &Paint::fill(gray));
+    c.draw_drrect(&border, &padding, &Paint::solid(gray));
 
     text(
         c,
@@ -643,7 +651,7 @@ fn card(c: &mut Canvas) {
     let label = shape(sans(), "Đặt phòng", 12.0);
     // Centered in the button.
     let x = 145.0 - label.advance / 2.0;
-    c.draw_glyphs(&label.run, Point::new(x, 234.0), &Paint::fill(WHITE));
+    c.draw_glyphs(&label.run, Point::new(x, 234.0), &Paint::solid(WHITE));
 }
 
 /// Five points in one stroke, crossing itself. Radius 1 around the origin.
@@ -666,7 +674,7 @@ fn path_fill_rules(c: &mut Canvas) {
         let x = 105.0 + 190.0 * i as f32;
         c.with_save(|c| {
             c.concat(Affine::scale(85.0, 85.0).then(Affine::translate(x, 95.0)));
-            c.draw_path(&star(rule), &Paint::fill(BLUE));
+            c.draw_path(&star(rule), &Paint::solid(BLUE));
         });
         for (j, scale) in [1.0, -1.0].into_iter().enumerate() {
             let circle = |r: f32| RRect::uniform(Rect::from_ltrb(-r, -r, r, r), r);
@@ -681,7 +689,7 @@ fn path_fill_rules(c: &mut Canvas) {
             let path = builder.close().clone().finish(rule);
             c.with_save(|c| {
                 c.concat(Affine::translate(x - 45.0 + 90.0 * j as f32, 240.0));
-                c.draw_path(&path, &Paint::fill(RED));
+                c.draw_path(&path, &Paint::solid(RED));
             });
         }
     }
@@ -721,7 +729,7 @@ fn path_curves(c: &mut Canvas) {
                 .quad_to(p(50.0, 14.0), p(15.0, 0.0));
             c.with_save(|c| {
                 c.concat(Affine::rotate(i as f32 * std::f32::consts::PI / 6.0));
-                let paint = Paint::fill([RED, GREEN][i % 2]).with_alpha(0.8);
+                let paint = Paint::solid([RED, GREEN][i % 2]).with_alpha(0.8);
                 c.draw_path(&builder.finish(FillRule::NonZero), &paint);
             });
         }
@@ -733,7 +741,7 @@ fn path_curves(c: &mut Canvas) {
         .cubic_to(p(240.0, 190.0), p(-20.0, 190.0), p(180.0, 280.0))
         .move_to(p(220.0, 280.0))
         .cubic_to(p(380.0, 200.0), p(220.0, 200.0), p(380.0, 280.0));
-    c.draw_path(&builder.finish(FillRule::EvenOdd), &Paint::fill(BLUE));
+    c.draw_path(&builder.finish(FillRule::EvenOdd), &Paint::solid(BLUE));
 }
 
 fn path_transformed(c: &mut Canvas) {
@@ -768,7 +776,7 @@ fn path_huge(c: &mut Canvas) {
     c.with_save(|c| {
         c.concat(Affine::scale(20_000.0, 20_000.0));
         c.concat(Affine::translate(0.01, 0.31));
-        c.draw_path(&star(FillRule::EvenOdd), &Paint::fill(GREEN));
+        c.draw_path(&star(FillRule::EvenOdd), &Paint::solid(GREEN));
     });
     let mut builder = PathBuilder::new();
     let far = 1e6;
@@ -776,7 +784,7 @@ fn path_huge(c: &mut Canvas) {
         .move_to(Point::new(-far, 150.0))
         .quad_to(Point::new(200.0, -200.0), Point::new(far, 150.0))
         .line_to(Point::new(200.0, 190.0));
-    let paint = Paint::fill(BLUE).with_alpha(0.7);
+    let paint = Paint::solid(BLUE).with_alpha(0.7);
     c.draw_path(&builder.finish(FillRule::NonZero), &paint);
 }
 
@@ -844,7 +852,7 @@ fn border_colors(c: &mut Canvas) {
             .close();
         c.with_save(|c| {
             c.clip_path(&builder.finish(FillRule::NonZero));
-            c.draw_drrect(&ring.0, &ring.1, &Paint::fill(color));
+            c.draw_drrect(&ring.0, &ring.1, &Paint::solid(color));
         });
     }
 }
@@ -887,7 +895,7 @@ fn nested_pictures(c: &mut Canvas) {
         "card",
     ];
     let scene = |name| find(name).map(|scene| scene.picture(Affine::IDENTITY));
-    let mut grid = Canvas::new(Rect::from_ltrb(0.0, 0.0, 400.0, 300.0));
+    let mut grid = Canvas::new();
     for (i, picture) in names.into_iter().filter_map(scene).enumerate() {
         let (column, row) = ((i % 3) as f32, (i / 3) as f32);
         let place =
@@ -905,13 +913,13 @@ fn nested_pictures(c: &mut Canvas) {
         .then(Affine::rotate(0.2))
         .then(Affine::translate(285.0, 205.0));
     c.draw_picture(&grid, turned);
-    c.draw_rect(Rect::from_xywh(0.0, 296.0, 400.0, 4.0), &Paint::fill(RED));
+    c.draw_rect(Rect::from_xywh(0.0, 296.0, 400.0, 4.0), &Paint::solid(RED));
 }
 
 /// Thin lines and small dots that must fade to an even gray instead of flickering.
 fn image_shrunk(c: &mut Canvas) {
     let image = fine_image();
-    let paint = Paint::fill(Color::BLACK);
+    let paint = Paint::solid(Color::BLACK);
     let whole = Rect::from_ltrb(0.0, 0.0, 301.0, 200.0);
     let mut x = 10.0;
     for scale in [0.6, 0.4, 0.2, 0.07, 0.01] {
@@ -987,7 +995,7 @@ fn fine_image() -> Image {
 }
 
 fn image_large(c: &mut Canvas) {
-    let paint = Paint::fill(Color::BLACK);
+    let paint = Paint::solid(Color::BLACK);
     let (large, small) = (large_image(), test_image());
     let whole = Rect::from_ltrb(0.0, 0.0, 300.0, 200.0);
     c.draw_image(
@@ -1017,7 +1025,7 @@ fn image_large(c: &mut Canvas) {
 /// Returns how wide the text is.
 fn text(c: &mut Canvas, x: f32, y: f32, size: f32, text: &str, color: Color) -> f32 {
     let shaped = shape(sans(), text, size);
-    c.draw_glyphs(&shaped.run, Point::new(x, y), &Paint::fill(color));
+    c.draw_glyphs(&shaped.run, Point::new(x, y), &Paint::solid(color));
     shaped.advance
 }
 
@@ -1081,7 +1089,7 @@ fn text_vietnamese(c: &mut Canvas) {
         width,
         metrics.underline_thickness,
     );
-    c.draw_rect(line, &Paint::fill(BLUE));
+    c.draw_rect(line, &Paint::solid(BLUE));
 }
 
 fn text_transformed(c: &mut Canvas) {
@@ -1100,7 +1108,7 @@ fn text_transformed(c: &mut Canvas) {
             c.concat(Affine::translate(70.3 + 130.0 * column, 75.4 + 140.0 * row));
             c.concat(transform);
             let origin = Point::new(-word.advance / 2.0, 6.0);
-            c.draw_glyphs(&word.run, origin, &Paint::fill([BLUE, RED, GREEN][i % 3]));
+            c.draw_glyphs(&word.run, origin, &Paint::solid([BLUE, RED, GREEN][i % 3]));
         });
     }
 }
@@ -1130,14 +1138,14 @@ fn text_paints(c: &mut Canvas) {
     );
     c.draw_rect(
         Rect::from_ltrb(20.0, 185.0, 380.0, 285.0),
-        &Paint::fill(Color::BLACK),
+        &Paint::solid(Color::BLACK),
     );
     c.with_save(|c| {
         c.clip_rrect(&RRect::uniform(
             Rect::from_ltrb(40.0, 195.0, 360.0, 275.0),
             40.0,
         ));
-        c.draw_glyphs(&big.run, Point::new(30.0, 255.0), &Paint::fill(WHITE));
+        c.draw_glyphs(&big.run, Point::new(30.0, 255.0), &Paint::solid(WHITE));
     });
 }
 
@@ -1151,9 +1159,9 @@ fn text_emoji(c: &mut Canvas) {
         if size == 64.0 {
             x = 10.0;
         }
-        c.draw_glyphs(&letter.run, Point::new(x, y), &Paint::fill(BLUE));
+        c.draw_glyphs(&letter.run, Point::new(x, y), &Paint::solid(BLUE));
         x += letter.advance;
-        c.draw_glyphs(&sign.run, Point::new(x, y), &Paint::fill(Color::BLACK));
+        c.draw_glyphs(&sign.run, Point::new(x, y), &Paint::solid(Color::BLACK));
         x += sign.advance;
     }
     // Colors do not apply to emoji, but alpha and transforms do.
@@ -1163,7 +1171,7 @@ fn text_emoji(c: &mut Canvas) {
     c.draw_glyphs(
         &sign.run,
         Point::new(0.0, 0.0),
-        &Paint::fill(Color::new(0.9, 0.2, 0.25, 0.5)),
+        &Paint::solid(Color::new(0.9, 0.2, 0.25, 0.5)),
     );
 }
 
@@ -1172,7 +1180,7 @@ fn circles(c: &mut Canvas, alpha: f32) {
     for (x, y, color) in [(0.0, -12.0, RED), (-12.0, 8.0, GREEN), (12.0, 8.0, BLUE)] {
         let rect = Rect::from_xywh(x - 18.0, y - 18.0, 36.0, 36.0);
         let circle = RRect::uniform(rect, 18.0);
-        c.draw_rrect(&circle, &Paint::fill(color).with_alpha(alpha));
+        c.draw_rrect(&circle, &Paint::solid(color).with_alpha(alpha));
     }
 }
 
@@ -1202,7 +1210,7 @@ fn layer_nested(c: &mut Canvas) {
         c.with_layer(None, layer, |c| {
             let rect = Rect::from_ltrb(-150.0, -100.0, 150.0, 100.0);
             let color = [BLUE, RED, GREEN][depth % 3];
-            c.draw_rrect(&RRect::uniform(rect, 30.0), &Paint::fill(color));
+            c.draw_rrect(&RRect::uniform(rect, 30.0), &Paint::solid(color));
             circles(c, 1.0);
             if depth < 5 {
                 c.concat(Affine::scale(0.8, 0.8).then(Affine::rotate(0.15)));
@@ -1256,7 +1264,7 @@ fn layer_mask(c: &mut Canvas) {
             c.draw_glyphs(
                 &word.run,
                 Point::new(15.0, 120.0),
-                &Paint::fill(Color::BLACK),
+                &Paint::solid(Color::BLACK),
             );
             c.draw_rect(
                 Rect::from_ltrb(20.0, 170.0, 380.0, 280.0),
@@ -1312,7 +1320,7 @@ fn blend_groups(c: &mut Canvas) {
         whole,
         Rect::from_ltrb(0.0, 0.0, 400.0, 300.0),
         Sampling::Linear,
-        &Paint::fill(Color::BLACK),
+        &Paint::solid(Color::BLACK),
     );
     for (i, mode) in BlendMode::ALL[13..].iter().enumerate() {
         let (column, row) = ((i % 5) as f32, (i / 5) as f32);
@@ -1351,15 +1359,15 @@ fn stroke_joins(c: &mut Canvas) {
             let stroke = Stroke::new(17.0).with_join(join).with_cap(cap);
             c.draw_path(
                 &path,
-                &Paint::fill(BLUE).with_alpha(0.8).with_stroke(stroke),
+                &Paint::solid(BLUE).with_alpha(0.8).with_stroke(stroke),
             );
-            c.draw_path(&path, &Paint::fill(WHITE).with_stroke(Stroke::new(1.0)));
+            c.draw_path(&path, &Paint::solid(WHITE).with_stroke(Stroke::new(1.0)));
             x += half_width + 44.0;
         }
         // Contours without length.
         let stroke = Stroke::new(17.0).with_cap(cap);
         let dot = polyline(&[(375.0, 55.0 + 98.0 * row as f32); 2]);
-        c.draw_path(&dot, &Paint::fill(RED).with_stroke(stroke));
+        c.draw_path(&dot, &Paint::solid(RED).with_stroke(stroke));
     }
 }
 
@@ -1390,7 +1398,7 @@ fn stroke_curves(c: &mut Canvas) {
                     Affine::scale(0.65, 1.0).then(Affine::translate(x, 30.0 + 140.0 * row as f32)),
                 );
                 let color = [BLUE, RED, GREEN][i % 3];
-                let paint = Paint::fill(color).with_alpha(0.6);
+                let paint = Paint::solid(color).with_alpha(0.6);
                 let stroke = Stroke::new(width).with_cap(CAPS[i % 3]);
                 c.draw_path(&path, &paint.with_stroke(stroke));
             });
@@ -1412,21 +1420,21 @@ fn stroke_dashes(c: &mut Canvas) {
             let y = 14.0 + 21.0 * i as f32 + 7.0 * j as f32;
             let stroke = Stroke::new(4.0).with_cap(cap).with_dash(lengths, 0.0);
             let line = polyline(&[(10.0, y), (190.0, y)]);
-            c.draw_path(&line, &Paint::fill(BLUE).with_stroke(stroke));
+            c.draw_path(&line, &Paint::solid(BLUE).with_stroke(stroke));
         }
     }
     // Around corners and curves, and across the start of closed contours.
     let stroke = |offset| Stroke::new(8.0).with_dash(&[22.0, 12.0], offset);
     let square = Rect::from_xywh(225.0, 20.0, 150.0, 100.0);
-    c.draw_rect(square, &Paint::fill(RED).with_stroke(stroke(11.0)));
+    c.draw_rect(square, &Paint::solid(RED).with_stroke(stroke(11.0)));
     let round = RRect::uniform(Rect::from_xywh(225.0, 160.0, 150.0, 110.0), 45.0);
     let round_caps = Stroke::new(8.0)
         .with_cap(Cap::Round)
         .with_dash(&[0.0, 14.0], 0.0);
-    c.draw_rrect(&round, &Paint::fill(GREEN).with_stroke(round_caps));
+    c.draw_rrect(&round, &Paint::solid(GREEN).with_stroke(round_caps));
     c.concat(Affine::scale(85.0, 85.0).then(Affine::translate(100.0, 225.0)));
     let thin = Stroke::new(4.0 / 85.0).with_dash(&[0.2, 0.08], 0.1);
-    let paint = Paint::fill(BLUE).with_stroke(thin.with_join(Join::Round));
+    let paint = Paint::solid(BLUE).with_stroke(thin.with_join(Join::Round));
     c.draw_path(&star(FillRule::NonZero), &paint);
 }
 
@@ -1448,10 +1456,10 @@ fn stroke_transformed(c: &mut Canvas) {
             let stroke = Stroke::new(12.0)
                 .with_join(JOINS[i % 3])
                 .with_cap(Cap::Round);
-            c.draw_path(&heart(), &Paint::fill(BLUE).with_stroke(stroke));
+            c.draw_path(&heart(), &Paint::solid(BLUE).with_stroke(stroke));
             let line = polyline(&[(-30.0, 35.0), (30.0, 35.0)]);
             let stroke = Stroke::new(8.0).with_cap(Cap::Round);
-            c.draw_path(&line, &Paint::fill(RED).with_stroke(stroke));
+            c.draw_path(&line, &Paint::solid(RED).with_stroke(stroke));
         });
     }
 }
@@ -1468,7 +1476,7 @@ fn stroke_boxes(c: &mut Canvas) {
             let x = 15.0 + 77.0 * column as f32;
             let rect = Rect::from_xywh(x, 20.0 + 95.0 * row as f32, 55.0, 60.0);
             let join = JOINS[(row + column) % 3];
-            let paint = Paint::fill([BLUE, RED, GREEN][row]).with_alpha(0.7);
+            let paint = Paint::solid([BLUE, RED, GREEN][row]).with_alpha(0.7);
             let stroke = Stroke::new(width).with_join(join);
             c.draw_rrect(&RRect::new(rect, radii), &paint.with_stroke(stroke));
         }
@@ -1488,13 +1496,13 @@ fn stroke_text(c: &mut Canvas) {
     // An outline around filled text.
     let outline = Stroke::new(9.0).with_join(Join::Round);
     let origin = Point::new(15.0, 190.0);
-    c.draw_glyphs(&word.run, origin, &Paint::fill(BLUE).with_stroke(outline));
-    c.draw_glyphs(&word.run, origin, &Paint::fill(WHITE));
+    c.draw_glyphs(&word.run, origin, &Paint::solid(BLUE).with_stroke(outline));
+    c.draw_glyphs(&word.run, origin, &Paint::solid(WHITE));
     let dashes = Stroke::new(3.0).with_dash(&[6.0, 3.0], 0.0);
     c.draw_glyphs(
         &word.run,
         Point::new(15.0, 280.0),
-        &Paint::fill(RED).with_stroke(dashes),
+        &Paint::solid(RED).with_stroke(dashes),
     );
 }
 
@@ -1502,7 +1510,10 @@ fn stroke_text(c: &mut Canvas) {
 fn chart(c: &mut Canvas) {
     let gray = Color::from_rgba8(0x71, 0x71, 0x7a, 0xff);
     let area = Rect::from_ltrb(45.0, 45.0, 385.0, 255.0);
-    c.draw_rect(Rect::from_ltrb(0.0, 0.0, 400.0, 300.0), &Paint::fill(WHITE));
+    c.draw_rect(
+        Rect::from_ltrb(0.0, 0.0, 400.0, 300.0),
+        &Paint::solid(WHITE),
+    );
     text(
         c,
         45.0,
@@ -1517,11 +1528,11 @@ fn chart(c: &mut Canvas) {
         let line = polyline(&[(area.left, y + 0.5), (area.right, y + 0.5)]);
         c.draw_path(
             &line,
-            &Paint::fill(gray).with_alpha(0.4).with_stroke(grid.clone()),
+            &Paint::solid(gray).with_alpha(0.4).with_stroke(grid.clone()),
         );
         let label = shape(sans(), &format!("{}", i * 250), 10.0);
         let origin = Point::new(area.left - 8.0 - label.advance, y + 3.5);
-        c.draw_glyphs(&label.run, origin, &Paint::fill(gray));
+        c.draw_glyphs(&label.run, origin, &Paint::solid(gray));
     }
     let days = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"];
     let points: Vec<Point> = [0.35, 0.5, 0.42, 0.7, 0.62, 0.95, 0.8]
@@ -1561,16 +1572,16 @@ fn chart(c: &mut Canvas) {
     let stroke = Stroke::new(3.0).with_join(Join::Round).with_cap(Cap::Round);
     c.draw_path(
         &line.finish(FillRule::NonZero),
-        &Paint::fill(BLUE).with_stroke(stroke),
+        &Paint::solid(BLUE).with_stroke(stroke),
     );
     for (point, day) in points.iter().zip(days) {
         let dot = Rect::from_xywh(point.x - 4.5, point.y - 4.5, 9.0, 9.0);
         let dot = RRect::uniform(dot, 4.5);
-        c.draw_rrect(&dot, &Paint::fill(WHITE));
-        c.draw_rrect(&dot, &Paint::fill(BLUE).with_stroke(Stroke::new(2.0)));
+        c.draw_rrect(&dot, &Paint::solid(WHITE));
+        c.draw_rrect(&dot, &Paint::solid(BLUE).with_stroke(Stroke::new(2.0)));
         let label = shape(sans(), day, 11.0);
         let origin = Point::new(point.x - label.advance / 2.0, area.bottom + 18.0);
-        c.draw_glyphs(&label.run, origin, &Paint::fill(gray));
+        c.draw_glyphs(&label.run, origin, &Paint::solid(gray));
     }
 }
 
@@ -1622,7 +1633,7 @@ fn box_shadow(c: &mut Canvas) {
             c.draw_box_shadow(&shape, shadow);
         }
         let alpha = if row == 1.0 { 0.3 } else { 1.0 };
-        c.draw_rrect(&shape, &Paint::fill(WHITE).with_alpha(alpha));
+        c.draw_rrect(&shape, &Paint::solid(WHITE).with_alpha(alpha));
         for shadow in shadows.iter().rev().filter(|s| s.inset) {
             c.draw_box_shadow(&shape, shadow);
         }
@@ -1658,7 +1669,7 @@ fn box_shadow_transformed(c: &mut Canvas) {
             }
             c.concat(transform);
             c.draw_box_shadow(&uneven, &drop(6.0, 10.0, 6.0, 2.0, 0.7));
-            c.draw_rrect(&uneven, &Paint::fill(Color::new(1.0, 0.8, 0.3, 1.0)));
+            c.draw_rrect(&uneven, &Paint::solid(Color::new(1.0, 0.8, 0.3, 1.0)));
             let inset = BoxShadow {
                 inset: true,
                 color: RED,
@@ -1680,7 +1691,7 @@ fn filter_blur(c: &mut Canvas) {
                 circles(c, 1.0);
                 let word = shape(sans(), "Aĝ", 30.0);
                 let origin = Point::new(-word.advance / 2.0, 10.0);
-                c.draw_glyphs(&word.run, origin, &Paint::fill(Color::BLACK));
+                c.draw_glyphs(&word.run, origin, &Paint::solid(Color::BLACK));
             });
         });
     }
@@ -1717,7 +1728,7 @@ fn filter_colors(c: &mut Canvas) {
             c.draw_rrect(&RRect::uniform(area, 12.0), &Paint::new(colors));
             // Translucent, to see that colors are not premultiplied.
             let half = Rect::from_xywh(area.left + 20.0, area.top + 60.0, 65.0, 36.0);
-            c.draw_rect(half, &Paint::fill(WHITE).with_alpha(0.5));
+            c.draw_rect(half, &Paint::solid(WHITE).with_alpha(0.5));
         });
     }
 }
@@ -1735,7 +1746,7 @@ fn filter_shadows(c: &mut Canvas) {
     let layer = LayerPaint::new().with_filter(shadow(3.0, 5.0, 3.0, dark));
     c.with_layer(None, &layer, |c| {
         let word = shape(sans(), "Bóng đổ", 60.0);
-        c.draw_glyphs(&word.run, Point::new(20.0, 70.0), &Paint::fill(BLUE));
+        c.draw_glyphs(&word.run, Point::new(20.0, 70.0), &Paint::solid(BLUE));
     });
     // One after the other: the second shadow includes the first.
     let twice = LayerPaint::new()
@@ -1743,7 +1754,7 @@ fn filter_shadows(c: &mut Canvas) {
         .with_filter(shadow(0.0, 10.5, 0.0, GREEN));
     c.with_layer(None, &twice, |c| {
         let word = shape(sans(), "Hai", 60.0);
-        c.draw_glyphs(&word.run, Point::new(285.0, 70.0), &Paint::fill(WHITE));
+        c.draw_glyphs(&word.run, Point::new(285.0, 70.0), &Paint::solid(WHITE));
     });
     for (i, sigma) in [2.0, 12.0].into_iter().enumerate() {
         c.with_save(|c| {
@@ -1754,7 +1765,7 @@ fn filter_shadows(c: &mut Canvas) {
             c.with_layer(None, &layer, |c| {
                 circles(c, 1.0);
                 let ring = Rect::from_ltrb(-60.0, -50.0, 60.0, 50.0);
-                let line = Paint::fill(RED).with_stroke(Stroke::new(6.0));
+                let line = Paint::solid(RED).with_stroke(Stroke::new(6.0));
                 c.draw_rrect(&RRect::uniform(ring, 20.0), &line);
             });
         });
@@ -1772,27 +1783,30 @@ fn filter_clipped(c: &mut Canvas) {
             20.0,
         ));
         c.with_layer(None, &blur, |c| {
-            c.draw_rect(Rect::from_ltrb(0.0, 0.0, 200.0, 75.0), &Paint::fill(BLUE));
+            c.draw_rect(Rect::from_ltrb(0.0, 0.0, 200.0, 75.0), &Paint::solid(BLUE));
             c.draw_rect(
                 Rect::from_ltrb(0.0, 75.0, 200.0, 200.0),
-                &Paint::fill(WHITE),
+                &Paint::solid(WHITE),
             );
         });
     });
     // The bounds cut the content before it is blurred.
     let bounds = Rect::from_ltrb(160.0, 30.0, 250.0, 120.0);
     c.with_layer(Some(bounds), &blur, |c| {
-        c.draw_rect(Rect::from_ltrb(100.0, 0.0, 300.0, 200.0), &Paint::fill(RED));
+        c.draw_rect(
+            Rect::from_ltrb(100.0, 0.0, 300.0, 200.0),
+            &Paint::solid(RED),
+        );
     });
     // Mostly outside of the scene, and in the corner.
     c.with_layer(None, &blur, |c| {
         c.draw_rect(
             Rect::from_ltrb(300.0, -80.0, 480.0, -3.0),
-            &Paint::fill(GREEN),
+            &Paint::solid(GREEN),
         );
         c.draw_rect(
             Rect::from_ltrb(395.0, 40.0, 600.0, 120.0),
-            &Paint::fill(BLUE),
+            &Paint::solid(BLUE),
         );
     });
     let outer = LayerPaint::new()
@@ -1818,7 +1832,7 @@ fn filter_clipped(c: &mut Canvas) {
         .with_alpha(0.7);
     c.with_layer(Some(bounds), &inverted, |c| {
         let circle = Rect::from_ltrb(310.0, 195.0, 360.0, 245.0);
-        c.draw_rrect(&RRect::uniform(circle, 25.0), &Paint::fill(BLUE));
+        c.draw_rrect(&RRect::uniform(circle, 25.0), &Paint::solid(BLUE));
     });
 }
 
@@ -1829,7 +1843,7 @@ fn filter_backdrop(c: &mut Canvas) {
         c.concat(Affine::scale(2.0, 2.0).then(Affine::translate(200.0, 150.0)));
         circles(c, 1.0);
     });
-    let glass = Paint::fill(WHITE).with_alpha(0.35);
+    let glass = Paint::solid(WHITE).with_alpha(0.35);
     let panel = RRect::uniform(Rect::from_ltrb(20.0, 20.0, 190.0, 130.0), 18.0);
     c.filter_backdrop(&panel, &[Filter::Blur(5.0), Filter::saturate(1.8)]);
     c.draw_rrect(&panel, &glass);
@@ -1837,7 +1851,7 @@ fn filter_backdrop(c: &mut Canvas) {
     c.draw_glyphs(
         &title.run,
         Point::new(40.0, 85.0),
-        &Paint::fill(Color::BLACK),
+        &Paint::solid(Color::BLACK),
     );
     // Overlaps the first one, and sees it.
     let panel = RRect::uniform(Rect::from_ltrb(150.0, 95.0, 260.0, 160.0), 10.0);
@@ -1851,10 +1865,10 @@ fn filter_backdrop(c: &mut Canvas) {
     // Only sees what is in the same layer: the blue disk, but not the stripes.
     c.with_layer(None, &LayerPaint::new().with_alpha(0.9), |c| {
         let disk = Rect::from_ltrb(60.0, 180.0, 160.0, 280.0);
-        c.draw_rrect(&RRect::uniform(disk, 50.0), &Paint::fill(BLUE));
+        c.draw_rrect(&RRect::uniform(disk, 50.0), &Paint::solid(BLUE));
         let panel = RRect::uniform(Rect::from_ltrb(110.0, 170.0, 240.0, 270.0), 0.0);
         c.filter_backdrop(&panel, &[Filter::Blur(8.0)]);
-        c.draw_rrect(&panel, &Paint::fill(RED).with_stroke(Stroke::new(1.0)));
+        c.draw_rrect(&panel, &Paint::solid(RED).with_stroke(Stroke::new(1.0)));
     });
     // Clipped, which must not change what the visible part looks like.
     c.with_save(|c| {
@@ -1877,7 +1891,7 @@ const COLOR_GLYPHS: [u32; 40] = [
 /// All kinds of gradients, transforms and blend modes, in glyphs.
 fn text_color_font(c: &mut Canvas) {
     let face = color();
-    let ink = Paint::fill(Color::new(0.1, 0.4, 0.2, 1.0));
+    let ink = Paint::solid(Color::new(0.1, 0.4, 0.2, 1.0));
     let mut glyphs = COLOR_GLYPHS.iter().copied();
     for row in 0..5 {
         for column in 0..8 {
@@ -1903,8 +1917,8 @@ fn text_variable(c: &mut Canvas) {
         let face = face.with_variations(&[(axis.tag, weight)]);
         let run = shape(&face, "lijk", 50.0).run;
         let y = 55.0 + 55.0 * step as f32;
-        c.draw_glyphs(&run, Point::new(20.0, y), &Paint::fill(Color::BLACK));
-        let outline = Paint::fill(Color::BLACK).with_stroke(Stroke::new(1.5));
+        c.draw_glyphs(&run, Point::new(20.0, y), &Paint::solid(Color::BLACK));
+        let outline = Paint::solid(Color::BLACK).with_stroke(Stroke::new(1.5));
         c.draw_glyphs(&run, Point::new(210.0, y), &outline);
     }
 }
@@ -1933,8 +1947,8 @@ fn path_ops(c: &mut Canvas) {
         star.combine(&circle, PathOp::Difference).expect("finite"),
         star.combine(&circle, PathOp::Xor).expect("finite"),
     ];
-    let fill = Paint::fill(Color::new(0.3, 0.6, 0.9, 1.0));
-    let line = Paint::fill(Color::BLACK).with_stroke(Stroke::new(2.0));
+    let fill = Paint::solid(Color::new(0.3, 0.6, 0.9, 1.0));
+    let line = Paint::solid(Color::BLACK).with_stroke(Stroke::new(2.0));
     for (i, path) in results.iter().enumerate() {
         c.with_save(|c| {
             c.concat(Affine::translate(
@@ -1951,12 +1965,12 @@ const CARD: Rect = Rect::from_ltrb(-55.0, -40.0, 55.0, 40.0);
 
 fn playing_card(c: &mut Canvas) {
     let shape = RRect::uniform(CARD, 8.0);
-    c.draw_rrect(&shape, &Paint::fill(Color::new(0.2, 0.35, 0.7, 1.0)));
+    c.draw_rrect(&shape, &Paint::solid(Color::new(0.2, 0.35, 0.7, 1.0)));
     let text = shape_text("Việt 3D");
-    c.draw_glyphs(&text, Point::new(-44.0, 0.0), &Paint::fill(Color::WHITE));
+    c.draw_glyphs(&text, Point::new(-44.0, 0.0), &Paint::solid(Color::WHITE));
     for i in 0..6 {
         let line = Rect::from_xywh(-44.0 + 15.0 * i as f32, 12.0, 8.0, 18.0);
-        c.draw_rect(line, &Paint::fill(Color::new(1.0, 0.7, 0.2, 1.0)));
+        c.draw_rect(line, &Paint::solid(Color::new(1.0, 0.7, 0.2, 1.0)));
     }
 }
 
@@ -2001,7 +2015,7 @@ fn layer_3d_effects(c: &mut Canvas) {
         color: Color::new(0.0, 0.0, 0.0, 0.6),
     });
     let stripes = Rect::from_ltrb(0.0, 30.0, 400.0, 60.0);
-    c.draw_rect(stripes, &Paint::fill(Color::new(0.9, 0.5, 0.4, 1.0)));
+    c.draw_rect(stripes, &Paint::solid(Color::new(0.9, 0.5, 0.4, 1.0)));
     let at = |c: &mut Canvas, i: usize, f: &dyn Fn(&mut Canvas)| {
         c.with_save(|c| {
             let (x, y) = (67.0 + 132.0 * (i % 3) as f32, 70.0 + 140.0 * (i / 3) as f32);
@@ -2027,7 +2041,7 @@ fn layer_3d_effects(c: &mut Canvas) {
     // One inside of another, which flattens it first.
     at(c, 3, &|c| {
         c.with_layer_3d(CARD, &turn, &LayerPaint::new(), |c| {
-            c.draw_rect(CARD, &Paint::fill(Color::new(0.8, 0.9, 0.8, 1.0)));
+            c.draw_rect(CARD, &Paint::solid(Color::new(0.8, 0.9, 0.8, 1.0)));
             let inner = Matrix4::rotate_x(0.9).then(Matrix4::perspective(150.0));
             c.with_layer_3d(CARD, &inner, &LayerPaint::new(), playing_card);
         });
@@ -2040,7 +2054,7 @@ fn layer_3d_effects(c: &mut Canvas) {
             let half = Rect::from_ltrb(0.0, -40.0, 55.0, 40.0);
             c.filter_backdrop(&RRect::uniform(half, 0.0), &[Filter::Blur(2.0)]);
             c.with_layer(None, &LayerPaint::new().with_alpha(0.5), |c| {
-                c.draw_rect(CARD.outset(-20.0, -20.0), &Paint::fill(Color::BLACK));
+                c.draw_rect(CARD.outset(-20.0, -20.0), &Paint::solid(Color::BLACK));
             });
         });
     });
@@ -2054,7 +2068,7 @@ fn layer_3d_effects(c: &mut Canvas) {
         let bounds = Rect::from_ltrb(-190.0, -140.0, 190.0, 140.0);
         c.with_layer_3d(bounds, &turn, &LayerPaint::new(), |c| {
             let bar = Rect::from_xywh(-60.0, -8.0, 90.0, 6.0);
-            c.draw_rect(bar, &Paint::fill(Color::new(0.1, 0.5, 0.3, 1.0)));
+            c.draw_rect(bar, &Paint::solid(Color::new(0.1, 0.5, 0.3, 1.0)));
         });
     });
 }
@@ -2150,17 +2164,17 @@ fn wide_color(c: &mut Canvas) {
     ];
     for (i, (normal, wide)) in pairs.into_iter().enumerate() {
         let x = 10.0 + 97.0 * i as f32;
-        c.draw_rect(Rect::from_xywh(x, 10.0, 87.0, 80.0), &Paint::fill(normal));
+        c.draw_rect(Rect::from_xywh(x, 10.0, 87.0, 80.0), &Paint::solid(normal));
         let inner = RRect::uniform(Rect::from_xywh(x + 20.0, 25.0, 47.0, 50.0), 12.0);
-        c.draw_rrect(&inner, &Paint::fill(wide).with_alpha(0.9));
+        c.draw_rrect(&inner, &Paint::solid(wide).with_alpha(0.9));
     }
     let gradient = Shader::LinearGradient {
         start: Point::new(10.0, 0.0),
         end: Point::new(390.0, 0.0),
         stops: [
-            Stop::new(0.0, p3(1.0, 0.1, 0.2)),
-            Stop::new(0.5, Color::WHITE.brightened(4.0)),
-            Stop::new(1.0, p3(0.0, 0.9, 0.3)),
+            ColorStop::new(0.0, p3(1.0, 0.1, 0.2)),
+            ColorStop::new(0.5, Color::WHITE.brightened(4.0)),
+            ColorStop::new(1.0, p3(0.0, 0.9, 0.3)),
         ]
         .into(),
         tile: TileMode::Clamp,
@@ -2179,7 +2193,7 @@ fn wide_color(c: &mut Canvas) {
             source,
             place,
             Sampling::Linear,
-            &Paint::fill(Color::BLACK),
+            &Paint::solid(Color::BLACK),
         );
     }
     // Effects have to keep the range.
@@ -2188,12 +2202,12 @@ fn wide_color(c: &mut Canvas) {
         .with_filter(Filter::saturate(1.2))
         .with_alpha(0.8);
     c.with_layer(None, &layer, |c| {
-        let bright = Paint::fill(p3(1.0, 0.5, 0.0).brightened(2.0));
+        let bright = Paint::solid(p3(1.0, 0.5, 0.0).brightened(2.0));
         c.draw_rect(Rect::from_xywh(20.0, 245.0, 160.0, 40.0), &bright);
     });
-    let plus = Paint::fill(p3(0.1, 0.3, 0.9)).with_blend(BlendMode::Plus);
+    let plus = Paint::solid(p3(0.1, 0.3, 0.9)).with_blend(BlendMode::Plus);
     c.draw_rect(Rect::from_xywh(210.0, 240.0, 170.0, 50.0), &plus);
-    let multiply = Paint::fill(p3(0.9, 0.6, 0.1)).with_blend(BlendMode::Multiply);
+    let multiply = Paint::solid(p3(0.9, 0.6, 0.1)).with_blend(BlendMode::Multiply);
     c.draw_rect(Rect::from_xywh(290.0, 225.0, 60.0, 70.0), &multiply);
 }
 

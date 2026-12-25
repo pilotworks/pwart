@@ -12,7 +12,7 @@
 //! Curves therefore stay curves. Where two of them cross, the exact place is found with a
 //! few steps of Newton's method.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt};
 
 use crate::{FillRule, Path, PathBuilder, PathElement, Point};
 
@@ -28,6 +28,27 @@ pub enum PathOp {
     /// Inside of exactly one.
     Xor,
 }
+
+/// Why paths could not be combined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PathError {
+    /// A coordinate is NaN or infinite.
+    NotFinite,
+    /// There are too many places where lines cross. This would take very long.
+    TooComplex,
+}
+
+impl fmt::Display for PathError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotFinite => "a path has a coordinate that is NaN or infinite",
+            Self::TooComplex => "the paths cross in too many places",
+        })
+    }
+}
+
+impl std::error::Error for PathError {}
 
 /// The largest coordinate in the grid. Products of differences still fit into 64 bits.
 const GRID_SIZE: f64 = (1_u64 << 27) as f64;
@@ -54,14 +75,13 @@ impl Path {
     /// does not change, neither do its points.
     ///
     /// The result has no overlaps, so both fill rules mean the same for it. Open contours
-    /// count as closed. `None` if a path is not finite, or if there are too many places
-    /// where they cross.
-    pub fn combine(&self, other: &Self, op: PathOp) -> Option<Self> {
+    /// count as closed.
+    pub fn combine(&self, other: &Self, op: PathOp) -> Result<Self, PathError> {
         if !self.is_finite() || !other.is_finite() {
-            return None;
+            return Err(PathError::NotFinite);
         }
         let mut arrangement = Arrangement::new([self, other]);
-        arrangement.cut()?;
+        arrangement.cut().ok_or(PathError::TooComplex)?;
         let is_inside = |winding: [i32; 2]| {
             let [a, b] =
                 [(self, winding[0]), (other, winding[1])].map(|(path, winding)| {
@@ -78,12 +98,11 @@ impl Path {
             }
         };
         let borders = arrangement.borders(is_inside);
-        Some(arrangement.connect(borders))
+        Ok(arrangement.connect(borders))
     }
 
-    /// The same area without any overlaps, such as before drawing its outline. `None` as in
-    /// [`combine`](Self::combine).
-    pub fn simplified(&self) -> Option<Self> {
+    /// The same area without any overlaps, such as before drawing its outline.
+    pub fn simplified(&self) -> Result<Self, PathError> {
         let nothing = PathBuilder::new().finish(FillRule::NonZero);
         self.combine(&nothing, PathOp::Union)
     }
@@ -845,12 +864,12 @@ mod tests {
         let empty = PathBuilder::new().finish(FillRule::NonZero);
         assert!(empty.simplified().unwrap().is_empty());
         let bad = rect(0.0, 0.0, f32::MAX, 1.0);
-        assert!(bad.simplified().is_some());
+        assert!(bad.simplified().is_ok());
         let mut builder = PathBuilder::new();
         builder
             .move_to(Point::new(0.0, 0.0))
             .line_to(Point::new(f32::NAN, 1.0));
-        assert!(builder.finish(FillRule::NonZero).simplified().is_none());
+        assert!(builder.finish(FillRule::NonZero).simplified().is_err());
         let line = rect(1.0, 1.0, 5.0, 1.0);
         assert!(line.simplified().unwrap().is_empty());
     }

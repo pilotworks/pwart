@@ -28,9 +28,7 @@ fn everything_can_be_drawn_again_after_losing_the_device() {
     let picture = scenes::find("card").unwrap().picture(Affine::IDENTITY);
     let draw = |context: &WgpuContext, picture: &Picture| {
         let backend = context.backend();
-        let options = RendererOptions {
-            target_format: OFFSCREEN_FORMAT,
-        };
+        let options = RendererOptions::new(OFFSCREEN_FORMAT);
         let mut renderer = Renderer::new(backend.clone(), options).unwrap();
         let target = Offscreen::new(&backend, scenes::WIDTH, scenes::HEIGHT).unwrap();
         let clear = Some(Color::WHITE);

@@ -596,10 +596,10 @@ fn rings_match_real_strokes() {
     for shape in [RRect::uniform(rect, 0.0), RRect::new(rect, radii)] {
         for width in [1.0, 5.0, 12.0] {
             let stroke = Stroke::new(width);
-            let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, 60.0, 60.0));
+            let mut canvas = Canvas::new();
             canvas.draw_rrect(
                 &shape,
-                &Paint::fill(Color::BLACK).with_stroke(stroke.clone()),
+                &Paint::solid(Color::BLACK).with_stroke(stroke.clone()),
             );
             let ring = pwart_raster::render(&canvas.finish(), 60, 60, None);
             let real = mask(&Path::from_rrect(&shape), &stroke, Affine::IDENTITY);

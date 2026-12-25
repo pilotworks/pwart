@@ -191,9 +191,9 @@ mod tests {
 
     /// A picture with only this command, in a solid color.
     fn redrawn(op: &Op, picture: &Picture, transform: Affine) -> Option<Picture> {
-        let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, 160.0, 130.0));
+        let mut canvas = Canvas::new();
         canvas.concat(transform);
-        let ink = Paint::fill(Color::BLACK);
+        let ink = Paint::solid(Color::BLACK);
         let pen = |id: Option<pwart_core::StrokeId>| match id {
             Some(id) => ink
                 .clone()

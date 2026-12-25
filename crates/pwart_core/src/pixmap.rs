@@ -35,14 +35,17 @@ impl Pixmap {
         self.height
     }
 
+    /// Four bytes for each pixel, row by row from the top, premultiplied.
     pub fn data(&self) -> &[u8] {
         &self.data
     }
 
+    /// Red, green, blue and alpha, row by row from the top, premultiplied.
     pub fn pixels(&self) -> &[[u8; 4]] {
         self.data.as_chunks().0
     }
 
+    /// The same for changing them. Colors must not be larger than alpha.
     pub fn pixels_mut(&mut self) -> &mut [[u8; 4]] {
         self.data.as_chunks_mut().0
     }

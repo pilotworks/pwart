@@ -32,8 +32,8 @@ pub use mask::{
     PixelRect, WorkLimit, path_bounds, path_mask, path_mask_within, snap_position, stroke_reach,
 };
 use pwart_core::{
-    Affine, BlendMode, Color, ColorRange, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader,
-    Stroke, Style,
+    Affine, BlendMode, Color, ColorRange, Op, Paint, PaintStyle, Path, Picture, Pixmap, RRect,
+    Rect, Shader, Stroke,
 };
 pub use shrink::{ShrinkFactors, prepare_images, shrink_factors, shrunk_paint};
 pub use tiles::{PathTile, TILE_SIZE, TiledPath, tile_path};
@@ -249,7 +249,7 @@ fn draw(
                             shader: Shader::image(image),
                             alpha: image_alpha(paint),
                             blend: paint.blend,
-                            style: Style::Fill,
+                            style: PaintStyle::Fill,
                         };
                         fill(&mut surface, &shape, transform, &state.clip, &paint);
                     }

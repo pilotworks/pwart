@@ -2,15 +2,14 @@ use std::fmt;
 
 use pwart_hal::{BackendError, OutOfMemory, TextureFormat};
 
+/// Why a frame, or a renderer, was not possible. Nothing is drawn then.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// sRGB formats make the hardware blend in linear space, unlike CSS (D4).
     SrgbTarget(TextureFormat),
-    InvalidSize {
-        width: u32,
-        height: u32,
-        max: u32,
-    },
+    /// A texture or an image would be empty, or larger than the GPU allows.
+    InvalidSize { width: u32, height: u32, max: u32 },
     /// The picture needs more memory than one GPU buffer can hold.
     PictureTooLarge {
         what: &'static str,
@@ -25,6 +24,7 @@ pub enum Error {
     OutOfMemory,
     /// Pixels read back from the GPU do not have the right size.
     UnexpectedReadback,
+    /// In the words of the graphics API.
     Backend(BackendError),
 }
 

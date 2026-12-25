@@ -13,7 +13,7 @@ pwart is a general-purpose, cross-platform 2D graphics library on the GPU, writt
 ## Read before changing
 
 - Overall design: `docs/architecture.md`
-- Adding or changing a public function: `docs/api.md`
+- Adding or changing a public function: `docs/api.md`, and D33 in `docs/decisions.md` about names. New public items have to be listed in `crates/pwart/src/lib.rs`
 - Changing a design choice: `docs/decisions.md`
 - Current work and completion criteria: `docs/roadmap.md`
 - Making something faster: `docs/performance.md`
@@ -26,6 +26,7 @@ cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
+cargo run -p pwart --example shapes                           # also text, effects, window
 cargo run -p pwart_viewer
 cargo run -p pwart_viewer -- card --png out.png              # add --cpu for the reference
 cargo run -p pwart_viewer -- --text "Tiếng Việt 😀"           # any text in system fonts

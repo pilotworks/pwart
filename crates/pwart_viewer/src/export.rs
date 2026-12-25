@@ -14,9 +14,7 @@ use crate::Content;
 
 /// Draws without a window.
 pub fn on_gpu<B: Backend>(backend: &B, content: &Content) -> Result<Pixmap, Box<dyn Error>> {
-    let options = RendererOptions {
-        target_format: OFFSCREEN_FORMAT,
-    };
+    let options = RendererOptions::new(OFFSCREEN_FORMAT);
     let mut renderer = Renderer::new(backend.clone(), options)?;
     let target = Offscreen::new(backend, WIDTH * 2, HEIGHT * 2)?;
     let picture = content.picture(Affine::scale(2.0, 2.0));

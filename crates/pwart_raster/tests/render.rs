@@ -1,13 +1,13 @@
 use pwart_core::{
-    Affine, AlphaType, BlendMode, Canvas, Color, Image, Paint, Picture, Pixmap, Point, RRect,
-    Radius, Rect, Sampling, Shader, Stop, TileMode,
+    Affine, AlphaType, BlendMode, Canvas, Color, ColorStop, Image, Paint, Picture, Pixmap, Point,
+    RRect, Radius, Rect, Sampling, Shader, TileMode,
 };
 use pwart_testing::{Random, Tolerance, assert_images_match, scenes, strange_picture};
 
-const BLACK: Paint = Paint::fill(Color::BLACK);
+const BLACK: Paint = Paint::solid(Color::BLACK);
 
 fn record(f: impl FnOnce(&mut Canvas)) -> Picture {
-    let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, 32.0, 32.0));
+    let mut canvas = Canvas::new();
     f(&mut canvas);
     canvas.finish()
 }
@@ -98,8 +98,8 @@ fn unusable_transforms_draw_nothing_until_restore() {
 #[test]
 fn blend_modes_follow_their_formulas() {
     let full = Rect::from_ltrb(0.0, 0.0, 32.0, 32.0);
-    let bottom = Paint::fill(Color::from_rgba8(100, 200, 0, 255));
-    let top = Paint::fill(Color::from_rgba8(200, 100, 50, 255)).with_alpha(0.5);
+    let bottom = Paint::solid(Color::from_rgba8(100, 200, 0, 255));
+    let top = Paint::solid(Color::from_rgba8(200, 100, 50, 255)).with_alpha(0.5);
     let blended = |mode| {
         draw(|c| {
             c.draw_rect(full, &bottom);
@@ -371,8 +371,8 @@ fn empty_clips_hide_everything() {
     }
 }
 
-fn gradient_stops(stops: &[(f32, Color)]) -> std::sync::Arc<[Stop]> {
-    stops.iter().map(|(o, c)| Stop::new(*o, *c)).collect()
+fn gradient_stops(stops: &[(f32, Color)]) -> std::sync::Arc<[ColorStop]> {
+    stops.iter().map(|(o, c)| ColorStop::new(*o, *c)).collect()
 }
 
 fn fill_with(shader: Shader) -> Pixmap {
@@ -534,11 +534,11 @@ fn pictures_inside_of_pictures_look_like_their_content() {
         .collect();
     for pair in scenes.windows(2) {
         let record = |is_nested: bool| {
-            let mut canvas = Canvas::new(Rect::default());
+            let mut canvas = Canvas::new();
             canvas.concat(small);
             pair[0].record(&mut canvas);
             if is_nested {
-                let mut inner = Canvas::new(Rect::default());
+                let mut inner = Canvas::new();
                 pair[1].record(&mut inner);
                 canvas.draw_picture(&inner.finish(), Affine::IDENTITY);
             } else {

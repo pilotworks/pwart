@@ -624,10 +624,10 @@ mod tests {
     use super::*;
 
     const AREA: Rect = Rect::from_ltrb(0.0, 0.0, 400.0, 400.0);
-    const RED: Paint = Paint::fill(Color::new(1.0, 0.0, 0.0, 1.0));
+    const RED: Paint = Paint::solid(Color::new(1.0, 0.0, 0.0, 1.0));
 
     fn record(f: impl FnOnce(&mut Canvas)) -> Picture {
-        let mut canvas = Canvas::new(AREA);
+        let mut canvas = Canvas::new();
         f(&mut canvas);
         canvas.finish()
     }

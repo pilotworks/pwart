@@ -6,7 +6,7 @@ const RED: Color = Color::new(1.0, 0.0, 0.0, 1.0);
 const BLUE: Color = Color::new(0.0, 0.0, 1.0, 1.0);
 
 fn draw(clear: Option<Color>, f: impl FnOnce(&mut Canvas)) -> Pixmap {
-    let mut canvas = Canvas::new(FULL);
+    let mut canvas = Canvas::new();
     f(&mut canvas);
     pwart_raster::render(&canvas.finish(), 16, 16, clear)
 }
@@ -28,7 +28,7 @@ fn random_rgba(random: &mut Random, round: u32) -> [u8; 4] {
 
 /// What drawing `source` onto `backdrop` gives.
 fn blend_colors(source: [u8; 4], backdrop: [u8; 4], mode: BlendMode) -> [u8; 4] {
-    let paint = |[r, g, b, a]: [u8; 4]| Paint::fill(Color::from_rgba8(r, g, b, a));
+    let paint = |[r, g, b, a]: [u8; 4]| Paint::solid(Color::from_rgba8(r, g, b, a));
     let image = draw(None, |c| {
         c.draw_rect(FULL, &paint(backdrop));
         c.draw_rect(FULL, &paint(source).with_blend(mode));
@@ -175,11 +175,11 @@ fn hue_and_its_relatives_match_the_specification() {
 #[test]
 fn half_covered_pixels_are_halfway_between_before_and_after() {
     let bottom = Color::from_rgba8(200, 120, 40, 200);
-    let top = Paint::fill(Color::from_rgba8(60, 220, 130, 160));
+    let top = Paint::solid(Color::from_rgba8(60, 220, 130, 160));
     for mode in BlendMode::ALL {
         let blended = |rect| {
             draw(None, |c| {
-                c.draw_rect(FULL, &Paint::fill(bottom));
+                c.draw_rect(FULL, &Paint::solid(bottom));
                 c.draw_rect(rect, &top.clone().with_blend(mode));
             })
             .pixel(4, 4)
@@ -202,8 +202,8 @@ fn half_covered_pixels_are_halfway_between_before_and_after() {
 fn group_opacity_does_not_let_shapes_show_through_each_other() {
     let half = LayerPaint::new().with_alpha(0.5);
     let shapes = |c: &mut Canvas, alpha: f32| {
-        c.draw_rect(square(0.0, 10.0), &Paint::fill(RED).with_alpha(alpha));
-        c.draw_rect(square(6.0, 16.0), &Paint::fill(BLUE).with_alpha(alpha));
+        c.draw_rect(square(0.0, 10.0), &Paint::solid(RED).with_alpha(alpha));
+        c.draw_rect(square(6.0, 16.0), &Paint::solid(BLUE).with_alpha(alpha));
     };
     let group = draw(Some(Color::WHITE), |c| {
         c.with_layer(None, &half, |c| shapes(c, 1.0))
@@ -221,7 +221,7 @@ fn group_opacity_does_not_let_shapes_show_through_each_other() {
 fn a_plain_layer_changes_nothing() {
     let content = |c: &mut Canvas| {
         c.concat(Affine::rotate(0.3));
-        c.draw_rect(square(3.0, 9.0), &Paint::fill(RED).with_alpha(0.6));
+        c.draw_rect(square(3.0, 9.0), &Paint::solid(RED).with_alpha(0.6));
     };
     let direct = draw(Some(BLUE), content);
     let layered = draw(Some(BLUE), |c| {
@@ -239,8 +239,8 @@ fn outer_clips_apply_once_and_to_the_whole_layer() {
     let image = draw(None, |c| {
         c.clip_rect(square(4.5, 12.0));
         c.with_layer(None, &LayerPaint::new(), |c| {
-            c.draw_rect(FULL, &Paint::fill(RED));
-            c.draw_rect(FULL, &Paint::fill(BLUE));
+            c.draw_rect(FULL, &Paint::solid(RED));
+            c.draw_rect(FULL, &Paint::solid(BLUE));
         });
     });
     assert_eq!(image.pixel(4, 4), [0, 0, 128, 128]);
@@ -251,11 +251,11 @@ fn outer_clips_apply_once_and_to_the_whole_layer() {
 fn clips_inside_a_layer_end_with_it() {
     let image = draw(None, |c| {
         c.with_layer(None, &LayerPaint::new(), |c| {
-            c.draw_rect(square(0.0, 2.0), &Paint::fill(RED));
+            c.draw_rect(square(0.0, 2.0), &Paint::solid(RED));
             c.clip_rrect(&RRect::uniform(square(8.0, 16.0), 4.0));
-            c.draw_rect(FULL, &Paint::fill(BLUE));
+            c.draw_rect(FULL, &Paint::solid(BLUE));
         });
-        c.draw_rect(square(4.0, 6.0), &Paint::fill(RED));
+        c.draw_rect(square(4.0, 6.0), &Paint::solid(RED));
     });
     // What was drawn before the clip stays.
     assert_eq!(image.pixel(1, 1), [255, 0, 0, 255]);
@@ -269,9 +269,9 @@ fn clips_inside_a_layer_end_with_it() {
 fn a_layer_can_be_a_mask() {
     let mask = LayerPaint::new().with_blend(BlendMode::DstIn);
     let image = draw(None, |c| {
-        c.draw_rect(FULL, &Paint::fill(RED));
+        c.draw_rect(FULL, &Paint::solid(RED));
         c.with_layer(None, &mask, |c| {
-            c.draw_rect(square(4.0, 8.0), &Paint::fill(Color::BLACK));
+            c.draw_rect(square(4.0, 8.0), &Paint::solid(Color::BLACK));
         });
     });
     assert_eq!(image.pixel(5, 5), [255, 0, 0, 255]);
@@ -282,7 +282,7 @@ fn a_layer_can_be_a_mask() {
 fn bounds_cut_the_layer_to_whole_pixels() {
     let mask = LayerPaint::new().with_blend(BlendMode::DstIn);
     let image = draw(None, |c| {
-        c.draw_rect(FULL, &Paint::fill(RED));
+        c.draw_rect(FULL, &Paint::solid(RED));
         // Rounded out to 4..9. Nothing changes outside, not even with a mode that
         // would erase it.
         c.with_layer(Some(square(4.4, 8.2)), &mask, |_| {});
@@ -302,7 +302,7 @@ fn unusable_bounds_hide_the_layer() {
     ] {
         let image = draw(None, |c| {
             c.with_layer(Some(bounds), &LayerPaint::new(), |c| {
-                c.draw_rect(FULL, &Paint::fill(RED));
+                c.draw_rect(FULL, &Paint::solid(RED));
             });
         });
         assert!(image.pixels().iter().all(|p| *p == [0; 4]));

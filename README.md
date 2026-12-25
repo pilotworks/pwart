@@ -57,6 +57,7 @@ The [roadmap](docs/roadmap.md#platform-support) says when each one gets verified
 | Document | Contents |
 |---|---|
 | [Architecture](docs/architecture.md) | Crates, the life of a frame, batching, clips, paths, text, layers |
+| [Guide](docs/guide.md) | How to draw with pwart, step by step. Start here |
 | [API](docs/api.md) | Public API design and the semantics of each operation |
 | [Design decisions](docs/decisions.md) | What was chosen, why, and when to revisit it |
 | [Roadmap](docs/roadmap.md) | Milestones, what to write by hand, and completion criteria |

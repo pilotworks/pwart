@@ -2,9 +2,11 @@ use std::sync::Arc;
 
 /// Fill a shape, or draw along its edge.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub enum Style {
+pub enum PaintStyle {
+    /// Covers the inside.
     #[default]
     Fill,
+    /// Draws a line along the edge.
     Stroke(Stroke),
 }
 
@@ -14,6 +16,7 @@ pub enum Join {
     /// Pointed. Very sharp corners become `Bevel`, see [`Stroke::miter_limit`].
     #[default]
     Miter,
+    /// An arc around the corner.
     Round,
     /// Cut off.
     Bevel,
@@ -57,6 +60,7 @@ pub struct Dash {
 }
 
 impl Stroke {
+    /// A solid line with `Miter` joins and `Butt` caps. `width` is in local units.
     pub const fn new(width: f32) -> Self {
         Self {
             width,
@@ -67,21 +71,25 @@ impl Stroke {
         }
     }
 
+    /// Sets the shape of corners.
     pub const fn with_join(mut self, join: Join) -> Self {
         self.join = join;
         self
     }
 
+    /// Sets the shape of ends, also those of dashes.
     pub const fn with_cap(mut self, cap: Cap) -> Self {
         self.cap = cap;
         self
     }
 
+    /// Sets how far `Miter` joins may reach, as a multiple of the width.
     pub const fn with_miter_limit(mut self, limit: f32) -> Self {
         self.miter_limit = limit;
         self
     }
 
+    /// Alternates between dashes and gaps of these lengths. `offset` is where to begin.
     pub fn with_dash(mut self, lengths: &[f32], offset: f32) -> Self {
         self.dash = Some(Dash {
             lengths: lengths.into(),

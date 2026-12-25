@@ -325,3 +325,19 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 **Cost:** nothing is drawn in that frame. Drawing without the part that did not fit would be nicer, but hard to get right for something so rare.
 
 **Not possible on the web,** where the answer comes too late.
+
+## D33. Names, and what is public
+
+**Only `pwart` is public.** At first, it passed on everything from the crates behind it, including the numbers of recorded commands and the keys of caches. Now it lists what belongs to the API, and the inside can change freely. `display_list` is the exception for those who write a renderer or a tool.
+
+**Names** follow Skia and the HTML canvas where both agree, because many people know them: `save`, `restore`, `concat`, `clip_rect`, `draw_rrect`. Apart from that:
+
+- A name says what something is without its module. `Style` became `PaintStyle`, and `Stop` became `ColorStop`.
+- `with_...` returns a changed copy. On `Canvas`, `with_save` and `with_layer` run a function instead, and close what they opened.
+- `Paint::solid`, not `Paint::fill`, because the same paint can also draw lines.
+- Lengths are in local units, angles in radians, and blurs are standard deviations. Everything else has it in its name, or in its comment.
+- What can fail for a reason returns a `Result` with that reason. `Option` is for "there is none".
+
+**Arguments that nobody needs are gone.** `Canvas::new` took a rect that no renderer ever looked at.
+
+**Not required:** a comment for every single item. "The width" does not help anyone, and hides the comments that matter.

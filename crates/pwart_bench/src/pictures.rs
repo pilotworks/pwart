@@ -127,8 +127,8 @@ fn scrolling() -> Frames {
 }
 
 fn record(draw: impl FnOnce(&mut Canvas)) -> Picture {
-    let mut canvas = Canvas::new(SCREEN);
-    canvas.draw_rect(SCREEN, &Paint::fill(Color::WHITE));
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(SCREEN, &Paint::solid(Color::WHITE));
     draw(&mut canvas);
     canvas.finish()
 }
@@ -138,7 +138,7 @@ fn rects() -> Picture {
         for i in 0..10_000 {
             let (x, y) = ((i % 100) as f32 * 30.0, (i / 100) as f32 * 19.0);
             let color = Color::new(x / 3000.0, y / 1900.0, 0.5, 0.8);
-            c.draw_rect(Rect::from_xywh(x, y, 40.0, 30.0), &Paint::fill(color));
+            c.draw_rect(Rect::from_xywh(x, y, 40.0, 30.0), &Paint::solid(color));
         }
     })
 }
@@ -149,7 +149,7 @@ fn text() -> Picture {
     record(|c| {
         for i in 0..50 {
             let origin = Point::new(20.0, 40.0 + 38.0 * i as f32);
-            c.draw_glyphs(&run, origin, &Paint::fill(Color::BLACK));
+            c.draw_glyphs(&run, origin, &Paint::solid(Color::BLACK));
         }
     })
 }
@@ -172,14 +172,14 @@ fn blob(size: f32, phase: f32) -> Path {
 fn changing_path(radius: f32) -> Frames {
     Box::new(move |index| {
         let path = blob(radius, index as f32 * 0.1);
-        frame(record(|c| c.draw_path(&path, &Paint::fill(Color::BLACK))))
+        frame(record(|c| c.draw_path(&path, &Paint::solid(Color::BLACK))))
     })
 }
 
 fn changing_stroke() -> Frames {
     Box::new(|index| {
         let path = blob(400.0, index as f32 * 0.1);
-        let paint = Paint::fill(Color::BLACK).with_stroke(Stroke::new(12.0));
+        let paint = Paint::solid(Color::BLACK).with_stroke(Stroke::new(12.0));
         frame(record(|c| c.draw_path(&path, &paint)))
     })
 }
@@ -194,7 +194,7 @@ fn many_paths() -> Frames {
                 let color = Color::new(i as f32 / 50.0, 0.4, 0.6, 0.8);
                 c.with_save(|c| {
                     c.concat(Affine::translate(x - 850.0, y - 800.0));
-                    c.draw_path(&path, &Paint::fill(color));
+                    c.draw_path(&path, &Paint::solid(color));
                 });
             }
         }))
@@ -227,7 +227,7 @@ fn changing_map() -> Frames {
         let zoom = 1.0 + index as f32 * 0.001;
         frame(record(|c| {
             c.concat(Affine::scale(zoom, zoom));
-            c.draw_path(&path, &Paint::fill(Color::BLACK));
+            c.draw_path(&path, &Paint::solid(Color::BLACK));
         }))
     })
 }
@@ -238,7 +238,7 @@ fn clips(depth: u32) -> Picture {
             let inset = i as f32;
             c.clip_rrect(&RRect::uniform(SCREEN.outset(-inset, -inset), 60.0));
         }
-        c.draw_rect(SCREEN, &Paint::fill(Color::BLACK));
+        c.draw_rect(SCREEN, &Paint::solid(Color::BLACK));
     })
 }
 
@@ -246,7 +246,7 @@ fn path_clip() -> Picture {
     let path = Path::from_rrect(&RRect::uniform(SCREEN, 60.0));
     record(|c| {
         c.clip_path(&path);
-        c.draw_rect(SCREEN, &Paint::fill(Color::BLACK));
+        c.draw_rect(SCREEN, &Paint::solid(Color::BLACK));
     })
 }
 
@@ -254,7 +254,7 @@ fn path_clip() -> Picture {
 fn stripes(c: &mut Canvas) {
     for i in 0..30 {
         let rect = Rect::from_xywh(100.0 * i as f32, 0.0, 50.0, HEIGHT as f32);
-        c.draw_rect(rect, &Paint::fill(Color::new(0.1, 0.3, 0.8, 1.0)));
+        c.draw_rect(rect, &Paint::solid(Color::new(0.1, 0.3, 0.8, 1.0)));
     }
 }
 
@@ -279,7 +279,7 @@ fn layers(count: u32, size: f32) -> Picture {
             c.with_layer(None, &half, |c| {
                 for step in [0.0, 20.0] {
                     let rect = Rect::from_xywh(x + step, y + step, size, size);
-                    c.draw_rect(rect, &Paint::fill(Color::BLACK));
+                    c.draw_rect(rect, &Paint::solid(Color::BLACK));
                 }
             });
         }
@@ -287,7 +287,7 @@ fn layers(count: u32, size: f32) -> Picture {
 }
 
 fn multiply() -> Picture {
-    let paint = Paint::fill(Color::new(0.9, 0.8, 0.9, 1.0)).with_blend(BlendMode::Multiply);
+    let paint = Paint::solid(Color::new(0.9, 0.8, 0.9, 1.0)).with_blend(BlendMode::Multiply);
     record(|c| {
         for i in 0..50 {
             let at = 20.0 * i as f32;
@@ -310,7 +310,7 @@ fn photo() -> Picture {
             source,
             place,
             Sampling::Linear,
-            &Paint::fill(Color::BLACK),
+            &Paint::solid(Color::BLACK),
         );
     })
 }

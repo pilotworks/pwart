@@ -12,17 +12,26 @@ pub struct Color {
 }
 
 impl Color {
+    /// Transparent black, the same as CSS `transparent`.
     pub const TRANSPARENT: Self = Self::new(0.0, 0.0, 0.0, 0.0);
     pub const BLACK: Self = Self::new(0.0, 0.0, 0.0, 1.0);
     pub const WHITE: Self = Self::new(1.0, 1.0, 1.0, 1.0);
 
+    /// Components from 0 to 1, and beyond for wide color.
     pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
         Self { r, g, b, a }
     }
 
+    /// The usual notation of colors: components from 0 to 255.
     pub fn from_rgba8(r: u8, g: u8, b: u8, a: u8) -> Self {
         let f = |v: u8| f32::from(v) / 255.0;
         Self::new(f(r), f(g), f(b), f(a))
+    }
+
+    /// The same color with another alpha.
+    #[must_use]
+    pub const fn with_alpha(self, a: f32) -> Self {
+        Self { a, ..self }
     }
 
     /// A color with components from 0 to 1 in another space, with an alpha of 1.
@@ -73,6 +82,7 @@ impl ColorRange {
         }
     }
 
+    /// The smallest component.
     pub const fn min(self) -> f32 {
         match self {
             Self::Standard => 0.0,
@@ -93,6 +103,7 @@ impl ColorRange {
 /// What the numbers of a color mean.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ColorSpace {
+    /// The usual one, of the web and most images.
     #[default]
     Srgb,
     /// More saturated colors, as on the screens of phones and laptops. CSS `display-p3`.

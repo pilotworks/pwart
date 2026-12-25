@@ -88,7 +88,7 @@ impl App {
         surface.configure(&context.device, &config);
 
         let renderer = |target_format| {
-            Renderer::new(context.backend(), RendererOptions { target_format }).map_err(js)
+            Renderer::new(context.backend(), RendererOptions::new(target_format)).map_err(js)
         };
         let window = renderer(match config.format {
             wgpu::TextureFormat::Rgba8Unorm => TextureFormat::Rgba8Unorm,

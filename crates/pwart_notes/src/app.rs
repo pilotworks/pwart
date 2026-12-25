@@ -449,8 +449,7 @@ impl App {
     }
 
     fn record(&self, to_device: Affine, draw: impl FnOnce(&mut Canvas)) -> Picture {
-        let window = Rect::from_ltrb(0.0, 0.0, self.size.0, self.size.1);
-        let mut canvas = Canvas::new(to_device.map_rect_bounds(window));
+        let mut canvas = Canvas::new();
         canvas.concat(to_device);
         draw(&mut canvas);
         canvas.finish()
@@ -464,8 +463,8 @@ impl App {
         let is_hovered = |target| self.hovered == Some(target);
         self.record(to_device, |c| {
             let sidebar = Rect::from_ltrb(0.0, 0.0, SIDEBAR, self.size.1);
-            c.draw_rect(sidebar, &Paint::fill(theme.sidebar));
-            name.draw(c, Point::new(16.0, 17.0), &Paint::fill(theme.ink));
+            c.draw_rect(sidebar, &Paint::solid(theme.sidebar));
+            name.draw(c, Point::new(16.0, 17.0), &Paint::solid(theme.ink));
 
             let shape = RRect::uniform(button, 9.0);
             let depth = if is_hovered(Target::NewNote) {
@@ -481,9 +480,9 @@ impl App {
                 inset: false,
             };
             c.draw_box_shadow(&shape, &shadow);
-            c.draw_rrect(&shape, &Paint::fill(theme.accent));
+            c.draw_rrect(&shape, &Paint::solid(theme.accent));
             let x = button.left + (button.width() - new.width() - 22.0) / 2.0;
-            let white = Paint::fill(Color::WHITE);
+            let white = Paint::solid(Color::WHITE);
             c.with_save(|c| {
                 c.concat(Affine::translate(x, button.top + 11.0));
                 let pen = Stroke::new(1.8).with_cap(Cap::Round);
@@ -492,12 +491,12 @@ impl App {
             new.draw(c, Point::new(x + 22.0, button.top + 7.0), &white);
 
             if is_hovered(Target::Theme) {
-                c.draw_rrect(&RRect::uniform(toggle, 7.0), &Paint::fill(theme.line));
+                c.draw_rrect(&RRect::uniform(toggle, 7.0), &Paint::solid(theme.line));
             }
             c.concat(Affine::translate(toggle.left + 5.0, toggle.top + 5.0));
             let icon = if self.is_dark { sun() } else { moon() };
             let pen = Stroke::new(1.6).with_cap(Cap::Round).with_join(Join::Round);
-            c.draw_path(&icon, &Paint::fill(theme.faint).with_stroke(pen));
+            c.draw_path(&icon, &Paint::solid(theme.faint).with_stroke(pen));
         })
     }
 
@@ -521,13 +520,13 @@ impl App {
                 let is_selected = index == self.selected;
                 let (mut ink, mut faint) = (theme.ink, theme.faint);
                 if is_selected {
-                    c.draw_rrect(&shape, &Paint::fill(theme.accent));
+                    c.draw_rrect(&shape, &Paint::solid(theme.accent));
                     (ink, faint) = (Color::WHITE, Color::new(1.0, 1.0, 1.0, 0.75));
                 } else if self.hovered == Some(Target::Note(index)) {
-                    c.draw_rrect(&shape, &Paint::fill(theme.line));
+                    c.draw_rrect(&shape, &Paint::solid(theme.line));
                 }
-                title.draw(c, Point::new(22.0, top + 11.0), &Paint::fill(ink));
-                preview.draw(c, Point::new(22.0, top + 35.0), &Paint::fill(faint));
+                title.draw(c, Point::new(22.0, top + 11.0), &Paint::solid(ink));
+                preview.draw(c, Point::new(22.0, top + 35.0), &Paint::solid(faint));
             }
         })
     }
@@ -545,11 +544,11 @@ impl App {
             return self.record(to_device, |_| {});
         };
         self.record(to_device, |c| {
-            let ink = Paint::fill(theme.ink);
+            let ink = Paint::solid(theme.ink);
             title.draw(c, Point::new(MARGIN, self.title_top()), &ink);
             c.concat(Affine::translate(origin.x, origin.y));
             for rect in body.rects_of(selection) {
-                c.draw_rect(rect, &Paint::fill(theme.selection));
+                c.draw_rect(rect, &Paint::solid(theme.selection));
             }
             body.draw(c, Point::default(), &ink);
             // The usual sign that this text is not final.
@@ -560,7 +559,7 @@ impl App {
             }
             if is_cursor_visible {
                 let cursor = body.cursor(composing.end).outset(0.0, -2.0);
-                c.draw_rect(cursor, &Paint::fill(theme.accent));
+                c.draw_rect(cursor, &Paint::solid(theme.accent));
             }
         })
     }
@@ -575,11 +574,11 @@ impl App {
         self.record(to_device, |c| {
             let shape = RRect::uniform(footer, 0.0);
             c.filter_backdrop(&shape, &[Filter::Blur(9.0), Filter::saturate(1.6)]);
-            c.draw_rect(footer, &Paint::fill(theme.glass));
+            c.draw_rect(footer, &Paint::solid(theme.glass));
             let line = Rect::from_xywh(footer.left, footer.top, footer.width(), 1.0);
-            c.draw_rect(line, &Paint::fill(theme.line));
+            c.draw_rect(line, &Paint::solid(theme.line));
             let place = Point::new(footer.left + MARGIN, footer.top + 12.0);
-            label.draw(c, place, &Paint::fill(theme.faint));
+            label.draw(c, place, &Paint::solid(theme.faint));
         })
     }
 }

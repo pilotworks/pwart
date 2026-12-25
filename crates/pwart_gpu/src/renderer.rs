@@ -16,14 +16,24 @@ use crate::{
     tiles::{TileGrid, VisibleTile},
 };
 
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct RendererOptions {
     /// `Rgba16Float` holds colors outside of `0..=1`, for wide color and HDR. The system has
     /// to be told that it is extended sRGB, encoded like usual and not linear.
     pub target_format: TextureFormat,
 }
 
+impl RendererOptions {
+    /// `target_format` is that of every texture it will draw into.
+    pub const fn new(target_format: TextureFormat) -> Self {
+        Self { target_format }
+    }
+}
+
 /// What the last frame cost.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FrameStats {
     pub draw_calls: usize,
     /// Commands left after dropping the invisible ones.
@@ -73,6 +83,7 @@ impl Default for RenderLimits {
 
 /// How long the last frame took. See [`Renderer::start_profiling`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FrameTimes {
     /// Turning the picture into batches, including the masks of new paths.
     pub plan: Duration,
@@ -179,6 +190,8 @@ pub struct Renderer<B: Backend> {
 }
 
 impl<B: Backend> Renderer<B> {
+    /// Creates every pipeline, which takes some milliseconds. Keep it for as long as
+    /// anything is drawn.
     pub fn new(gpu: B, options: RendererOptions) -> Result<Self, Error> {
         let format = options.target_format;
         if format.is_srgb() {
@@ -211,6 +224,7 @@ impl<B: Backend> Renderer<B> {
         self.caches.masks.method = method;
     }
 
+    /// Applies from the next frame on.
     pub fn set_limits(&mut self, limits: RenderLimits) {
         self.caches.masks.work_per_frame = limits.path_steps;
         self.caches.max_layer_bytes = limits.layer_bytes;

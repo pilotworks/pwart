@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    Affine, BlendMode, Color, Filter, Image, Point, Program, Radius, Rect, Stroke, Style,
+    Affine, BlendMode, Color, Filter, Image, PaintStyle, Point, Program, Radius, Rect, Stroke,
     color::unit,
 };
 
@@ -10,13 +10,14 @@ const MIN_GRADIENT_SIZE: f32 = 1e-6;
 
 /// One color of a gradient.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Stop {
+pub struct ColorStop {
     /// Position along the gradient, `0..=1`.
     pub offset: f32,
     pub color: Color,
 }
 
-impl Stop {
+impl ColorStop {
+    /// `offset` goes from 0 at the start to 1 at the end.
     pub const fn new(offset: f32, color: Color) -> Self {
         Self { offset, color }
     }
@@ -28,6 +29,7 @@ pub enum TileMode {
     /// The edge color continues forever.
     #[default]
     Clamp,
+    /// Starts over.
     Repeat,
     /// Repeats, flipping every other copy.
     Mirror,
@@ -35,6 +37,7 @@ pub enum TileMode {
     Decal,
 }
 
+/// How to find colors between the pixels of an image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Sampling {
     /// Hard-edged pixels.
@@ -52,17 +55,20 @@ pub enum Sampling {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Shader {
+    /// The same color everywhere.
     Solid(Color),
+    /// Along the line from `start` to `end`.
     LinearGradient {
         start: Point,
         end: Point,
-        stops: Arc<[Stop]>,
+        stops: Arc<[ColorStop]>,
         tile: TileMode,
     },
+    /// From `center` outward to an ellipse with this `radius`.
     RadialGradient {
         center: Point,
         radius: Radius,
-        stops: Arc<[Stop]>,
+        stops: Arc<[ColorStop]>,
         tile: TileMode,
     },
     /// From one circle to another. Unlike in a `RadialGradient`, they can have different
@@ -78,16 +84,18 @@ pub enum Shader {
         start_radius: f32,
         end_center: Point,
         end_radius: f32,
-        stops: Arc<[Stop]>,
+        stops: Arc<[ColorStop]>,
         tile: TileMode,
     },
     /// Goes once around `center`, clockwise. Angles are in radians and 0 points
     /// right.
     ConicGradient {
         center: Point,
+        /// In radians. 0 points right.
         start_angle: f32,
-        stops: Arc<[Stop]>,
+        stops: Arc<[ColorStop]>,
     },
+    /// An image, tiled if necessary. See [`Shader::image`] for the simple case.
     Image {
         image: Image,
         /// The part of the image to use, in pixels. Rounded out to whole pixels
@@ -111,6 +119,60 @@ pub enum Shader {
 }
 
 impl Shader {
+    /// From one point to another. Continues with the colors at the ends, see
+    /// [`with_tile_mode`](Self::with_tile_mode).
+    pub fn linear_gradient(start: Point, end: Point, stops: &[(f32, Color)]) -> Self {
+        Self::LinearGradient {
+            start,
+            end,
+            stops: color_stops(stops),
+            tile: TileMode::Clamp,
+        }
+    }
+
+    /// From the center to the edge of a circle, or of an ellipse if the radius is different
+    /// along x and y.
+    pub fn radial_gradient(center: Point, radius: Radius, stops: &[(f32, Color)]) -> Self {
+        Self::RadialGradient {
+            center,
+            radius,
+            stops: color_stops(stops),
+            tile: TileMode::Clamp,
+        }
+    }
+
+    /// Once around a point, clockwise from an angle in radians. 0 points right.
+    pub fn conic_gradient(center: Point, start_angle: f32, stops: &[(f32, Color)]) -> Self {
+        Self::ConicGradient {
+            center,
+            start_angle,
+            stops: color_stops(stops),
+        }
+    }
+
+    /// Computes the color of each point. `params` are the numbers of all parameters.
+    pub fn program(program: &Program, params: &[f32]) -> Self {
+        Self::Program {
+            program: program.clone(),
+            params: params.into(),
+            image: None,
+        }
+    }
+
+    /// Says what comes after the ends of a gradient, or after all four edges of an image.
+    /// Changes nothing for other shaders.
+    #[must_use]
+    pub fn with_tile_mode(mut self, mode: TileMode) -> Self {
+        match &mut self {
+            Self::LinearGradient { tile, .. }
+            | Self::RadialGradient { tile, .. }
+            | Self::TwoCircleGradient { tile, .. } => *tile = mode,
+            Self::Image { tile_x, tile_y, .. } => (*tile_x, *tile_y) = (mode, mode),
+            Self::Solid(_) | Self::ConicGradient { .. } | Self::Program { .. } => {}
+        }
+        self
+    }
+
     /// The whole image at its natural size, with its corner at the origin.
     pub fn image(image: Image) -> Self {
         let source = Rect::from_ltrb(0.0, 0.0, image.width() as f32, image.height() as f32);
@@ -217,58 +279,75 @@ impl Shader {
     }
 }
 
-fn is_sorted(stops: &[Stop]) -> bool {
+fn color_stops(stops: &[(f32, Color)]) -> Arc<[ColorStop]> {
+    let stop = |(offset, color): &(f32, Color)| ColorStop::new(*offset, *color);
+    stops.iter().map(stop).collect()
+}
+
+impl From<Color> for Paint {
+    fn from(color: Color) -> Self {
+        Self::solid(color)
+    }
+}
+
+fn is_sorted(stops: &[ColorStop]) -> bool {
     let in_range = stops.iter().all(|s| (0.0..=1.0).contains(&s.offset));
     in_range && stops.is_sorted_by(|a, b| a.offset <= b.offset)
 }
 
 /// Fixes offsets the way CSS does: none may be smaller than the one before it.
-fn sorted(stops: &[Stop]) -> Arc<[Stop]> {
+fn sorted(stops: &[ColorStop]) -> Arc<[ColorStop]> {
     let mut previous = 0.0;
     stops
         .iter()
         .map(|stop| {
             previous = unit(stop.offset).max(previous);
-            Stop::new(previous, stop.color)
+            ColorStop::new(previous, stop.color)
         })
         .collect()
 }
 
+/// How to draw a shape: with which colors, filled or as a line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paint {
     pub shader: Shader,
     /// Multiplied into the shader output.
     pub alpha: f32,
     pub blend: BlendMode,
-    pub style: Style,
+    pub style: PaintStyle,
 }
 
 impl Paint {
-    pub const fn fill(color: Color) -> Self {
+    /// Fills shapes with a single color.
+    pub const fn solid(color: Color) -> Self {
         Self::new(Shader::Solid(color))
     }
 
+    /// Fills shapes with the colors of a shader.
     pub const fn new(shader: Shader) -> Self {
         Self {
             shader,
             alpha: 1.0,
             blend: BlendMode::SrcOver,
-            style: Style::Fill,
+            style: PaintStyle::Fill,
         }
     }
 
+    /// Sets how it is combined with what is below.
     pub const fn with_blend(mut self, blend: BlendMode) -> Self {
         self.blend = blend;
         self
     }
 
+    /// Multiplies the alpha of all its colors. From 0 to 1.
     pub const fn with_alpha(mut self, alpha: f32) -> Self {
         self.alpha = alpha;
         self
     }
 
+    /// Draws along the edge of shapes instead of filling them.
     pub fn with_stroke(mut self, stroke: Stroke) -> Self {
-        self.style = Style::Stroke(stroke);
+        self.style = PaintStyle::Stroke(stroke);
         self
     }
 
@@ -282,7 +361,7 @@ impl Paint {
             alpha: unit(self.alpha),
             blend: self.blend,
             // Recorded with the command instead.
-            style: Style::Fill,
+            style: PaintStyle::Fill,
         })
     }
 }
@@ -298,6 +377,7 @@ pub struct LayerPaint {
 }
 
 impl LayerPaint {
+    /// Changes nothing: opaque, without filters.
     pub const fn new() -> Self {
         Self {
             filters: Vec::new(),
@@ -306,11 +386,13 @@ impl LayerPaint {
         }
     }
 
+    /// Sets the opacity of the layer as a whole. From 0 to 1.
     pub const fn with_alpha(mut self, alpha: f32) -> Self {
         self.alpha = alpha;
         self
     }
 
+    /// Sets how the layer is combined with what is below.
     pub const fn with_blend(mut self, blend: BlendMode) -> Self {
         self.blend = blend;
         self
@@ -346,7 +428,7 @@ mod tests {
         Shader::LinearGradient {
             start: Point::new(0.0, 0.0),
             end,
-            stops: stops.iter().map(|(o, c)| Stop::new(*o, *c)).collect(),
+            stops: stops.iter().map(|(o, c)| ColorStop::new(*o, *c)).collect(),
             tile: TileMode::Clamp,
         }
     }
@@ -374,7 +456,11 @@ mod tests {
             start_radius: 3.0,
             end_center,
             end_radius,
-            stops: [Stop::new(0.0, Color::BLACK), Stop::new(1.0, Color::WHITE)].into(),
+            stops: [
+                ColorStop::new(0.0, Color::BLACK),
+                ColorStop::new(1.0, Color::WHITE),
+            ]
+            .into(),
             tile: TileMode::Clamp,
         };
         assert_eq!(gradient(Point::new(1.0, 2.0), 3.0).canonical(), None);

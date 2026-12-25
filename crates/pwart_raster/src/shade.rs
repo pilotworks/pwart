@@ -1,7 +1,7 @@
 use std::f64::consts::TAU;
 
 use pwart_core::{
-    Affine, ColorRange, ColorSpace, Image, Paint, Rect, Sampling, Shader, Stop, TileMode,
+    Affine, ColorRange, ColorSpace, ColorStop, Image, Paint, Rect, Sampling, Shader, TileMode,
 };
 
 /// Added before choosing the nearest texel. Shrinking by a whole factor puts
@@ -138,7 +138,7 @@ fn last_circle(p: [f64; 2], center: [f64; 2], start: f64, growth: f64) -> Option
     [t0.max(t1), t0.min(t1)].into_iter().find(|t| is_real(t))
 }
 
-fn gradient(t: f64, stops: &[Stop], tile: TileMode, range: ColorRange) -> [f64; 4] {
+fn gradient(t: f64, stops: &[ColorStop], tile: TileMode, range: ColorRange) -> [f64; 4] {
     let t = match tile {
         TileMode::Clamp => t,
         TileMode::Repeat => t - t.floor(),
@@ -149,7 +149,7 @@ fn gradient(t: f64, stops: &[Stop], tile: TileMode, range: ColorRange) -> [f64; 
         TileMode::Decal if !(0.0..=1.0).contains(&t) => return TRANSPARENT,
         TileMode::Decal => t,
     };
-    let color = |stop: &Stop| stop.color.premultiplied_in(range).map(f64::from);
+    let color = |stop: &ColorStop| stop.color.premultiplied_in(range).map(f64::from);
     // The first stop after `t`. Stops sharing an offset make a hard edge, and
     // the last of them wins.
     let next = stops.partition_point(|stop| f64::from(stop.offset) <= t);

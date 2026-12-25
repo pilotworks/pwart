@@ -37,6 +37,7 @@ pub trait Backend: Clone + 'static {
     /// A render pass that is being recorded. Ends when it is dropped.
     type Pass<'e>: RenderPass<Self>;
 
+    /// What it can do. Never changes.
     fn capabilities(&self) -> Capabilities;
 
     /// Whether resources of one can be used with the other.
@@ -87,6 +88,7 @@ pub trait Backend: Clone + 'static {
         resources: &[Resource<'_, Self>],
     ) -> Self::BindGroup;
 
+    /// Only for shaders of pwart, so a mistake in one is a bug and may panic.
     fn create_shader(&self, source: &ShaderSource<'_>) -> Self::Shader;
 
     /// Slow, so never call it during a frame.
@@ -171,6 +173,7 @@ pub trait Texture: Clone + 'static {
     fn is_copyable(&self) -> bool;
 }
 
+/// Commands within a render pass.
 pub trait RenderPass<B: Backend> {
     fn set_pipeline(&mut self, pipeline: &B::Pipeline);
 
@@ -218,6 +221,7 @@ impl Capabilities {
     };
 }
 
+/// What a buffer is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferUsage {
     Uniform,
@@ -228,6 +232,7 @@ pub enum BufferUsage {
     Output,
 }
 
+/// How pixels are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureFormat {
     R8Unorm,
@@ -275,6 +280,7 @@ pub struct Place {
     pub layer: u32,
 }
 
+/// Size of a part of a texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Extent {
     pub width: u32,
@@ -313,6 +319,7 @@ pub struct ShaderSource<'a> {
     pub wgsl: &'a str,
 }
 
+/// Everything that does not change while drawing with a pipeline.
 pub struct PipelineDescriptor<'a, B: Backend> {
     pub label: &'a str,
     pub shader: &'a B::Shader,
@@ -328,6 +335,7 @@ pub struct PipelineDescriptor<'a, B: Backend> {
     pub blend: Option<Blend>,
 }
 
+/// The same for compute shaders.
 pub struct ComputePipelineDescriptor<'a, B: Backend> {
     pub label: &'a str,
     pub shader: &'a B::Shader,
@@ -335,6 +343,7 @@ pub struct ComputePipelineDescriptor<'a, B: Backend> {
     pub layout: &'a B::BindGroupLayout,
 }
 
+/// Data of an instance that the vertex shader gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attribute {
     Float32x4,
@@ -344,6 +353,7 @@ pub enum Attribute {
 }
 
 impl Attribute {
+    /// In bytes.
     pub const fn size(self) -> u64 {
         match self {
             Self::Uint32 => 4,
@@ -360,6 +370,7 @@ pub struct Blend {
     pub target: BlendFactor,
 }
 
+/// What a color is multiplied with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlendFactor {
     Zero,

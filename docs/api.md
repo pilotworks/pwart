@@ -1,23 +1,43 @@
 # API
 
-> **Design draft, partly implemented.** Working as described: everything. `Paint` has no `anti_alias` yet. Signatures may change during implementation; when they do, update this document in the same commit.
+What every operation means, including edge cases. To learn pwart, begin with the [guide](guide.md). For all functions with their types, run `cargo doc -p pwart --open`.
+
+## Stability
+
+The public API is what the crate `pwart` offers. The crates behind it are internal, and can change at any time.
+
+| Part | Promise |
+|---|---|
+| `pwart::*`, `pwart::text`, `pwart::raster` | Names and meaning are settled. Changes need a good reason |
+| `pwart::gpu`, `pwart::backend` | The same, except for what is in `gpu::hal` |
+| `pwart::gpu::hal` | Grows with every backend. Only matters for those who write one |
+| `pwart::display_list` | Follows what the renderers need. Can change in any version |
+
+Nothing is published yet, so the version stays at 0.1. From the first release on:
+
+- A change that breaks programs raises the version from 0.1 to 0.2, and so on. Before a name disappears, it is `#[deprecated]` for one version, with a hint about what to use instead.
+- New variants of enums that may grow, such as `Shader`, `Filter` and all errors, do not count as breaking. They are `#[non_exhaustive]`, so a `match` needs a case for everything else.
+- Structs such as `RenderLimits` can get new fields. Use `..Default::default()`.
+- How things look may change within the tolerances of [testing](testing.md). Anything beyond that is a bug, or a breaking change.
+
+A new public item needs a comment if its name does not say everything: units, limits, and what happens to strange input. How to choose names is in [D33](decisions.md#d33-names-and-what-is-public).
 
 ## Example
 
 ```rust
 use pwart::{Affine, Canvas, Color, Paint, Point, RRect, Rect};
 
-let mut canvas = Canvas::new(Rect::from_xywh(0.0, 0.0, 800.0, 600.0));
+let mut canvas = Canvas::new();
 canvas.concat(Affine::scale(2.0, 2.0)); // the host applies the DPI scale
 
 canvas.draw_rrect(
     &RRect::uniform(Rect::from_xywh(20.0, 20.0, 200.0, 80.0), 12.0),
-    &Paint::fill(Color::from_rgba8(0x33, 0x66, 0xff, 0xff)),
+    &Paint::solid(Color::from_rgba8(0x33, 0x66, 0xff, 0xff)),
 );
 
 canvas.with_save(|c| {
     c.clip_rect(Rect::from_xywh(20.0, 120.0, 200.0, 40.0));
-    c.draw_glyphs(&run, Point::new(24.0, 146.0), &Paint::fill(Color::BLACK));
+    c.draw_glyphs(&run, Point::new(24.0, 146.0), &Paint::solid(Color::BLACK));
 });
 
 let picture = canvas.finish();
@@ -62,14 +82,13 @@ Colors that sRGB does not have lie outside of 0 to 1. They need a target with th
 
 ```rust
 pub struct Paint {
-    pub style: Style,
+    pub style: PaintStyle,
     pub shader: Shader,
     pub alpha: f32,          // multiplied into the shader output
     pub blend: BlendMode,    // default: SrcOver
-    pub anti_alias: bool,    // default: true
 }
 
-pub enum Style { Fill, Stroke(Stroke) }
+pub enum PaintStyle { Fill, Stroke(Stroke) }
 
 pub struct Stroke {
     pub width: f32,
@@ -83,19 +102,20 @@ pub struct Dash { pub lengths: Arc<[f32]>, pub offset: f32 }
 
 pub enum Shader {
     Solid(Color),
-    LinearGradient { start: Point, end: Point, stops: Arc<[Stop]>, tile: TileMode },
-    RadialGradient { center: Point, radius: Radius, stops: Arc<[Stop]>, tile: TileMode },
-    ConicGradient { center: Point, start_angle: f32, stops: Arc<[Stop]> },
-    TwoCircleGradient { start_center: Point, start_radius: f32, end_center: Point, end_radius: f32, stops: Arc<[Stop]>, tile: TileMode },
+    LinearGradient { start: Point, end: Point, stops: Arc<[ColorStop]>, tile: TileMode },
+    RadialGradient { center: Point, radius: Radius, stops: Arc<[ColorStop]>, tile: TileMode },
+    ConicGradient { center: Point, start_angle: f32, stops: Arc<[ColorStop]> },
+    TwoCircleGradient { start_center: Point, start_radius: f32, end_center: Point, end_radius: f32, stops: Arc<[ColorStop]>, tile: TileMode },
     Image { image: Image, source: Rect, transform: Affine, tile_x: TileMode, tile_y: TileMode, sampling: Sampling },
     Program { program: Program, params: Arc<[f32]>, image: Option<Image> },
 }
 
-pub struct Stop { pub offset: f32, pub color: Color }
+pub struct ColorStop { pub offset: f32, pub color: Color }
 pub enum TileMode { Clamp, Repeat, Mirror, Decal }   // Decal: transparent outside
 pub enum Sampling { Nearest, Linear }                // default: Linear
 ```
 
+- `Shader::linear_gradient`, `radial_gradient`, `conic_gradient`, `image` and `program` are short forms of the variants. `with_tile_mode` changes the default, `Clamp`.
 - Gradients interpolate **premultiplied** colors, as in CSS. Otherwise, fading from an opaque color to `transparent` picks up a gray tint.
 - Shader coordinates are in local space at the time of drawing.
 - Angles are in radians. Angle 0 of `ConicGradient` points right and increases clockwise. CSS starts at the top, so the browser subtracts π/2. It always covers exactly one turn, so there is no tile mode; for `repeating-conic-gradient` the browser repeats the stops.
@@ -113,7 +133,7 @@ let ripples = Program::new("
     let wave = 0.5 + 0.5 * sin(distance(p, center) * 0.3 - time);
     return vec4(mix(vec3(0.1, 0.2, 0.6), vec3(0.9), wave), 1.0);
 ")?;
-let shader = Shader::Program { program: ripples, params: [40.0, 50.0, seconds].into(), image: None };
+let shader = Shader::program(&ripples, &[40.0, 50.0, seconds]);
 ```
 
 A program computes the color of each point `p`, in local units. The language is a small part of WGSL; the documentation of `Program` lists all of it.
@@ -128,7 +148,7 @@ A program computes the color of each point `p`, in local units. The language is 
 
 ```rust
 let stroke = Stroke::new(3.0).with_join(Join::Round).with_cap(Cap::Round);
-canvas.draw_path(&path, &Paint::fill(blue).with_stroke(stroke));
+canvas.draw_path(&path, &Paint::solid(blue).with_stroke(stroke));
 ```
 
 - The style of a paint applies to rects, rrects, paths and glyphs. Images ignore it.
@@ -164,11 +184,11 @@ Path positions are rounded to 1/1024 of a pixel in device space, so that scrolli
 ### Combining paths
 
 ```rust
-let hole = card.combine(&circle, PathOp::Difference)?; // also Union, Intersect, Xor
+let bitten = card.combine(&circle, PathOp::Difference)?; // also Union, Intersect, Xor
 let outline = letters.simplified()?;                   // the same area without overlaps
 ```
 
-- Both return an `Option`: `None` if a path is not finite, or if there are more places where lines cross than anyone can wait for.
+- Both return an error if a path is not finite, or if there are more places where lines cross than anyone can wait for.
 - Curves stay curves, and points that do not change come out exactly as they went in.
 - The result has no overlaps and winds the same way everywhere. Neighbors merge without a seam.
 - Use it for shapes that are drawn often or need an outline. To only draw an intersection once, a clip is cheaper.
@@ -177,7 +197,7 @@ let outline = letters.simplified()?;                   // the same area without 
 
 ```rust
 impl Canvas {
-    pub fn new(cull_rect: Rect) -> Self;
+    pub fn new() -> Self;
     pub fn finish(self) -> Picture;
 
     // State
@@ -186,7 +206,7 @@ impl Canvas {
     pub fn with_save(&mut self, f: impl FnOnce(&mut Self));
     pub fn save_layer(&mut self, bounds: Option<Rect>, layer: &LayerPaint);
     pub fn save_layer_3d(&mut self, bounds: Rect, matrix: &Matrix4, layer: &LayerPaint);
-    pub fn concat(&mut self, transform: Affine);
+    pub fn concat(&mut self, transform: Affine); // also translate, scale, rotate
 
     // Clip, always intersecting
     pub fn clip_rect(&mut self, rect: Rect);
@@ -195,7 +215,7 @@ impl Canvas {
 
     // Drawing
     pub fn draw_rect(&mut self, rect: Rect, paint: &Paint);
-    pub fn draw_rrect(&mut self, rrect: &RRect, paint: &Paint);
+    pub fn draw_rrect(&mut self, rrect: &RRect, paint: &Paint); // also draw_circle
     pub fn draw_drrect(&mut self, outer: &RRect, inner: &RRect, paint: &Paint);
     pub fn draw_path(&mut self, path: &Path, paint: &Paint);
     pub fn draw_image(&mut self, image: &Image, src: Rect, dst: Rect, sampling: Sampling, paint: &Paint);
@@ -209,7 +229,6 @@ pub struct LayerPaint { pub alpha: f32, pub blend: BlendMode, pub filters: Vec<F
 pub struct BoxShadow { pub offset: Point, pub blur_sigma: f32, pub spread: f32, pub color: Color, pub inset: bool }
 ```
 
-- The `cull_rect` passed to `Canvas::new` is a hint about the recorded area, not a clip.
 - `concat` applies the new transform **inside** the current one, like Skia and the HTML canvas.
 - `restore` restores both the transform and the clip; for `save_layer` it also composites the layer.
 - `save_layer` draws what follows on its own, starting out transparent. Clips that are already active apply once, to the finished layer. Clips made inside end with it. `bounds` is in local coordinates and rounded out to whole device pixels; content outside is cut off, which keeps layers small. `with_save` and `with_layer` close themselves.
@@ -226,7 +245,7 @@ pub struct BoxShadow { pub offset: Point, pub blur_sigma: f32, pub spread: f32, 
 ## Shadows and filters
 
 ```rust
-canvas.draw_box_shadow(&shape, &BoxShadow { offset, blur_sigma, spread, color, inset: false });
+canvas.draw_box_shadow(&shape, &BoxShadow::new(offset, blur_sigma, color).with_spread(2.0));
 
 let layer = LayerPaint::new()
     .with_filter(Filter::Blur(4.0))
@@ -299,7 +318,7 @@ Large photos that are drawn small have to be shrunk first. This takes a few mill
 let backend = WgpuBackend::new(device, queue);
 let backend = MetalBackend::new(device).unwrap(); // or this, on macOS and iOS
 
-let mut renderer = Renderer::new(backend, RendererOptions { target_format })?;
+let mut renderer = Renderer::new(backend, RendererOptions::new(target_format))?;
 renderer.render(&picture, &target, clear)?;
 
 // pwart_raster: no GPU required.

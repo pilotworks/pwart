@@ -65,6 +65,7 @@ impl MetalBackend {
         Self::new(MTLCreateSystemDefaultDevice()?)
     }
 
+    /// For everything else that the host draws.
     pub fn device(&self) -> &ProtocolObject<dyn MTLDevice> {
         &self.shared.device
     }
@@ -123,6 +124,7 @@ impl MetalBackend {
     }
 }
 
+/// A texture of pwart or of the host. Make one with `from`.
 #[derive(Clone)]
 pub struct MetalTexture(RawTexture);
 

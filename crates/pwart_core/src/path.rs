@@ -22,12 +22,15 @@ pub enum FillRule {
 /// One step of a path. Every contour starts with a `MoveTo`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PathElement {
+    /// Begins a contour.
     MoveTo(Point),
+    /// A straight line to a point.
     LineTo(Point),
     /// Control point, then end point.
     QuadTo(Point, Point),
     /// Two control points, then end point.
     CubicTo(Point, Point, Point),
+    /// A straight line to where the contour began, with a join instead of two ends.
     Close,
 }
 
@@ -48,6 +51,7 @@ struct Inner {
 }
 
 impl Path {
+    /// The outline of a rect with round corners, clockwise.
     pub fn from_rrect(rrect: &RRect) -> Self {
         let mut builder = PathBuilder::new();
         builder.add_rrect(rrect);
@@ -59,10 +63,12 @@ impl Path {
         self.inner.id
     }
 
+    /// What it consists of, with every curve as it was given.
     pub fn elements(&self) -> &[PathElement] {
         &self.inner.elements
     }
 
+    /// The rule from [`PathBuilder::finish`].
     pub fn fill_rule(&self) -> FillRule {
         self.inner.fill_rule
     }
@@ -113,10 +119,12 @@ pub struct PathBuilder {
 }
 
 impl PathBuilder {
+    /// Nothing yet.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Begins a new contour.
     pub fn move_to(&mut self, p: Point) -> &mut Self {
         self.elements.push(PathElement::MoveTo(p));
         self.start = p;
@@ -124,18 +132,21 @@ impl PathBuilder {
         self
     }
 
+    /// Adds a straight line.
     pub fn line_to(&mut self, p: Point) -> &mut Self {
         self.ensure_open(p);
         self.elements.push(PathElement::LineTo(p));
         self
     }
 
+    /// Adds a quadratic curve that bends towards `control`.
     pub fn quad_to(&mut self, control: Point, p: Point) -> &mut Self {
         self.ensure_open(control);
         self.elements.push(PathElement::QuadTo(control, p));
         self
     }
 
+    /// Adds a cubic curve that leaves towards `control1` and arrives from `control2`.
     pub fn cubic_to(&mut self, control1: Point, control2: Point, p: Point) -> &mut Self {
         self.ensure_open(control1);
         self.elements
@@ -143,6 +154,7 @@ impl PathBuilder {
         self
     }
 
+    /// Adds a line to where the contour began.
     pub fn close(&mut self) -> &mut Self {
         if self.is_open {
             self.elements.push(PathElement::Close);
@@ -209,6 +221,7 @@ impl PathBuilder {
             .close()
     }
 
+    /// The rule only matters where the path overlaps itself.
     pub fn finish(self, fill_rule: FillRule) -> Path {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 

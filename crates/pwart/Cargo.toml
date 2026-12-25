@@ -21,3 +21,14 @@ pwart_metal = { workspace = true, optional = true }
 pwart_raster.workspace = true
 pwart_text.workspace = true
 pwart_wgpu = { workspace = true, optional = true }
+
+[dev-dependencies]
+png.workspace = true
+pollster.workspace = true
+ttf-noto-sans.workspace = true
+winit.workspace = true
+
+# Needs a window and `wgpu`, unlike the others.
+[[example]]
+name = "window"
+required-features = ["wgpu"]

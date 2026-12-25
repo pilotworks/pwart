@@ -20,9 +20,7 @@ struct Gpu {
 impl Gpu {
     fn new() -> Self {
         let backend = backend();
-        let options = RendererOptions {
-            target_format: OFFSCREEN_FORMAT,
-        };
+        let options = RendererOptions::new(OFFSCREEN_FORMAT);
         let renderer = Renderer::new(backend.clone(), options).unwrap();
         Self { backend, renderer }
     }
@@ -130,13 +128,13 @@ fn changes_inside_of_layers_in_space_are_drawn() {
     let size = (900, 700);
     let turn = Matrix4::rotate_y(0.8).then(Matrix4::perspective(600.0));
     let picture = |step: usize, turn: Matrix4| {
-        let mut canvas = Canvas::new(Rect::default());
+        let mut canvas = Canvas::new();
         canvas.concat(Affine::translate(550.0, 400.0));
         let bounds = Rect::from_ltrb(-250.0, -200.0, 250.0, 200.0);
         canvas.with_layer_3d(bounds, &turn, &LayerPaint::new(), |canvas| {
-            canvas.draw_rect(bounds, &Paint::fill(Color::WHITE));
+            canvas.draw_rect(bounds, &Paint::solid(Color::WHITE));
             let mark = Rect::from_xywh(-240.0 + 90.0 * step as f32, -150.0, 40.0, 60.0);
-            canvas.draw_rect(mark, &Paint::fill(Color::BLACK));
+            canvas.draw_rect(mark, &Paint::solid(Color::BLACK));
         });
         canvas.finish()
     };
@@ -197,10 +195,10 @@ fn a_page_looks_the_same_at_every_position() {
 #[test]
 fn only_the_given_area_is_changed() {
     let mut gpu = Gpu::new();
-    let mut canvas = Canvas::new(Rect::default());
+    let mut canvas = Canvas::new();
     canvas.draw_rect(
         Rect::from_ltrb(0.0, 0.0, 500.0, 500.0),
-        &Paint::fill(Color::BLACK),
+        &Paint::solid(Color::BLACK),
     );
     let picture = canvas.finish();
     let target = Offscreen::new(&gpu.backend, 100, 60).unwrap();
@@ -247,17 +245,17 @@ fn only_the_given_area_is_changed() {
 fn glass_across_tiles_has_no_seams() {
     let mut gpu = Gpu::new();
     let glass = RRect::uniform(Rect::from_ltrb(50.0, 80.0, 1100.0, 700.0), 40.0);
-    let mut canvas = Canvas::new(Rect::default());
+    let mut canvas = Canvas::new();
     for i in 0..40 {
         let rect = Rect::from_xywh(30.0 * i as f32, 0.0, 15.0, 900.0);
-        canvas.draw_rect(rect, &Paint::fill(Color::BLACK));
+        canvas.draw_rect(rect, &Paint::solid(Color::BLACK));
     }
     canvas.filter_backdrop(&glass, &[Filter::Blur(24.0)]);
     let multiply = LayerPaint::new().with_blend(BlendMode::Multiply);
     canvas.with_layer(None, &multiply, |c| {
         c.draw_rect(
             Rect::from_ltrb(400.0, 400.0, 900.0, 600.0),
-            &Paint::fill(Color::new(0.2, 0.9, 0.4, 1.0)),
+            &Paint::solid(Color::new(0.2, 0.9, 0.4, 1.0)),
         );
     });
     let picture = canvas.finish();

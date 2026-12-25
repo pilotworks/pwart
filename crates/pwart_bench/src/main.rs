@@ -53,9 +53,7 @@ struct Bench<B: Backend> {
 impl<B: Backend> Bench<B> {
     fn new(gpu: B) -> Result<Self, Box<dyn Error>> {
         let target = Offscreen::new(&gpu, WIDTH, HEIGHT)?;
-        let options = RendererOptions {
-            target_format: OFFSCREEN_FORMAT,
-        };
+        let options = RendererOptions::new(OFFSCREEN_FORMAT);
         let mut renderer = Renderer::new(gpu.clone(), options)?;
         renderer.start_profiling(clock);
         Ok(Self {

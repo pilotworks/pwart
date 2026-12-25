@@ -6,9 +6,7 @@ use pwart_gpu::{Error, PathMethod, Renderer, RendererOptions, TileCache, TiledPi
 use pwart_hal::TextureFormat;
 use pwart_testing::{CheckingBackend, scenes};
 
-const OPTIONS: RendererOptions = RendererOptions {
-    target_format: TextureFormat::Rgba8Unorm,
-};
+const OPTIONS: RendererOptions = RendererOptions::new(TextureFormat::Rgba8Unorm);
 
 /// Lets every single allocation fail once. The backend panics if anything is used that
 /// does not exist or does not fit.
@@ -72,7 +70,7 @@ fn backdrops_can_be_in_layers_that_are_too_large() {
     let gpu = CheckingBackend::default();
     let mut renderer = Renderer::new(gpu.clone(), OPTIONS).unwrap();
     let everything = Rect::from_ltrb(-1e4, -1e4, 1e4, 1e4);
-    let mut canvas = Canvas::new(Rect::default());
+    let mut canvas = Canvas::new();
     let blur = LayerPaint::new().with_filter(Filter::Blur(20.0));
     canvas.with_layer(None, &blur, |canvas| {
         canvas.filter_backdrop(&RRect::uniform(everything, 0.0), &[Filter::Blur(2.0)]);

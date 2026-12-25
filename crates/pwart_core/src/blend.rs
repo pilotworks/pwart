@@ -15,39 +15,61 @@ pub enum BlendMode {
     Src,
     /// Keeps the backdrop: draws nothing.
     Dst,
+    /// The source on top of the backdrop. The usual mode.
     #[default]
     SrcOver,
+    /// The source behind the backdrop.
     DstOver,
     /// The source, where the backdrop is opaque.
     SrcIn,
     /// The backdrop, where the source is opaque: the source acts as a mask.
     DstIn,
+    /// The source, where the backdrop is transparent.
     SrcOut,
     /// Erases the backdrop where the source is opaque.
     DstOut,
+    /// The source on top, but only where there is a backdrop.
     SrcAtop,
+    /// The backdrop on top, but only where there is a source.
     DstAtop,
+    /// Either of them, where the other is transparent.
     Xor,
     /// The sum of both, up to white. CSS `plus-lighter`.
     Plus,
+    /// Darkens. White changes nothing.
     Multiply,
+    /// Lightens. Black changes nothing.
     Screen,
+    /// `Multiply` where the backdrop is dark, `Screen` where it is light.
     Overlay,
+    /// The darker of both, for each channel.
     Darken,
+    /// The lighter of both, for each channel.
     Lighten,
+    /// Brightens the backdrop to reflect the source.
     ColorDodge,
+    /// Darkens the backdrop to reflect the source.
     ColorBurn,
+    /// `Multiply` where the source is dark, `Screen` where it is light.
     HardLight,
+    /// A softer `HardLight`, like a diffuse lamp.
     SoftLight,
+    /// How far apart both are, for each channel.
     Difference,
+    /// `Difference` with less contrast.
     Exclusion,
+    /// The hue of the source, with everything else from the backdrop.
     Hue,
+    /// How colorful the source is, with everything else from the backdrop.
     Saturation,
+    /// Hue and saturation of the source, with the brightness of the backdrop.
     Color,
+    /// The brightness of the source, with the color of the backdrop.
     Luminosity,
 }
 
 impl BlendMode {
+    /// Every mode, in the order of their numbers.
     pub const ALL: [Self; 28] = [
         Self::Clear,
         Self::Src,

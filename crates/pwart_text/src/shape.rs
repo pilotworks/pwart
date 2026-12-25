@@ -5,6 +5,7 @@ use pwart_core::{GlyphRun, Point, PositionedGlyph};
 
 use crate::{FontError, FontFace};
 
+/// In which direction text is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
     LeftToRight,
@@ -14,6 +15,7 @@ pub enum Direction {
 /// Everything is guessed from the text by default.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShapeOptions {
+    /// Guessed from the script if `None`.
     pub direction: Option<Direction>,
     /// BCP 47 language tag such as `vi`. Some fonts draw letters differently
     /// depending on the language.
@@ -26,9 +28,11 @@ pub struct ShapeOptions {
 /// which glyphs are drawn: from left to right, also for right-to-left text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShapedText {
+    /// What to pass to [`Canvas::draw_glyphs`](pwart_core::Canvas::draw_glyphs).
     pub run: GlyphRun,
     /// How far to move on after the whole text.
     pub advance: f32,
+    /// How far each glyph moves on.
     pub advances: Vec<f32>,
     /// Byte index of the text each glyph comes from. Several glyphs may share
     /// one, and one glyph may stand for several characters.

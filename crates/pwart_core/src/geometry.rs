@@ -1,3 +1,4 @@
+/// A place, or a distance along x and y. Y points down.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
     pub x: f32,
@@ -9,6 +10,7 @@ impl Point {
         Self { x, y }
     }
 
+    /// False if a coordinate is NaN or infinite.
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
     }
@@ -24,6 +26,7 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// From the positions of its edges.
     pub const fn from_ltrb(left: f32, top: f32, right: f32, bottom: f32) -> Self {
         Self {
             left,
@@ -33,6 +36,7 @@ impl Rect {
         }
     }
 
+    /// From its upper left corner and its size.
     pub const fn from_xywh(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self::from_ltrb(x, y, x + width, y + height)
     }
@@ -42,14 +46,36 @@ impl Rect {
         !(self.left < self.right && self.top < self.bottom)
     }
 
+    /// Whether a point is inside. Points on the left and upper edge are, those on the others
+    /// are not, so neighbors never share one.
+    pub fn contains(self, p: Point) -> bool {
+        (self.left..self.right).contains(&p.x) && (self.top..self.bottom).contains(&p.y)
+    }
+
+    pub fn center(self) -> Point {
+        Point::new(
+            0.5 * (self.left + self.right),
+            0.5 * (self.top + self.bottom),
+        )
+    }
+
+    /// The same rect at another place.
+    #[must_use]
+    pub fn translated(self, x: f32, y: f32) -> Self {
+        Self::from_ltrb(self.left + x, self.top + y, self.right + x, self.bottom + y)
+    }
+
+    /// Negative if the edges are swapped.
     pub fn width(self) -> f32 {
         self.right - self.left
     }
 
+    /// Negative if the edges are swapped.
     pub fn height(self) -> f32 {
         self.bottom - self.top
     }
 
+    /// False if an edge is NaN or infinite.
     pub fn is_finite(self) -> bool {
         [self.left, self.top, self.right, self.bottom]
             .iter()

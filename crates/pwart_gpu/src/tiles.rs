@@ -23,6 +23,7 @@ pub(crate) type Cell = (i32, i32);
 
 /// What happened in the last frame that used a tile cache.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TileStats {
     /// Tiles that are visible.
     pub visible: usize,
@@ -284,10 +285,10 @@ mod tests {
     use super::*;
 
     fn picture(x: f32) -> Picture {
-        let mut canvas = Canvas::new(Rect::default());
+        let mut canvas = Canvas::new();
         canvas.draw_rect(
             Rect::from_xywh(x, 10.0, 2.0, 20.0),
-            &Paint::fill(Color::BLACK),
+            &Paint::solid(Color::BLACK),
         );
         canvas.finish()
     }

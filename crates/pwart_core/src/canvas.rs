@@ -1,12 +1,12 @@
 use crate::{
     Affine, BoxShadow, Color, FillRule, Filter, FiltersId, GlyphRun, GlyphRunId, Image, Join,
-    LayerId, LayerPaint, Matrix4, MatrixId, Op, Paint, PaintId, Path, PathBuilder, PathId, Picture,
-    Point, PositionedGlyph, RRect, RRectId, Radius, Rect, Sampling, Shader, Stroke, StrokeId,
-    Style, TileMode, picture::Inner,
+    LayerId, LayerPaint, Matrix4, MatrixId, Op, Paint, PaintId, PaintStyle, Path, PathBuilder,
+    PathId, Picture, Point, PositionedGlyph, RRect, RRectId, Radius, Rect, Sampling, Shader,
+    Stroke, StrokeId, TileMode, picture::Inner,
 };
 
 /// Records drawing commands into a [`Picture`]. Never draws anything itself.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Canvas {
     recording: Inner,
     /// The paint of the last command as it was passed in, to spot repeats.
@@ -16,23 +16,9 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    pub fn new(cull_rect: Rect) -> Self {
-        Self {
-            recording: Inner {
-                cull_rect,
-                ops: Vec::new(),
-                paints: Vec::new(),
-                rrects: Vec::new(),
-                paths: Vec::new(),
-                glyph_runs: Vec::new(),
-                strokes: Vec::new(),
-                layers: Vec::new(),
-                matrices: Vec::new(),
-                filters: Vec::new(),
-            },
-            last_paint: None,
-            depth: 0,
-        }
+    /// Begins with an identity transform and no clips.
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Ends the recording. Any `save` left open is closed.
@@ -43,6 +29,8 @@ impl Canvas {
         Picture::new(self.recording)
     }
 
+    /// Remembers the transform and the clips until the matching
+    /// [`restore`](Self::restore).
     pub fn save(&mut self) {
         self.depth += 1;
         self.recording.ops.push(Op::Save);
@@ -141,6 +129,21 @@ impl Canvas {
         }
     }
 
+    /// Moves everything that is drawn next. See [`concat`](Self::concat).
+    pub fn translate(&mut self, x: f32, y: f32) {
+        self.concat(Affine::translate(x, y));
+    }
+
+    /// Enlarges everything that is drawn next, away from the origin.
+    pub fn scale(&mut self, x: f32, y: f32) {
+        self.concat(Affine::scale(x, y));
+    }
+
+    /// Turns everything that is drawn next around the origin, clockwise.
+    pub fn rotate(&mut self, radians: f32) {
+        self.concat(Affine::rotate(radians));
+    }
+
     /// Applies `transform` inside the current one: it affects what is drawn
     /// next before all transforms that are already active.
     pub fn concat(&mut self, transform: Affine) {
@@ -179,11 +182,12 @@ impl Canvas {
         self.recording.ops.push(Op::ClipPath(id));
     }
 
+    /// Draws a rect. Nothing happens if it is empty or not finite.
     pub fn draw_rect(&mut self, rect: Rect, paint: &Paint) {
         if rect.is_empty() || !rect.is_finite() {
             return;
         }
-        if let Style::Stroke(stroke) = &paint.style {
+        if let PaintStyle::Stroke(stroke) = &paint.style {
             return self.stroke_rrect(&RRect::uniform(rect, 0.0), stroke, paint);
         }
         if let Some(paint) = self.add_paint(paint) {
@@ -191,11 +195,17 @@ impl Canvas {
         }
     }
 
+    /// Draws a circle. Nothing happens if the radius is not positive.
+    pub fn draw_circle(&mut self, center: Point, radius: f32, paint: &Paint) {
+        self.draw_rrect(&RRect::circle(center, radius), paint);
+    }
+
+    /// Draws a rect with round corners. See [`RRect`] for what happens if they do not fit.
     pub fn draw_rrect(&mut self, rrect: &RRect, paint: &Paint) {
         if rrect.rect.is_empty() || !rrect.is_finite() {
             return;
         }
-        if let Style::Stroke(stroke) = &paint.style {
+        if let PaintStyle::Stroke(stroke) = &paint.style {
             return self.stroke_rrect(&rrect.normalized(), stroke, paint);
         }
         if rrect.is_rect() {
@@ -229,7 +239,7 @@ impl Canvas {
             RRect::new(rrect.rect.outset(by, by), radii)
         };
         let paint = Paint {
-            style: Style::Fill,
+            style: PaintStyle::Fill,
             ..paint.clone()
         };
         self.draw_drrect(&grown(half), &grown(-half), &paint);
@@ -242,7 +252,7 @@ impl Canvas {
         if shape.rect.is_empty() || !shape.is_finite() || !shadow.is_finite() {
             return;
         }
-        let paint = Paint::fill(shadow.color);
+        let paint = Paint::solid(shadow.color);
         let caster = shadow.caster(shape);
         if caster.rect.is_empty() || !caster.is_finite() {
             // Without a hole, no light falls into the box.
@@ -395,7 +405,7 @@ impl Canvas {
         if inner.rect.is_empty() {
             return self.draw_rrect(outer, paint);
         }
-        if let Style::Stroke(_) = paint.style {
+        if let PaintStyle::Stroke(_) = paint.style {
             let mut builder = PathBuilder::new();
             builder.add_rrect(outer).add_rrect(inner);
             return self.draw_path(&builder.finish(FillRule::EvenOdd), paint);
@@ -456,7 +466,7 @@ impl Canvas {
             dst,
             &Paint {
                 shader,
-                style: Style::Fill,
+                style: PaintStyle::Fill,
                 ..paint.clone()
             },
         );
@@ -569,8 +579,8 @@ impl Canvas {
     }
 
     /// `None` when nothing is drawn, `Some(None)` for fills.
-    fn add_stroke(&mut self, style: &Style) -> Option<Option<StrokeId>> {
-        let Style::Stroke(stroke) = style else {
+    fn add_stroke(&mut self, style: &PaintStyle) -> Option<Option<StrokeId>> {
+        let PaintStyle::Stroke(stroke) = style else {
             return Some(None);
         };
         let stroke = stroke.canonical()?;
@@ -602,7 +612,7 @@ mod tests {
 
     #[test]
     fn finish_closes_open_saves() {
-        let mut canvas = Canvas::new(UNIT);
+        let mut canvas = Canvas::new();
         canvas.save();
         canvas.save();
         let ops = canvas.finish().ops().to_vec();
@@ -611,7 +621,7 @@ mod tests {
 
     #[test]
     fn with_save_closes_saves_left_open_inside() {
-        let mut canvas = Canvas::new(UNIT);
+        let mut canvas = Canvas::new();
         canvas.save();
         canvas.with_save(|c| c.save());
         assert_eq!(canvas.depth, 1);
@@ -619,7 +629,7 @@ mod tests {
 
     #[test]
     fn with_save_survives_extra_restores_inside() {
-        let mut canvas = Canvas::new(UNIT);
+        let mut canvas = Canvas::new();
         canvas.with_save(|c| c.restore());
         assert_eq!(canvas.finish().ops(), [Op::Save, Op::Restore]);
     }
@@ -627,15 +637,15 @@ mod tests {
     #[test]
     #[cfg_attr(debug_assertions, should_panic(expected = "without a matching save"))]
     fn extra_restore_is_ignored_in_release() {
-        let mut canvas = Canvas::new(UNIT);
+        let mut canvas = Canvas::new();
         canvas.restore();
         assert!(canvas.finish().ops().is_empty());
     }
 
     #[test]
     fn bad_rects_are_not_recorded() {
-        let mut canvas = Canvas::new(UNIT);
-        let paint = Paint::fill(Color::BLACK);
+        let mut canvas = Canvas::new();
+        let paint = Paint::solid(Color::BLACK);
         canvas.draw_rect(Rect::from_ltrb(0.0, 0.0, 0.0, 5.0), &paint);
         canvas.draw_rect(Rect::from_ltrb(5.0, 0.0, 1.0, 5.0), &paint);
         canvas.draw_rect(Rect::from_ltrb(f32::NAN, 0.0, 1.0, 5.0), &paint);
@@ -645,19 +655,19 @@ mod tests {
 
     #[test]
     fn repeated_paints_are_shared() {
-        let mut canvas = Canvas::new(UNIT);
-        canvas.draw_rect(UNIT, &Paint::fill(Color::BLACK));
-        canvas.draw_rect(UNIT, &Paint::fill(Color::BLACK));
-        canvas.draw_rect(UNIT, &Paint::fill(Color::WHITE));
+        let mut canvas = Canvas::new();
+        canvas.draw_rect(UNIT, &Paint::solid(Color::BLACK));
+        canvas.draw_rect(UNIT, &Paint::solid(Color::BLACK));
+        canvas.draw_rect(UNIT, &Paint::solid(Color::WHITE));
         assert_eq!(canvas.finish().paints().len(), 2);
     }
 
     #[test]
     fn square_rrects_are_recorded_as_rects() {
-        let mut canvas = Canvas::new(UNIT);
+        let mut canvas = Canvas::new();
         let square = RRect::uniform(UNIT, 0.0);
         canvas.clip_rrect(&square);
-        canvas.draw_rrect(&square, &Paint::fill(Color::BLACK));
+        canvas.draw_rrect(&square, &Paint::solid(Color::BLACK));
         let picture = canvas.finish();
         assert!(matches!(
             picture.ops(),
@@ -670,7 +680,7 @@ mod tests {
     fn unusable_clips_hide_everything() {
         let bad = Rect::from_ltrb(0.0, f32::NAN, 1.0, 1.0);
         let inverted = Rect::from_ltrb(5.0, 0.0, 1.0, 1.0);
-        let mut canvas = Canvas::new(UNIT);
+        let mut canvas = Canvas::new();
         canvas.clip_rect(bad);
         canvas.clip_rrect(&RRect::uniform(bad, 1.0));
         canvas.clip_rrect(&RRect::uniform(inverted, 1.0));
@@ -682,13 +692,13 @@ mod tests {
     #[test]
     fn image_parts_outside_the_source_shrink_the_destination() {
         let image = Image::from_rgba8(4, 4, vec![0; 64], crate::AlphaType::Premultiplied).unwrap();
-        let mut canvas = Canvas::new(UNIT);
+        let mut canvas = Canvas::new();
         canvas.draw_image(
             &image,
             Rect::from_ltrb(-4.0, 0.0, 4.0, 4.0),
             Rect::from_ltrb(0.0, 0.0, 80.0, 40.0),
             Sampling::Linear,
-            &Paint::fill(Color::BLACK),
+            &Paint::solid(Color::BLACK),
         );
         let picture = canvas.finish();
         let [Op::DrawRect { rect, .. }] = picture.ops() else {
@@ -700,9 +710,9 @@ mod tests {
     #[test]
     fn strokes_of_simple_boxes_become_rings() {
         let rect = Rect::from_ltrb(10.0, 10.0, 50.0, 30.0);
-        let paint = |stroke| Paint::fill(Color::BLACK).with_stroke(stroke);
+        let paint = |stroke| Paint::solid(Color::BLACK).with_stroke(stroke);
         let ops = |rrect: RRect, stroke| {
-            let mut canvas = Canvas::new(UNIT);
+            let mut canvas = Canvas::new();
             canvas.draw_rrect(&rrect, &paint(stroke));
             canvas.finish()
         };

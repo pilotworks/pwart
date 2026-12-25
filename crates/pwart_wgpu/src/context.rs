@@ -63,7 +63,9 @@ impl WgpuContext {
     }
 }
 
+/// Why there is no GPU to draw with.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ContextError {
     NoAdapter(wgpu::RequestAdapterError),
     NoDevice(wgpu::RequestDeviceError),

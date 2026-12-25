@@ -251,8 +251,8 @@ fn nothing_is_covered_outside_the_bounds() {
 fn rounded_rect_paths_match_the_shape() {
     let shape = RRect::uniform(Rect::from_ltrb(3.2, 4.7, 36.1, 30.0), 11.0);
     let mask = path_mask(&Path::from_rrect(&shape), None, Affine::IDENTITY, REGION);
-    let mut canvas = pwart_core::Canvas::new(Rect::from_ltrb(0.0, 0.0, 40.0, 40.0));
-    canvas.draw_rrect(&shape, &pwart_core::Paint::fill(pwart_core::Color::BLACK));
+    let mut canvas = pwart_core::Canvas::new();
+    canvas.draw_rrect(&shape, &pwart_core::Paint::solid(pwart_core::Color::BLACK));
     let drawn = pwart_raster::render(&canvas.finish(), 40, 40, None);
     for (path, shape) in mask.iter().zip(drawn.pixels()) {
         // The shape formula is an estimate, the path is nearly exact.

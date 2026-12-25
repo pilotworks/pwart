@@ -262,7 +262,7 @@ mod tests {
         );
         assert_eq!(rotated, Some([4, 2]));
         assert_eq!(
-            shrink_factors(&Paint::fill(Color::BLACK), Affine::IDENTITY),
+            shrink_factors(&Paint::solid(Color::BLACK), Affine::IDENTITY),
             None
         );
     }
@@ -311,10 +311,10 @@ mod tests {
 
         let image = gradient(64, 64);
         let place = Rect::from_ltrb(0.0, 0.0, 10.0, 10.0);
-        let mut canvas = Canvas::new(place);
+        let mut canvas = Canvas::new();
         canvas.with_save(|c| {
             c.concat(Affine::scale(0.5, 0.5));
-            let paint = Paint::fill(Color::BLACK);
+            let paint = Paint::solid(Color::BLACK);
             c.draw_image(&image, whole(&image), place, Sampling::Linear, &paint);
         });
         let picture = canvas.finish();

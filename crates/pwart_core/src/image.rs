@@ -6,11 +6,14 @@ use std::{
     },
 };
 
-use crate::{ColorSpace, Pixmap};
+use crate::{ColorSpace, Pixmap, Rect};
 
+/// How the colors of an image relate to its alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlphaType {
+    /// Colors are multiplied by alpha already. Decoders rarely do that.
     Premultiplied,
+    /// Colors are independent of alpha, as in PNG files.
     Unpremultiplied,
 }
 
@@ -37,13 +40,17 @@ pub type CopyKey = [u32; 6];
 /// Zooming needs one copy for every halving, and sprites one for each of them.
 const MAX_COPIES: usize = 32;
 
+/// Why pixels do not make an image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImageError {
     /// The width or the height is zero.
     Empty,
+    /// There have to be four bytes for each pixel.
     WrongLength {
         width: u32,
         height: u32,
+        /// In bytes.
         length: usize,
     },
 }
@@ -100,6 +107,7 @@ impl Image {
         Self::new(self.pixels().clone(), space)
     }
 
+    /// What the numbers of its colors mean.
     pub fn color_space(&self) -> ColorSpace {
         self.inner.space
     }
@@ -117,6 +125,12 @@ impl Image {
         self.inner.pixels.height()
     }
 
+    /// All of it, for drawing the whole image.
+    pub fn bounds(&self) -> Rect {
+        Rect::from_ltrb(0.0, 0.0, self.width() as f32, self.height() as f32)
+    }
+
+    /// Premultiplied, whatever they were made from.
     pub fn pixels(&self) -> &Pixmap {
         &self.inner.pixels
     }
@@ -153,6 +167,7 @@ impl Image {
 pub struct WeakImage(Weak<Inner>);
 
 impl WeakImage {
+    /// False once the last clone of the image is gone.
     pub fn is_alive(&self) -> bool {
         self.0.strong_count() > 0
     }

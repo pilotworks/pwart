@@ -26,18 +26,22 @@ impl From<Affine> for Matrix4 {
 }
 
 impl Matrix4 {
+    /// Changes nothing.
     pub const IDENTITY: Self = Self::scale(1.0, 1.0, 1.0);
 
+    /// In the order of CSS `matrix3d()`.
     pub const fn from_columns(columns: [[f32; 4]; 4]) -> Self {
         Self { columns }
     }
 
+    /// Moves by this much. Positive z is towards the viewer.
     pub const fn translate(x: f32, y: f32, z: f32) -> Self {
         let mut result = Self::IDENTITY;
         result.columns[3] = [x, y, z, 1.0];
         result
     }
 
+    /// Enlarges away from the origin.
     pub const fn scale(x: f32, y: f32, z: f32) -> Self {
         Self::from_columns([
             [x, 0.0, 0.0, 0.0],

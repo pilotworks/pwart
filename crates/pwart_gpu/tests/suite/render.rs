@@ -5,7 +5,7 @@ use pwart_core::{
     Picture, Pixmap, Point, PositionedGlyph, RRect, Rect, Shader,
 };
 use pwart_gpu::{
-    Error, FrameStats, OFFSCREEN_FORMAT, Offscreen, Renderer, RendererOptions,
+    Error, OFFSCREEN_FORMAT, Offscreen, Renderer, RendererOptions,
     hal::{Backend, TextureFormat},
 };
 use pwart_testing::{
@@ -23,9 +23,7 @@ struct Gpu {
 impl Gpu {
     fn new() -> Self {
         let backend = backend();
-        let options = RendererOptions {
-            target_format: OFFSCREEN_FORMAT,
-        };
+        let options = RendererOptions::new(OFFSCREEN_FORMAT);
         let renderer = Renderer::new(backend.clone(), options).unwrap();
         Self { backend, renderer }
     }
@@ -40,7 +38,7 @@ impl Gpu {
 }
 
 fn record(f: impl FnOnce(&mut Canvas)) -> Picture {
-    let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, 100.0, 50.0));
+    let mut canvas = Canvas::new();
     f(&mut canvas);
     canvas.finish()
 }
@@ -64,7 +62,7 @@ fn clear_color_is_premultiplied() {
 fn without_clear_the_target_keeps_its_content() {
     let mut gpu = Gpu::new();
     let target = Offscreen::new(&gpu.backend, 100, 50).unwrap();
-    let left = record(|c| c.draw_rect(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0), &Paint::fill(BLUE)));
+    let left = record(|c| c.draw_rect(Rect::from_ltrb(0.0, 0.0, 50.0, 50.0), &Paint::solid(BLUE)));
     let mut render =
         |picture: &Picture, clear| gpu.renderer.render(picture, target.texture(), clear).unwrap();
     render(&record(|_| {}), Some(Color::WHITE));
@@ -77,9 +75,7 @@ fn without_clear_the_target_keeps_its_content() {
 #[test]
 fn srgb_target_is_rejected() {
     let gpu = backend();
-    let options = RendererOptions {
-        target_format: TextureFormat::Rgba8UnormSrgb,
-    };
+    let options = RendererOptions::new(TextureFormat::Rgba8UnormSrgb);
     let result = Renderer::new(gpu, options);
     assert!(matches!(result, Err(Error::SrgbTarget(_))));
 }
@@ -95,7 +91,7 @@ fn empty_offscreen_is_rejected() {
 fn pixel_aligned_rect_covers_exactly_its_pixels() {
     // Off-center on a non-square target, so a flipped axis cannot pass.
     let picture = record(|c| {
-        c.draw_rect(Rect::from_ltrb(10.0, 5.0, 40.0, 20.0), &Paint::fill(BLUE));
+        c.draw_rect(Rect::from_ltrb(10.0, 5.0, 40.0, 20.0), &Paint::solid(BLUE));
     });
     let image = Gpu::new().render(&picture, 100, 50, Color::WHITE);
     for y in 0..50 {
@@ -122,14 +118,9 @@ fn ten_thousand_rects_take_one_draw_call() {
         Color::WHITE,
     );
     let stats = gpu.renderer.stats();
-    let expected = FrameStats {
-        draw_calls: 1,
-        instances: 10_000,
-        passes: 1,
-        masks_rasterized: 0,
-        ..stats
-    };
-    assert_eq!(stats, expected);
+    let counts = (stats.draw_calls, stats.instances, stats.passes);
+    assert_eq!(counts, (1, 10_000, 1));
+    assert_eq!(stats.masks_rasterized, 0);
     // Every instance takes 52 bytes, and every color 96.
     let bytes = stats.uploaded_bytes;
     assert!((520_000..1_600_000).contains(&bytes), "{bytes} bytes");
@@ -141,7 +132,7 @@ fn oversized_pictures_are_an_error_and_the_renderer_survives() {
     let mut gpu = Gpu::new();
     let limit = gpu.backend.capabilities().max_storage_buffer_size;
     let count = limit / 48 + 1;
-    let paint = Paint::fill(BLUE);
+    let paint = Paint::solid(BLUE);
     let unit = Rect::from_ltrb(0.0, 0.0, 1.0, 1.0);
     let huge = record(|c| {
         for _ in 0..count {
@@ -229,7 +220,7 @@ fn scrolling_by_whole_pixels_reuses_masks() {
                 c.with_save(|c| {
                     let (x, y) = ((i % 5) as f32 * 40.3, (i / 5) as f32 * 40.7);
                     c.concat(Affine::translate(x, y));
-                    c.draw_path(path, &Paint::fill(BLUE).with_alpha(0.5));
+                    c.draw_path(path, &Paint::solid(BLUE).with_alpha(0.5));
                 });
             }
         });
@@ -263,7 +254,7 @@ fn scrolling_text_rasterizes_no_glyph_twice() {
             c.concat(Affine::translate(0.0, -scroll));
             for (i, line) in lines.iter().enumerate() {
                 let origin = Point::new(8.0, 20.0 * i as f32 + 16.0);
-                c.draw_glyphs(&line.run, origin, &Paint::fill(Color::BLACK));
+                c.draw_glyphs(&line.run, origin, &Paint::solid(Color::BLACK));
             }
         });
         gpu.render(&picture, 400, 1300, Color::WHITE);
@@ -289,7 +280,7 @@ fn composed_and_decomposed_vietnamese_look_the_same() {
             c.draw_glyphs(
                 &shaped.run,
                 Point::new(5.0, 35.0),
-                &Paint::fill(Color::BLACK),
+                &Paint::solid(Color::BLACK),
             );
         });
         gpu.render(&picture, 100, 50, Color::WHITE)
@@ -320,7 +311,7 @@ fn glyphs_stay_correct_while_the_atlas_reuses_pages() {
                     ..shaped.run.clone()
                 };
                 let origin = Point::new((i % 13) as f32 * 30.0, 90.0 + (i / 13) as f32 * 50.0);
-                c.draw_glyphs(&run, origin, &Paint::fill(BLUE).with_alpha(0.3));
+                c.draw_glyphs(&run, origin, &Paint::solid(BLUE).with_alpha(0.3));
             }
         });
         let actual = gpu.render(&picture, 400, 300, Color::WHITE);
@@ -342,7 +333,7 @@ fn masks_survive_a_growing_atlas() {
     let wide = square_path(2500.0);
     let picture = |fillers: &[Path], last: Option<&Path>| {
         record(|c| {
-            let paint = Paint::fill(BLUE).with_alpha(0.1);
+            let paint = Paint::solid(BLUE).with_alpha(0.1);
             for path in fillers {
                 c.draw_path(path, &paint);
             }
@@ -353,7 +344,7 @@ fn masks_survive_a_growing_atlas() {
                     c.draw_rect(Rect::from_ltrb(0.0, 0.0, 2500.0, 60.0), &paint);
                 });
             }
-            c.draw_path(&small, &Paint::fill(Color::BLACK));
+            c.draw_path(&small, &Paint::solid(Color::BLACK));
         })
     };
     let steps = [
@@ -381,7 +372,7 @@ fn atlas_neighbors_do_not_bleed() {
             c.with_save(|c| {
                 let (x, y) = ((i % 6) as f32 * 20.0, (i / 6) as f32 * 20.0);
                 c.concat(Affine::translate(x + 2.0, y + 2.0));
-                c.draw_path(path, &Paint::fill(Color::BLACK));
+                c.draw_path(path, &Paint::solid(Color::BLACK));
             });
         }
     });
@@ -409,7 +400,7 @@ fn a_failed_frame_does_not_leave_empty_masks_behind() {
         AlphaType::Premultiplied,
     );
     let bad = record(|c| {
-        c.draw_path(&path, &Paint::fill(BLUE));
+        c.draw_path(&path, &Paint::solid(BLUE));
         c.draw_rect(
             Rect::from_ltrb(0.0, 0.0, 50.0, 50.0),
             &Paint::new(Shader::image(too_wide.unwrap())),
@@ -419,7 +410,7 @@ fn a_failed_frame_does_not_leave_empty_masks_behind() {
     let result = gpu.renderer.render(&bad, target.texture(), None);
     assert!(matches!(result, Err(Error::InvalidSize { .. })));
 
-    let good = record(|c| c.draw_path(&path, &Paint::fill(BLUE)));
+    let good = record(|c| c.draw_path(&path, &Paint::solid(BLUE)));
     let image = gpu.render(&good, 100, 50, Color::WHITE);
     assert_eq!(image.pixel(10, 10), [0, 0, 255, 255]);
 }
@@ -459,7 +450,7 @@ fn frames_in_a_row_do_not_disturb_each_other() {
                 // Keeps the GPU busy for a while.
                 for _ in 0..200 {
                     let area = Rect::from_ltrb(0.0, 0.0, 1024.0, 1024.0);
-                    c.draw_rect(area, &Paint::fill(color(i)));
+                    c.draw_rect(area, &Paint::solid(color(i)));
                 }
             });
             let target = Offscreen::new(&gpu.backend, width, height).unwrap();
@@ -490,7 +481,7 @@ fn blurs_of_every_size_match_the_cpu() {
         let picture = record(|c| {
             let blur = LayerPaint::new().with_filter(Filter::Blur(sigma));
             c.with_layer(None, &blur, |c| {
-                let paint = Paint::fill(Color::BLACK);
+                let paint = Paint::solid(Color::BLACK);
                 for i in 0..12 {
                     let x = 7.0 + 13.0 * i as f32;
                     c.draw_rect(Rect::from_xywh(x, 5.0, 1.0, 40.0), &paint);

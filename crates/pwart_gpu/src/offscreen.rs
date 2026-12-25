@@ -13,6 +13,8 @@ pub struct Offscreen<B: Backend> {
 pub const OFFSCREEN_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
 impl<B: Backend> Offscreen<B> {
+    /// Has the format [`OFFSCREEN_FORMAT`]. Its content is undefined until something is
+    /// drawn.
     pub fn new(gpu: &B, width: u32, height: u32) -> Result<Self, Error> {
         Self::with_format(gpu, width, height, OFFSCREEN_FORMAT)
     }
@@ -41,6 +43,7 @@ impl<B: Backend> Offscreen<B> {
         })
     }
 
+    /// What to pass to [`Renderer::render`](crate::Renderer::render).
     pub fn texture(&self) -> &B::Texture {
         &self.texture
     }

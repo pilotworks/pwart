@@ -1,8 +1,8 @@
 //! Shows any text in the fonts of the system.
 
-use pwart::{Affine, Canvas, Color, GlyphRun, Paint, Picture, Point, Rect, text::ShapeOptions};
+use pwart::{Affine, Canvas, Color, GlyphRun, Paint, Picture, Point, text::ShapeOptions};
 use pwart_host::SystemFonts;
-use pwart_testing::scenes::{HEIGHT, WIDTH};
+use pwart_testing::scenes::WIDTH;
 
 const SIZE: f32 = 24.0;
 const MARGIN: f32 = 16.0;
@@ -42,10 +42,10 @@ impl Paragraph {
     }
 
     pub fn picture(&self, root: Affine) -> Picture {
-        let mut canvas = Canvas::new(Rect::from_ltrb(0.0, 0.0, WIDTH as f32, HEIGHT as f32));
+        let mut canvas = Canvas::new();
         canvas.concat(root);
         for (run, origin) in &self.runs {
-            canvas.draw_glyphs(run, *origin, &Paint::fill(Color::BLACK));
+            canvas.draw_glyphs(run, *origin, &Paint::solid(Color::BLACK));
         }
         canvas.finish()
     }

@@ -9,7 +9,7 @@ const FULL: Rect = Rect::from_ltrb(0.0, 0.0, 80.0, 80.0);
 const RED: Color = Color::new(1.0, 0.0, 0.0, 1.0);
 
 fn draw(clear: Option<Color>, f: impl FnOnce(&mut Canvas)) -> Pixmap {
-    let mut canvas = Canvas::new(FULL);
+    let mut canvas = Canvas::new();
     f(&mut canvas);
     pwart_raster::render(&canvas.finish(), SIZE as u32, SIZE as u32, clear)
 }
@@ -208,7 +208,7 @@ fn blurs_match_the_definition_and_are_centered() {
     for sigma in [0.5, 2.0, 7.0] {
         let image = draw(None, |c| {
             c.with_layer(None, &blur(sigma), |c| {
-                c.draw_path(&Path::from_rrect(&shape), &Paint::fill(Color::BLACK));
+                c.draw_path(&Path::from_rrect(&shape), &Paint::solid(Color::BLACK));
             });
         });
         for y in (0..SIZE).step_by(3) {
@@ -234,7 +234,7 @@ fn blurs_match_the_definition_and_are_centered() {
 fn blurred_edges_keep_their_color() {
     let image = draw(None, |c| {
         c.with_layer(None, &blur(4.0), |c| {
-            c.draw_rect(Rect::from_ltrb(20.0, 20.0, 60.0, 60.0), &Paint::fill(RED));
+            c.draw_rect(Rect::from_ltrb(20.0, 20.0, 60.0, 60.0), &Paint::solid(RED));
         });
     });
     for [r, g, b, a] in image.pixels() {
@@ -248,7 +248,7 @@ fn blurs_include_what_cannot_be_seen() {
     let whole = |c: &mut Canvas| {
         c.draw_rect(
             Rect::from_ltrb(-50.0, -50.0, 200.0, 200.0),
-            &Paint::fill(RED),
+            &Paint::solid(RED),
         )
     };
     let image = draw(None, |c| c.with_layer(None, &blur(5.0), whole));
@@ -272,7 +272,7 @@ fn drop_shadows_follow_the_shape_and_lie_behind_it() {
     let image = draw(None, |c| {
         c.concat(Affine::scale(2.0, 1.0));
         c.with_layer(None, &layer, |c| {
-            c.draw_rect(Rect::from_ltrb(5.0, 10.0, 15.0, 30.0), &Paint::fill(RED));
+            c.draw_rect(Rect::from_ltrb(5.0, 10.0, 15.0, 30.0), &Paint::solid(RED));
         });
     });
     // The offset is scaled like everything else: the shadow is at 30..50, 15..35.
@@ -288,7 +288,7 @@ fn color_filters_work_on_straight_colors() {
     let filtered = |filter: Filter, color: Color| {
         draw(None, |c| {
             c.with_layer(None, &LayerPaint::new().with_filter(filter), |c| {
-                c.draw_rect(FULL, &Paint::fill(color));
+                c.draw_rect(FULL, &Paint::solid(color));
             });
         })
         .pixel(5, 5)
@@ -311,7 +311,7 @@ fn filters_run_in_order() {
         let [first, second] = filters;
         let layer = LayerPaint::new().with_filter(first).with_filter(second);
         draw(None, |c| {
-            c.with_layer(None, &layer, |c| c.draw_rect(FULL, &Paint::fill(RED)));
+            c.with_layer(None, &layer, |c| c.draw_rect(FULL, &Paint::solid(RED)));
         })
         .pixel(5, 5)
     };
@@ -326,10 +326,10 @@ fn filters_run_in_order() {
 fn backdrop_filters_only_see_and_change_the_shape() {
     let shape = RRect::uniform(Rect::from_ltrb(20.0, 20.0, 60.0, 60.0), 0.0);
     let image = draw(Some(RED), |c| {
-        c.draw_rect(shape.rect, &Paint::fill(Color::WHITE));
+        c.draw_rect(shape.rect, &Paint::solid(Color::WHITE));
         c.draw_rect(
             Rect::from_ltrb(20.0, 20.0, 40.0, 60.0),
-            &Paint::fill(Color::BLACK),
+            &Paint::solid(Color::BLACK),
         );
         c.filter_backdrop(&shape, &[Filter::Blur(4.0)]);
     });
