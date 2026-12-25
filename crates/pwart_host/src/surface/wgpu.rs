@@ -21,7 +21,15 @@ impl Surface for WgpuSurface {
     type Backend = WgpuBackend;
     type Frame = wgpu::SurfaceTexture;
 
-    fn new(event_loop: &ActiveEventLoop, window: Arc<Window>) -> Result<Self, Box<dyn Error>> {
+    fn new(
+        event_loop: &ActiveEventLoop,
+        window: Arc<Window>,
+        is_wide: bool,
+    ) -> Result<Self, Box<dyn Error>> {
+        if is_wide {
+            // `wgpu` tells the system that such a window is linear.
+            return Err("wide color only works with another backend".into());
+        }
         let display = Box::new(event_loop.owned_display_handle());
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(display));

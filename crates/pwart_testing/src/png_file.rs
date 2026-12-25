@@ -1,4 +1,8 @@
-use std::{fs::File, io::BufWriter, path::Path};
+use std::{
+    fs::File,
+    io::{BufReader, BufWriter},
+    path::Path,
+};
 
 use pwart_core::Pixmap;
 
@@ -20,6 +24,20 @@ pub fn write_png(pixmap: &Pixmap, path: &Path) -> Result<(), png::EncodingError>
         .collect();
     writer.write_image_data(&data)?;
     writer.finish()
+}
+
+/// Reads a file from [`write_png`].
+pub fn read_png(path: &Path) -> Result<Pixmap, png::DecodingError> {
+    let file = BufReader::new(File::open(path)?);
+    let mut reader = png::Decoder::new(file).read_info()?;
+    let mut pixmap = Pixmap::new(reader.info().width, reader.info().height);
+    let mut data = vec![0; pixmap.pixels().len() * 4];
+    reader.next_frame(&mut data)?;
+    for (pixel, [r, g, b, a]) in pixmap.pixels_mut().iter_mut().zip(data.as_chunks().0) {
+        let premultiply = |v: u8| ((u32::from(v) * u32::from(*a) + 127) / 255) as u8;
+        *pixel = [premultiply(*r), premultiply(*g), premultiply(*b), *a];
+    }
+    Ok(pixmap)
 }
 
 fn unpremultiply([r, g, b, a]: [u8; 4]) -> [u8; 4] {

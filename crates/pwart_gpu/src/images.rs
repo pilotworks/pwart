@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use pwart_core::{Image, WeakImage};
-use pwart_hal::{Backend, Binding, Place, Resource, TextureDescriptor, TextureFormat};
+use pwart_hal::{Backend, Binding, OutOfMemory, Place, Resource, TextureDescriptor, TextureFormat};
 
 use crate::{
     Error,
@@ -44,14 +44,19 @@ struct Entry<B: Backend> {
 }
 
 impl<B: Backend> ImageCache<B> {
-    pub fn new(gpu: &B) -> Self {
+    pub fn new(gpu: &B) -> Result<Self, OutOfMemory> {
         let layout = gpu.create_bind_group_layout("image", &[Binding::Texture]);
-        let texture = create_texture(gpu, 1, 1);
-        Self {
+        let texture = create_texture(gpu, 1, 1)?;
+        Ok(Self {
             placeholder: create_texture_bind_group(gpu, &layout, &texture),
             layout,
             entries: HashMap::new(),
-        }
+        })
+    }
+
+    /// Images are uploaded again when they are needed.
+    pub fn clear(&mut self) {
+        self.entries.clear();
     }
 
     pub fn layout(&self) -> &B::BindGroupLayout {
@@ -73,7 +78,7 @@ impl<B: Backend> ImageCache<B> {
         if width > max || height > max {
             return Err(Error::InvalidSize { width, height, max });
         }
-        let texture = create_texture(gpu, width, height);
+        let texture = create_texture(gpu, width, height)?;
         let data = image.pixels().data();
         gpu.write_texture(&texture, Place::default(), width, height, data);
         let entry = Entry {
@@ -97,7 +102,7 @@ impl<B: Backend> ImageCache<B> {
     }
 }
 
-fn create_texture<B: Backend>(gpu: &B, width: u32, height: u32) -> B::Texture {
+fn create_texture<B: Backend>(gpu: &B, width: u32, height: u32) -> Result<B::Texture, OutOfMemory> {
     gpu.create_texture(&TextureDescriptor {
         label: "image",
         width,

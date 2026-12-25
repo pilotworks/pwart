@@ -7,14 +7,16 @@ mod timer;
 
 use std::{
     ops::Range,
+    pin::pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
 use pwart_hal::{
     Attribute, Backend, BackendError, Binding, Blend, BlendFactor, BufferUsage, Capabilities,
-    ComputePipelineDescriptor, Extent, Load, PipelineDescriptor, Place, RenderPass, Resource,
-    ShaderSource, Texture, TextureDescriptor, TextureFormat,
+    ComputePipelineDescriptor, Extent, Load, OutOfMemory, PipelineDescriptor, Place, RenderPass,
+    Resource, ShaderSource, Texture, TextureDescriptor, TextureFormat,
 };
 
 pub use context::{ContextError, WgpuContext};
@@ -49,6 +51,24 @@ impl WgpuBackend {
             queue,
             is_lost,
             timer: Arc::default(),
+        }
+    }
+
+    /// By default, `wgpu` ends the program when memory runs out.
+    fn if_memory_allows<T>(
+        &self,
+        create: impl FnOnce(&wgpu::Device) -> T,
+    ) -> Result<T, OutOfMemory> {
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let created = create(&self.device);
+        // Known at once, except in browsers. There, waiting is impossible.
+        let mut result = pin!(scope.pop());
+        match result
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(Some(_)) => Err(OutOfMemory),
+            Poll::Ready(None) | Poll::Pending => Ok(created),
         }
     }
 
@@ -165,18 +185,25 @@ impl Backend for WgpuBackend {
         (self.is_lost)()
     }
 
-    fn create_buffer(&self, label: &str, usage: BufferUsage, size: u64) -> wgpu::Buffer {
+    fn create_buffer(
+        &self,
+        label: &str,
+        usage: BufferUsage,
+        size: u64,
+    ) -> Result<wgpu::Buffer, OutOfMemory> {
         let usage = match usage {
             BufferUsage::Uniform => wgpu::BufferUsages::UNIFORM,
             BufferUsage::Storage => wgpu::BufferUsages::STORAGE,
             BufferUsage::Vertex => wgpu::BufferUsages::VERTEX,
             BufferUsage::Output => wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         };
-        self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size,
-            usage: usage | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        self.if_memory_allows(|device| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         })
     }
 
@@ -184,14 +211,17 @@ impl Backend for WgpuBackend {
         self.queue.write_buffer(buffer, 0, data);
     }
 
-    fn create_texture(&self, descriptor: &TextureDescriptor<'_>) -> WgpuTexture {
+    fn create_texture(
+        &self,
+        descriptor: &TextureDescriptor<'_>,
+    ) -> Result<WgpuTexture, OutOfMemory> {
         let mut usage = wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::COPY_SRC;
         if descriptor.is_target {
             usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
         }
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let descriptor_of_wgpu = wgpu::TextureDescriptor {
             label: Some(descriptor.label),
             size: wgpu::Extent3d {
                 width: descriptor.width,
@@ -205,7 +235,8 @@ impl Backend for WgpuBackend {
             usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
-        });
+        };
+        let texture = self.if_memory_allows(|device| device.create_texture(&descriptor_of_wgpu))?;
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             // The default for a single layer would not be an array.
             dimension: descriptor
@@ -213,7 +244,7 @@ impl Backend for WgpuBackend {
                 .map(|_| wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        WgpuTexture { texture, view }
+        Ok(WgpuTexture { texture, view })
     }
 
     fn write_texture(

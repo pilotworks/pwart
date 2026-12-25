@@ -50,6 +50,9 @@ pub struct PathTile {
     pub winding: i32,
 }
 
+/// What an edge in a tile costs on the GPU, compared to a step on the CPU. Roughly.
+const STEPS_PER_EDGE: usize = 32;
+
 /// Sorts a path into tiles that cover `region`. `None` if that takes too much work, or if
 /// a tile has too many edges.
 pub fn tile_path(
@@ -78,7 +81,10 @@ pub fn tile_path(
         None => path.fill_rule(),
         Some(_) => FillRule::NonZero,
     };
-    binner.finish(rule)
+    let tiled = binner.finish(rule)?;
+    // Every pixel of a tile looks at all of its edges.
+    limit.spend(STEPS_PER_EDGE * tiled.edges.len());
+    (!limit.is_spent()).then_some(tiled)
 }
 
 struct Binner {
@@ -107,6 +113,9 @@ impl Binner {
     /// Everything on the left of the tiles counts as one more column, and so on for the
     /// other sides. Edges there matter as well, because of the winding number.
     fn add(&mut self, a: [f64; 2], b: [f64; 2]) -> usize {
+        if !a.into_iter().chain(b).all(f64::is_finite) {
+            return 0;
+        }
         let tile = |p: [f64; 2]| {
             // Casts saturate.
             let column = ((p[0] / SIZE).floor() as i32).clamp(-1, self.columns);
@@ -132,7 +141,11 @@ impl Binner {
                     ((side[i] - a[i]) / (b[i] - a[i])).clamp(0.0, 1.0)
                 }
             });
-            let axis = usize::from(distance[1] < distance[0]);
+            let axis = match left {
+                [0, _] => 1,
+                [_, 0] => 0,
+                _ => usize::from(distance[1] < distance[0]),
+            };
             let other = 1 - axis;
             let mut q = [0.0; 2];
             q[axis] = side[axis];
@@ -235,6 +248,18 @@ mod tests {
     use pwart_testing::{Random, random_path};
 
     use super::*;
+
+    #[test]
+    fn edges_that_are_not_finite_are_left_out() {
+        let mut binner = Binner::new(64, 64);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(binner.add([bad, 3.0], [40.0, 60.0]), 0);
+            assert_eq!(binner.add([5.0, 3.0], [40.0, bad]), 0);
+        }
+        // Finite, but the differences are not.
+        binner.add([-f64::MAX, -f64::MAX], [f64::MAX, f64::MAX]);
+        assert!(binner.finish(FillRule::NonZero).is_some());
+    }
 
     fn tiled(path: &Path, region: PixelRect) -> Option<TiledPath> {
         let limit = WorkLimit::unlimited();

@@ -1,6 +1,6 @@
 use pwart_hal::{
-    Backend, Binding, BufferUsage, Load, PipelineDescriptor, RenderPass, Resource, ShaderSource,
-    TextureFormat,
+    Backend, Binding, BufferUsage, Load, OutOfMemory, PipelineDescriptor, RenderPass, Resource,
+    ShaderSource, TextureFormat,
 };
 
 use crate::{
@@ -29,16 +29,16 @@ pub(crate) struct FilterPipeline<B: Backend> {
 }
 
 impl<B: Backend> FilterPipeline<B> {
-    pub fn new(gpu: &B, image_layout: &B::BindGroupLayout) -> Self {
+    pub fn new(gpu: &B, image_layout: &B::BindGroupLayout) -> Result<Self, OutOfMemory> {
         let layout = gpu.create_bind_group_layout("filter", &[Binding::Uniform]);
         let shader = gpu.create_shader(&ShaderSource {
             label: "filter",
             wgsl: include_str!("shaders/filter.wgsl"),
         });
         let layouts = [&layout, image_layout, image_layout];
-        let params = GrowBuffer::new(gpu, "filters", BufferUsage::Uniform);
+        let params = GrowBuffer::new(gpu, "filters", BufferUsage::Uniform)?;
         let alignment = gpu.capabilities().uniform_alignment as usize;
-        Self {
+        Ok(Self {
             pipelines: FilterKind::ALL.map(|kind| {
                 gpu.create_pipeline(&PipelineDescriptor {
                     label: &format!("filter {kind:?}"),
@@ -63,7 +63,12 @@ impl<B: Backend> FilterPipeline<B> {
             image_layout: image_layout.clone(),
             params,
             stride: size_of::<GpuFilter>().next_multiple_of(alignment),
-        }
+        })
+    }
+
+    pub fn free_memory(&mut self, gpu: &B) {
+        self.params.shrink(gpu);
+        self.bind_group = create_bind_group(gpu, &self.layout, &self.params);
     }
 
     pub fn upload(&mut self, gpu: &B, passes: &[FilterPass]) -> Result<(), Error> {
@@ -90,7 +95,7 @@ impl<B: Backend> FilterPipeline<B> {
         passes: &[FilterPass],
         range: std::ops::Range<usize>,
         input: usize,
-    ) -> usize {
+    ) -> Result<usize, OutOfMemory> {
         let first = range.start;
         // Index into the pool, for each pass so far.
         let mut results: Vec<usize> = Vec::new();
@@ -98,7 +103,7 @@ impl<B: Backend> FilterPipeline<B> {
             let pass = &passes[index];
             let max = gpu.capabilities().max_texture_size;
             let size = texture_size(pass.size.0, pass.size.1, max);
-            let result = pool.acquire(gpu, &self.image_layout, FORMAT, size);
+            let result = pool.acquire(gpu, &self.image_layout, FORMAT, size)?;
             let slot = |source| match source {
                 FilterSource::Input => input,
                 FilterSource::Pass(i) => results[i - first],
@@ -123,7 +128,7 @@ impl<B: Backend> FilterPipeline<B> {
                 }
             }
         }
-        results.pop().unwrap_or(input)
+        Ok(results.pop().unwrap_or(input))
     }
 
     fn record(

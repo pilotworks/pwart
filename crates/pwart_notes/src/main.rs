@@ -90,7 +90,7 @@ impl<S: Surface> View<S> {
             .with_inner_size(LogicalSize::new(1000, 680));
         let window = Arc::new(event_loop.create_window(attributes)?);
         window.set_ime_allowed(true);
-        let surface = S::new(event_loop, window.clone())?;
+        let surface = S::new(event_loop, window.clone(), false)?;
         let options = RendererOptions {
             target_format: surface.format(),
         };

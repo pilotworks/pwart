@@ -1,4 +1,4 @@
-use pwart_hal::{Backend, Texture, TextureDescriptor, TextureFormat};
+use pwart_hal::{Backend, OutOfMemory, Texture, TextureDescriptor, TextureFormat};
 
 use crate::{images::create_texture_bind_group, plan::DEFAULT_LAYER_BYTES};
 
@@ -65,7 +65,7 @@ impl<B: Backend> LayerPool<B> {
         image_layout: &B::BindGroupLayout,
         format: TextureFormat,
         (width, height): (u32, u32),
-    ) -> usize {
+    ) -> Result<usize, OutOfMemory> {
         let free = self.textures.iter().position(|t| {
             let size = (t.texture.width(), t.texture.height());
             t.is_free && t.texture.format() == format && size == (width, height)
@@ -82,7 +82,9 @@ impl<B: Backend> LayerPool<B> {
             let smallest = fitting.min_by_key(|(_, t)| t.bytes());
             smallest.map(|(index, _)| index)
         });
-        let index = free.unwrap_or_else(|| {
+        let index = if let Some(index) = free {
+            index
+        } else {
             let max = gpu.capabilities().max_texture_size;
             let round = |v: u32| {
                 if is_scarce {
@@ -92,7 +94,7 @@ impl<B: Backend> LayerPool<B> {
                 }
             };
             let (width, height) = (round(width), round(height));
-            let texture = create_target(gpu, "layer", format, width, height);
+            let texture = create_target(gpu, "layer", format, width, height)?;
             self.textures.push(LayerTexture {
                 bind_group: create_texture_bind_group(gpu, image_layout, &texture),
                 texture,
@@ -100,10 +102,10 @@ impl<B: Backend> LayerPool<B> {
                 last_used: 0,
             });
             self.textures.len() - 1
-        });
+        };
         self.textures[index].is_free = false;
         self.textures[index].last_used = self.frame;
-        index
+        Ok(index)
     }
 
     pub fn get(&self, index: usize) -> &LayerTexture<B> {
@@ -122,6 +124,11 @@ impl<B: Backend> LayerPool<B> {
         self.textures
             .retain(|t| t.last_used + MAX_IDLE_FRAMES > frame);
         self.frame += 1;
+    }
+
+    /// Gives back the memory. Invalidates all indices.
+    pub fn clear(&mut self) {
+        self.textures.clear();
     }
 
     /// Of all textures, whether they are in use or not.
@@ -143,24 +150,35 @@ pub(crate) struct Backdrop<B: Backend> {
 }
 
 impl<B: Backend> Backdrop<B> {
-    pub fn new(gpu: &B, image_layout: &B::BindGroupLayout, format: TextureFormat) -> Self {
+    pub fn new(
+        gpu: &B,
+        image_layout: &B::BindGroupLayout,
+        format: TextureFormat,
+    ) -> Result<Self, OutOfMemory> {
         // Something to bind until it is needed.
-        let texture = create_target(gpu, "backdrop", format, 1, 1);
-        Self {
+        let texture = create_target(gpu, "backdrop", format, 1, 1)?;
+        Ok(Self {
             bind_group: create_texture_bind_group(gpu, image_layout, &texture),
             texture,
-        }
+        })
     }
 
     /// Makes room for targets of the given size.
-    pub fn reserve(&mut self, gpu: &B, image_layout: &B::BindGroupLayout, width: u32, height: u32) {
+    pub fn reserve(
+        &mut self,
+        gpu: &B,
+        image_layout: &B::BindGroupLayout,
+        width: u32,
+        height: u32,
+    ) -> Result<(), OutOfMemory> {
         let (old_width, old_height) = (self.texture.width(), self.texture.height());
         if old_width >= width && old_height >= height {
-            return;
+            return Ok(());
         }
         let (width, height) = (width.max(old_width), height.max(old_height));
-        self.texture = create_target(gpu, "backdrop", self.texture.format(), width, height);
+        self.texture = create_target(gpu, "backdrop", self.texture.format(), width, height)?;
         self.bind_group = create_texture_bind_group(gpu, image_layout, &self.texture);
+        Ok(())
     }
 }
 
@@ -170,7 +188,7 @@ pub(crate) fn create_target<B: Backend>(
     format: TextureFormat,
     width: u32,
     height: u32,
-) -> B::Texture {
+) -> Result<B::Texture, OutOfMemory> {
     gpu.create_texture(&TextureDescriptor {
         label,
         width,

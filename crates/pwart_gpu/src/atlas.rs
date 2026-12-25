@@ -1,6 +1,6 @@
 use std::hash::Hash;
 
-use pwart_hal::{Backend, Extent, Place, Texture, TextureDescriptor, TextureFormat};
+use pwart_hal::{Backend, Extent, OutOfMemory, Place, Texture, TextureDescriptor, TextureFormat};
 
 use crate::{
     compute::Job,
@@ -12,17 +12,26 @@ use crate::{
 pub(crate) struct Atlas<B: Backend> {
     label: &'static str,
     texture: B::Texture,
+    /// Something to bind while there is nothing in the atlas.
+    placeholder: B::Texture,
     generation: u64,
 }
 
 impl<B: Backend> Atlas<B> {
-    pub fn new(gpu: &B, label: &'static str, format: TextureFormat) -> Self {
-        Self {
+    pub fn new(gpu: &B, label: &'static str, format: TextureFormat) -> Result<Self, OutOfMemory> {
+        let placeholder = create_texture(gpu, label, format, 1, 1)?;
+        Ok(Self {
             label,
-            // Something to bind until the first slot is filled.
-            texture: create_texture(gpu, label, format, 1, 1),
+            texture: placeholder.clone(),
+            placeholder,
             generation: 0,
-        }
+        })
+    }
+
+    /// Gives back the memory. The slots have to be reset as well. Invalidates every bind
+    /// group.
+    pub fn clear(&mut self) {
+        self.texture = self.placeholder.clone();
     }
 
     pub fn texture(&self) -> &B::Texture {
@@ -33,10 +42,14 @@ impl<B: Backend> Atlas<B> {
     /// invalidates every bind group using it.
     ///
     /// Also returns the masks that still have to be computed.
-    pub fn sync<K: Eq + Hash>(&mut self, gpu: &B, slots: &mut SlotCache<K>) -> (bool, Vec<Job>) {
+    pub fn sync<K: Eq + Hash>(
+        &mut self,
+        gpu: &B,
+        slots: &mut SlotCache<K>,
+    ) -> Result<(bool, Vec<Job>), OutOfMemory> {
         let (size, pages) = (slots.page_size(), slots.page_count());
         if pages == 0 {
-            return (false, Vec::new());
+            return Ok((false, Vec::new()));
         }
         let is_current = self.generation == slots.generation;
         let (old_size, old_pages) = (self.texture.width(), self.texture.layers());
@@ -47,7 +60,7 @@ impl<B: Backend> Atlas<B> {
             old_size == size && old_pages == pages
         };
         if !is_right_size {
-            let texture = create_texture(gpu, self.label, self.texture.format(), size, pages);
+            let texture = create_texture(gpu, self.label, self.texture.format(), size, pages)?;
             if is_current {
                 let mut recorder = Recorder::new(gpu, 0);
                 let everything = Extent {
@@ -84,7 +97,7 @@ impl<B: Backend> Atlas<B> {
                 }),
             }
         }
-        (!is_right_size, jobs)
+        Ok((!is_right_size, jobs))
     }
 }
 
@@ -94,7 +107,7 @@ fn create_texture<B: Backend>(
     format: TextureFormat,
     size: u32,
     pages: u32,
-) -> B::Texture {
+) -> Result<B::Texture, OutOfMemory> {
     gpu.create_texture(&TextureDescriptor {
         label,
         width: size,

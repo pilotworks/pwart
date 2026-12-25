@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable, cast_slice};
 use pwart_hal::{
-    Attribute, Backend, Binding, Blend, BlendFactor, BufferUsage, Load, PipelineDescriptor,
-    RenderPass, Resource, ShaderSource, TextureDescriptor, TextureFormat,
+    Attribute, Backend, Binding, Blend, BlendFactor, BufferUsage, Load, OutOfMemory,
+    PipelineDescriptor, RenderPass, Resource, ShaderSource, TextureDescriptor, TextureFormat,
 };
 use pwart_raster::PixelRect;
 
@@ -41,7 +41,7 @@ pub(crate) struct Placement {
 }
 
 impl<B: Backend> TilePipeline<B> {
-    pub fn new(gpu: &B, format: TextureFormat) -> Self {
+    pub fn new(gpu: &B, format: TextureFormat) -> Result<Self, OutOfMemory> {
         let layout = gpu.create_bind_group_layout("tiles", &[Binding::TextureArray]);
         let shader = gpu.create_shader(&ShaderSource {
             label: "tiles",
@@ -60,15 +60,20 @@ impl<B: Backend> TilePipeline<B> {
                 target: BlendFactor::OneMinusSourceAlpha,
             }),
         });
-        Self {
+        Ok(Self {
             pipeline,
             layout,
-            instances: GrowBuffer::new(gpu, "tiles", BufferUsage::Vertex),
+            instances: GrowBuffer::new(gpu, "tiles", BufferUsage::Vertex)?,
             format,
-        }
+        })
     }
 
-    pub fn create_texture(&self, gpu: &B, size: u32, count: u32) -> TileTexture<B> {
+    pub fn create_texture(
+        &self,
+        gpu: &B,
+        size: u32,
+        count: u32,
+    ) -> Result<TileTexture<B>, OutOfMemory> {
         let texture = gpu.create_texture(&TextureDescriptor {
             label: "tiles",
             width: size,
@@ -76,15 +81,15 @@ impl<B: Backend> TilePipeline<B> {
             layers: Some(count),
             format: self.format,
             is_target: false,
-        });
-        TileTexture {
+        })?;
+        Ok(TileTexture {
             bind_group: gpu.create_bind_group(
                 "tiles",
                 &self.layout,
                 &[Resource::Texture(&texture)],
             ),
             texture,
-        }
+        })
     }
 
     /// What `draw` needs for the given tiles. Returns how many bytes were sent.

@@ -1,7 +1,7 @@
 // Tiles must look exactly like drawing directly. These tests need a GPU adapter.
 
 use pwart_core::{
-    Affine, BlendMode, Canvas, Color, Filter, LayerPaint, Op, Paint, Picture, Pixmap, Point, RRect,
+    Affine, BlendMode, Canvas, Color, Filter, LayerPaint, Matrix4, Op, Paint, Picture, Pixmap, Point, RRect,
     Rect,
 };
 use pwart_gpu::{
@@ -120,6 +120,34 @@ fn random_changes_are_never_missed() {
         }
     }
     assert!(compared > 20, "only {compared} pictures without glass");
+}
+
+/// Where something is in such a layer says little about where it is on screen.
+#[test]
+fn changes_inside_of_layers_in_space_are_drawn() {
+    let mut gpu = Gpu::new();
+    let mut cache = TileCache::new();
+    let size = (900, 700);
+    let turn = Matrix4::rotate_y(0.8).then(Matrix4::perspective(600.0));
+    let picture = |step: usize, turn: Matrix4| {
+        let mut canvas = Canvas::new(Rect::default());
+        canvas.concat(Affine::translate(550.0, 400.0));
+        let bounds = Rect::from_ltrb(-250.0, -200.0, 250.0, 200.0);
+        canvas.with_layer_3d(bounds, &turn, &LayerPaint::new(), |canvas| {
+            canvas.draw_rect(bounds, &Paint::fill(Color::WHITE));
+            let mark = Rect::from_xywh(-240.0 + 90.0 * step as f32, -150.0, 40.0, 60.0);
+            canvas.draw_rect(mark, &Paint::fill(Color::BLACK));
+        });
+        canvas.finish()
+    };
+    for step in 0..6 {
+        // The last one turns everything.
+        let turn = if step == 5 { Matrix4::rotate_x(0.5).then(turn) } else { turn };
+        let picture = picture(step, turn);
+        let tiled = gpu.tiled(&mut cache, &picture, size, (0, 0));
+        let direct = gpu.direct(&picture, size.0, size.1);
+        assert_images_match("tiles-3d", &direct, &tiled, Tolerance::EXACT);
+    }
 }
 
 #[test]

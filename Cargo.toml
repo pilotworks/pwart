@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 pwart = { path = "crates/pwart" }
 pwart_core = { path = "crates/pwart_core" }
+pwart_fuzz = { path = "crates/pwart_fuzz" }
 pwart_gpu = { path = "crates/pwart_gpu" }
 pwart_host = { path = "crates/pwart_host" }
 pwart_hal = { path = "crates/pwart_hal" }
@@ -28,10 +29,13 @@ harfrust = "0.16"
 naga = { version = "31.0.1", features = ["msl-out", "wgsl-in"] }
 objc2 = "0.6.5"
 objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-metal = "0.3.2"
 objc2-quartz-core = "0.3.2"
 png = "0.18"
+# Must be the version that `harfrust` uses. Only for types that it does not export.
+read-fonts = "0.47"
 pollster = "1.0"
 tiny-skia = "0.12"
 raw-window-metal = "1.1.0"
@@ -46,3 +50,9 @@ undocumented_unsafe_blocks = "warn"
 # and overflow checks stay on.
 [profile.dev]
 opt-level = 1
+
+# Fast, but with all the checks that find mistakes.
+[profile.fuzz]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true

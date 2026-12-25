@@ -5,8 +5,9 @@
 #![forbid(unsafe_code)]
 
 mod bitmap;
+mod color;
 mod face;
 mod shape;
 
-pub use face::{FontError, FontFace, FontMetrics};
+pub use face::{Axis, FontError, FontFace, FontMetrics};
 pub use shape::{Direction, ShapeOptions, ShapedText};

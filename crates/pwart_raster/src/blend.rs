@@ -11,16 +11,15 @@ type Rgb = [f64; 3];
 /// taken, and renderers would disagree. Must match `shape.wgsl`.
 const EPSILON: f64 = 1e-4;
 
-/// Blends one premultiplied color, covering part of the pixel, onto a pixel.
-pub(crate) fn blend(dst: &mut [u8; 4], src: [f64; 4], coverage: f64, mode: BlendMode) {
-    let backdrop = dst.map(|v| f64::from(v) / 255.0);
-    let result = if mode.fades_with_source() {
+/// Blends one premultiplied color, covering part of the pixel, onto a pixel. Returns what
+/// that becomes.
+pub(crate) fn blend(backdrop: [f64; 4], src: [f64; 4], coverage: f64, mode: BlendMode) -> [f64; 4] {
+    if mode.fades_with_source() {
         blended(src.map(|v| v * coverage), backdrop, mode)
     } else {
         let full = blended(src, backdrop, mode);
         [0, 1, 2, 3].map(|i| backdrop[i] + (full[i] - backdrop[i]) * coverage)
-    };
-    *dst = result.map(to_u8);
+    }
 }
 
 pub(crate) fn to_u8(v: f64) -> u8 {
@@ -35,7 +34,13 @@ fn blended(src: [f64; 4], backdrop: [f64; 4], mode: BlendMode) -> [f64; 4] {
         return [0, 1, 2, 3].map(|i| src[i] * f_a + backdrop[i] * f_b);
     }
     let straight = |c: [f64; 4]| -> Rgb {
-        let divide = |v: f64| if c[3] > 0.0 { (v / c[3]).min(1.0) } else { 0.0 };
+        let divide = |v: f64| {
+            if c[3] > 0.0 {
+                (v / c[3]).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
         [divide(c[0]), divide(c[1]), divide(c[2])]
     };
     let mixed = mix(straight(backdrop), straight(src), mode);

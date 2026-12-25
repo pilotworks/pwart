@@ -2,7 +2,7 @@
 
 pwart is a general-purpose, cross-platform 2D graphics library on the GPU, written in Rust and following Skia's architecture. A custom browser is its first user, but nothing browser-specific belongs in the library.
 
-**Status: M1 to M9 are written and pass on macOS, except for iOS and Android in M8; CI has never run. The renderer draws through backends: `wgpu` and Metal work, places for Vulkan, Direct3D 12 and OpenGL are reserved. `pwart_notes` is the first real program that uses it. Open: running on anything but macOS. M10 is next, in any order.** Update this line when a milestone is done.
+**Status: M1 to M10 are written and pass on macOS, except for iOS and Android in M8, and the C ABI and HDR images in M10; CI has never run. The renderer draws through backends: `wgpu` and Metal work, places for Vulkan, Direct3D 12 and OpenGL are reserved. `pwart_notes` is the first real program that uses it. Open: running on anything but macOS.** Update this line when a milestone is done.
 
 ## How to work here
 
@@ -33,6 +33,9 @@ cargo run --release -p pwart_viewer -- page                  # a long page to sc
 cargo run -p pwart_viewer -- card --backend wgpu             # or metal, the default on macOS
 cargo run -p pwart_notes                                     # a small real program
 cargo run --release -p pwart_bench -- metal                  # times on CPU and GPU; or wgpu
+cargo run -p pwart_viewer -- wide_color --wide                # wide color and HDR, only with Metal
+cargo run -p pwart_fuzz -- canvas 60                         # look for crashes; all targets without a name
+cargo run -p pwart_raster --example update_references        # after an intended change; look at the images
 cargo check -p pwart --target wasm32-unknown-unknown
 ```
 

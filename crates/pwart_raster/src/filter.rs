@@ -1,7 +1,7 @@
 //! Filters in device space, and their exact versions for the CPU renderer. The
 //! GPU renderer shares the first part, but takes shortcuts for large blurs.
 
-use pwart_core::{Affine, Filter, Rect};
+use pwart_core::{Affine, ColorRange, Filter, Rect};
 
 use crate::{mask::PixelRect, shade::mix};
 
@@ -27,11 +27,12 @@ pub enum DeviceFilter {
         /// Premultiplied.
         color: [f32; 4],
     },
-    ColorMatrix([f32; 20]),
+    /// With the limits of the result.
+    ColorMatrix([f32; 20], ColorRange),
 }
 
 impl DeviceFilter {
-    fn new(filter: &Filter, transform: Affine) -> Option<Self> {
+    fn new(filter: &Filter, transform: Affine, range: ColorRange) -> Option<Self> {
         let Affine { a, b, c, d, .. } = transform;
         // Under a rotation combined with a non-uniform scale, a blur would have to
         // be slanted. This keeps its width and height, but not the slant.
@@ -52,10 +53,10 @@ impl DeviceFilter {
                 Self::Shadow {
                     sigma: sigma(shadow.blur_sigma),
                     offset,
-                    color: shadow.color.premultiplied(),
+                    color: shadow.color.premultiplied_in(range),
                 }
             }
-            Filter::ColorMatrix(matrix) => Self::ColorMatrix(*matrix),
+            Filter::ColorMatrix(matrix) => Self::ColorMatrix(*matrix, range),
             other => unimplemented!("{other:?}"),
         })
     }
@@ -104,21 +105,25 @@ impl DeviceFilter {
                     r.bottom.max(shadow.bottom),
                 )
             }
-            Self::ColorMatrix(_) => r,
+            Self::ColorMatrix(..) => r,
         }
     }
 
     /// Whether pixels that were transparent can become visible, everywhere.
     pub fn fills_transparent(&self) -> bool {
-        matches!(self, Self::ColorMatrix(m) if m[19] > 0.0)
+        matches!(self, Self::ColorMatrix(m, _) if m[19] > 0.0)
     }
 }
 
 /// Leaves out what cannot be used with this transform.
-pub fn device_filters(filters: &[Filter], transform: Affine) -> Vec<DeviceFilter> {
+pub fn device_filters(
+    filters: &[Filter],
+    transform: Affine,
+    range: ColorRange,
+) -> Vec<DeviceFilter> {
     let filters = filters.iter();
     filters
-        .filter_map(|f| DeviceFilter::new(f, transform))
+        .filter_map(|f| DeviceFilter::new(f, transform, range))
         .collect()
 }
 
@@ -270,9 +275,9 @@ impl Colors {
                     [0, 1, 2, 3].map(|i| source[i] + color[i] * shadow * (1.0 - source[3]))
                 })
             }
-            DeviceFilter::ColorMatrix(matrix) => {
-                Self::generate(region, |x, y| apply_matrix(matrix, self.get(x, y, edge)))
-            }
+            DeviceFilter::ColorMatrix(matrix, range) => Self::generate(region, |x, y| {
+                apply_matrix(matrix, *range, self.get(x, y, edge))
+            }),
         }
     }
 
@@ -331,8 +336,9 @@ fn kernel(sigma: f64) -> Vec<f64> {
     (-radius..=radius).map(|i| weight(i) / sum).collect()
 }
 
-fn apply_matrix(matrix: &[f32; 20], [r, g, b, a]: [f64; 4]) -> [f64; 4] {
-    let straight = |v: f64| if a > 0.0 { (v / a).min(1.0) } else { 0.0 };
+fn apply_matrix(matrix: &[f32; 20], range: ColorRange, [r, g, b, a]: [f64; 4]) -> [f64; 4] {
+    let (min, max) = (f64::from(range.min()), f64::from(range.max()));
+    let straight = |v: f64| if a > 0.0 { (v / a).min(max) } else { 0.0 };
     let input = [straight(r), straight(g), straight(b), a, 1.0];
     let output = [0, 1, 2, 3].map(|row| {
         let factors = &matrix[row * 5..row * 5 + 5];
@@ -341,7 +347,11 @@ fn apply_matrix(matrix: &[f32; 20], [r, g, b, a]: [f64; 4]) -> [f64; 4] {
             .zip(input)
             .map(|(m, v)| f64::from(*m) * v)
             .sum();
-        sum.clamp(0.0, 1.0)
+        if row == 3 {
+            sum.clamp(0.0, 1.0)
+        } else {
+            sum.clamp(min, max)
+        }
     });
     let alpha = output[3];
     [

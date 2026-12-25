@@ -1,7 +1,8 @@
 use bytemuck::{Pod, Zeroable, cast_slice};
 use pwart_core::FillRule;
 use pwart_hal::{
-    Backend, Binding, BufferUsage, ComputePipelineDescriptor, Place, Resource, ShaderSource,
+    Backend, Binding, BufferUsage, ComputePipelineDescriptor, OutOfMemory, Place, Resource,
+    ShaderSource,
 };
 use pwart_raster::{TILE_SIZE, TiledPath};
 
@@ -56,7 +57,7 @@ pub(crate) struct CoveragePipeline<B: Backend> {
 }
 
 impl<B: Backend> CoveragePipeline<B> {
-    pub fn new(gpu: &B) -> Self {
+    pub fn new(gpu: &B) -> Result<Self, OutOfMemory> {
         let bindings = [Binding::Storage, Binding::Storage, Binding::Output];
         let layout = gpu.create_bind_group_layout("coverage", &bindings);
         let shader = gpu.create_shader(&ShaderSource {
@@ -69,17 +70,26 @@ impl<B: Backend> CoveragePipeline<B> {
             entry: "cs_coverage",
             layout: &layout,
         });
-        let tiles = GrowBuffer::new(gpu, "path tiles", BufferUsage::Storage);
-        let edges = GrowBuffer::new(gpu, "path edges", BufferUsage::Storage);
-        let output = GrowBuffer::new(gpu, "path coverages", BufferUsage::Output);
-        Self {
+        let tiles = GrowBuffer::new(gpu, "path tiles", BufferUsage::Storage)?;
+        let edges = GrowBuffer::new(gpu, "path edges", BufferUsage::Storage)?;
+        let output = GrowBuffer::new(gpu, "path coverages", BufferUsage::Output)?;
+        Ok(Self {
             bind_group: bind_group(gpu, &layout, [&tiles, &edges, &output]),
             pipeline,
             layout,
             tiles,
             edges,
             output,
+        })
+    }
+
+    pub fn free_memory(&mut self, gpu: &B) {
+        let buffers = [&mut self.tiles, &mut self.edges, &mut self.output];
+        for buffer in buffers {
+            buffer.shrink(gpu);
         }
+        let buffers = [&self.tiles, &self.edges, &self.output];
+        self.bind_group = bind_group(gpu, &self.layout, buffers);
     }
 
     /// Computes all masks and puts them into the atlas. Returns the number of bytes sent

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use crate::{Affine, Filter, GlyphRun, LayerPaint, Paint, Path, Point, RRect, Rect, Stroke};
+use crate::{
+    Affine, Filter, GlyphRun, LayerPaint, Matrix4, Paint, Path, Point, RRect, Rect, Stroke,
+};
 
 /// Index into [`Picture::paints`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +32,10 @@ pub struct LayerId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FiltersId(pub u32);
 
+/// Index into [`Picture::matrices`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatrixId(pub u32);
+
 /// One recorded command. Shapes that are drawn are finite and not empty.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -45,7 +51,15 @@ pub enum Op {
         bounds: Option<Rect>,
         paint: LayerId,
     },
-    /// Ends a `Save` or a `SaveLayer`.
+    /// Like `SaveLayer`, but the finished layer is turned in space before it is put down.
+    /// What is drawn in it stays flat.
+    SaveLayer3d {
+        /// Finite and not empty. Content outside is cut off.
+        bounds: Rect,
+        matrix: MatrixId,
+        paint: LayerId,
+    },
+    /// Ends a `Save`, a `SaveLayer` or a `SaveLayer3d`.
     Restore,
     /// Applied inside the current transform.
     Concat(Affine),
@@ -115,6 +129,7 @@ pub(crate) struct Inner {
     pub glyph_runs: Vec<GlyphRun>,
     pub strokes: Vec<Stroke>,
     pub layers: Vec<LayerPaint>,
+    pub matrices: Vec<Matrix4>,
     pub filters: Vec<Vec<Filter>>,
 }
 
@@ -135,7 +150,7 @@ impl Picture {
         self.inner.cull_rect
     }
 
-    /// Commands in drawing order. Every `Save` and `SaveLayer` has a matching
+    /// Commands in drawing order. Every `Save` and every layer has a matching
     /// `Restore`.
     pub fn ops(&self) -> &[Op] {
         &self.inner.ops
@@ -151,6 +166,11 @@ impl Picture {
     /// All filters are usable, and alpha is in `0..=1`.
     pub fn layers(&self) -> &[LayerPaint] {
         &self.inner.layers
+    }
+
+    /// Of layers in space. Not checked for anything.
+    pub fn matrices(&self) -> &[Matrix4] {
+        &self.inner.matrices
     }
 
     /// Usable filters for backdrops, at least one each.

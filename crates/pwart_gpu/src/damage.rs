@@ -9,8 +9,10 @@
 
 use std::sync::Arc;
 
-use pwart_core::{Affine, GlyphRun, Op, PaintId, Path, PathId, Picture, RRectId, Rect, StrokeId};
-use pwart_raster::{DeviceFilter, device_filters};
+use pwart_core::{
+    Affine, ColorRange, GlyphRun, Op, PaintId, Path, PathId, Picture, RRectId, Rect, StrokeId,
+};
+use pwart_raster::{DeviceFilter, PlacedLayer, device_filters};
 
 use crate::{
     bounds::{Placement, RunBounds, op_bounds},
@@ -58,6 +60,8 @@ struct LayerNode {
     /// Where the layer begins. Has the state outside of it.
     item: Item,
     filters: Vec<DeviceFilter>,
+    /// Set if the layer is turned in space: where it is then.
+    placed: Option<Rect>,
     /// Pixels that the clips around the layer let through, and those around all
     /// layers up to `next`.
     visible: Rect,
@@ -116,7 +120,11 @@ impl Items {
                 Op::Save => saved.push((state, false)),
                 Op::SaveLayer { bounds, paint } => {
                     let paint = &picture.layers()[paint.0 as usize];
-                    let filters = device_filters(&paint.filters, state.placement.transform);
+                    let filters = device_filters(
+                        &paint.filters,
+                        state.placement.transform,
+                        ColorRange::Standard,
+                    );
                     // Some layers change pixels where they are empty.
                     let changes_everything = !paint.blend.ignores_transparent_source()
                         || filters.iter().any(DeviceFilter::fills_transparent);
@@ -139,7 +147,7 @@ impl Items {
                     this.items.push(item);
                     let (visible, next) = match this.layers.get(state.layer as usize) {
                         // Goes through both at once.
-                        Some(outer) if outer.filters.is_empty() => {
+                        Some(outer) if outer.filters.is_empty() && outer.placed.is_none() => {
                             (state.clip_bounds.intersection(outer.visible), outer.next)
                         }
                         _ => (state.clip_bounds, state.layer),
@@ -147,6 +155,7 @@ impl Items {
                     this.layers.push(LayerNode {
                         item,
                         filters,
+                        placed: None,
                         visible,
                         next,
                     });
@@ -159,6 +168,54 @@ impl Items {
                             .map_rect_bounds(bounds)
                             .round_out()
                     });
+                }
+                Op::SaveLayer3d {
+                    bounds,
+                    matrix,
+                    paint,
+                } => {
+                    let paint = &picture.layers()[paint.0 as usize];
+                    let matrix = &picture.matrices()[matrix.0 as usize];
+                    let transform = state.placement.transform;
+                    let filters =
+                        |to_layer| device_filters(&paint.filters, to_layer, ColorRange::Standard);
+                    let placed = PlacedLayer::new(bounds, matrix, transform, filters, u32::MAX);
+                    let (to_layer, content, area) = match &placed {
+                        Some((p, _)) => (p.to_layer, device_rect(p.content), p.bounds_device),
+                        None => (transform, Rect::default(), Rect::default()),
+                    };
+                    let item = Item {
+                        op: index,
+                        transform,
+                        clip: state.clip,
+                        layer: state.layer,
+                        // Some layers change pixels where they are empty.
+                        bounds: if !paint.blend.ignores_transparent_source()
+                            || placed.is_some_and(|(_, filters)| {
+                                filters.iter().any(DeviceFilter::fills_transparent)
+                            }) {
+                            this.outside(state.layer, area.intersection(state.clip_bounds))
+                        } else {
+                            Rect::default()
+                        },
+                    };
+                    saved.push((state, true));
+                    open.push(OpenLayer {
+                        item: this.items.len(),
+                        bounds: item.bounds,
+                    });
+                    this.items.push(item);
+                    this.layers.push(LayerNode {
+                        item,
+                        filters: Vec::new(),
+                        placed: Some(area),
+                        visible: state.clip_bounds,
+                        next: state.layer,
+                    });
+                    state.placement = Placement::new(to_layer);
+                    state.layer = (this.layers.len() - 1) as u32;
+                    state.clip = NONE;
+                    state.clip_bounds = content;
                 }
                 Op::Restore => {
                     let Some((previous, ends_layer)) = saved.pop() else {
@@ -222,6 +279,12 @@ impl Items {
             }
             if step == MAX_FILTERS {
                 return EVERYWHERE;
+            }
+            if let Some(placed) = node.placed {
+                // Where exactly does not matter much: such layers are small or move anyway.
+                area = placed.intersection(node.visible);
+                layer = node.next;
+                continue;
             }
             let mut pixels = pixel_rect(area);
             for filter in &node.filters {
@@ -444,6 +507,22 @@ impl Comparison<'_> {
                     paint: y,
                 },
             ) => a == b && p.layers()[x.0 as usize] == q.layers()[y.0 as usize],
+            (
+                Op::SaveLayer3d {
+                    bounds: a,
+                    matrix: m,
+                    paint: x,
+                },
+                Op::SaveLayer3d {
+                    bounds: b,
+                    matrix: n,
+                    paint: y,
+                },
+            ) => {
+                a == b
+                    && p.matrices()[m.0 as usize] == q.matrices()[n.0 as usize]
+                    && p.layers()[x.0 as usize] == q.layers()[y.0 as usize]
+            }
             (Op::DrawRect { rect: a, paint: x }, Op::DrawRect { rect: b, paint: y }) => {
                 a == b && paint(x, y)
             }

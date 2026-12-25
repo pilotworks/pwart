@@ -103,6 +103,25 @@ Shrinking a photo of 12 million pixels went from 30, 17 and 10 ms to 22, 9 and 5
 
 A key press in a note of 20,000 characters takes 3.7 ms in `pwart_notes`, for the layout, both scroll areas and the glass (`--typing-test`).
 
+## Programs and layers in space
+
+Apple M1 Pro (Metal), 25 December 2026, 3000 x 2000 pixels, the commit that adds this section, while other programs were busy. GPU time to cover everything once, the best of three.
+
+| Paint | ms | ns per pixel |
+|---|--:|--:|
+| Solid color | 0.51 | 0.08 |
+| Program with 3 instructions | 7.58 | 1.26 |
+| Program with 12 instructions | 9.55 | 1.59 |
+| Program with 22 instructions | 13.13 | 2.19 |
+| Program with 57 instructions | 29.76 | 4.96 |
+| Layer in space, with a solid color in it | 1.21 | 0.20 |
+
+A program costs about as much as 15 solid colors before its first instruction, and one more for each. A whole screen is possible, but only for a few of them.
+
+Creating a renderer takes 6 ms, with twice as many pipelines as before.
+
+Everything else is about as fast as before M10. All pictures of `pwart_bench` were compared with the version before it, and those that differed ten more times in turns. The fastest times then were within 2%, except for `tiles: long page, all new` with 9.1 instead of 8.1 ms. The machine was too busy to tell whether that one is real.
+
 ## Still slow
 
 - 32 clips inside of each other. A mask would be faster, but no real page with that many is known, see [D12](decisions.md#d12-nested-clips-form-a-chain-in-the-shader).

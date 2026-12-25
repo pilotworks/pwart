@@ -1,6 +1,8 @@
 use std::f64::consts::TAU;
 
-use pwart_core::{Affine, Image, Paint, Rect, Sampling, Shader, Stop, TileMode};
+use pwart_core::{
+    Affine, ColorRange, ColorSpace, Image, Paint, Rect, Sampling, Shader, Stop, TileMode,
+};
 
 /// Added before choosing the nearest texel. Shrinking by a whole factor puts
 /// pixel centers exactly between two texels, where rounding noise would
@@ -10,10 +12,10 @@ const NEAREST_BIAS: f64 = 1.0 / 1024.0;
 const TRANSPARENT: [f64; 4] = [0.0; 4];
 
 /// Premultiplied color of `paint` at a point in local space.
-pub(crate) fn color_at(paint: &Paint, [x, y]: [f64; 2]) -> [f64; 4] {
+pub(crate) fn color_at(paint: &Paint, [x, y]: [f64; 2], range: ColorRange) -> [f64; 4] {
     let from = |center: pwart_core::Point| [x - f64::from(center.x), y - f64::from(center.y)];
     let color = match &paint.shader {
-        Shader::Solid(color) => color.premultiplied().map(f64::from),
+        Shader::Solid(color) => color.premultiplied_in(range).map(f64::from),
         Shader::LinearGradient {
             start,
             end,
@@ -24,7 +26,12 @@ pub(crate) fn color_at(paint: &Paint, [x, y]: [f64; 2]) -> [f64; 4] {
             let dx = f64::from(end.x) - f64::from(start.x);
             let dy = f64::from(end.y) - f64::from(start.y);
             // Projection onto the line from start to end.
-            gradient((px * dx + py * dy) / (dx * dx + dy * dy), stops, *tile)
+            gradient(
+                (px * dx + py * dy) / (dx * dx + dy * dy),
+                stops,
+                *tile,
+                range,
+            )
         }
         Shader::RadialGradient {
             center,
@@ -34,7 +41,28 @@ pub(crate) fn color_at(paint: &Paint, [x, y]: [f64; 2]) -> [f64; 4] {
         } => {
             let [px, py] = from(*center);
             let t = (px / f64::from(radius.x)).hypot(py / f64::from(radius.y));
-            gradient(t, stops, *tile)
+            gradient(t, stops, *tile, range)
+        }
+        Shader::TwoCircleGradient {
+            start_center,
+            start_radius,
+            end_center,
+            end_radius,
+            stops,
+            tile,
+        } => {
+            let end = [end_center.x - start_center.x, end_center.y - start_center.y];
+            let start_radius = f64::from(*start_radius);
+            let growth = f64::from(*end_radius) - start_radius;
+            match last_circle(
+                from(*start_center),
+                end.map(f64::from),
+                start_radius,
+                growth,
+            ) {
+                Some(t) => gradient(t, stops, *tile, range),
+                None => TRANSPARENT,
+            }
         }
         Shader::ConicGradient {
             center,
@@ -43,7 +71,7 @@ pub(crate) fn color_at(paint: &Paint, [x, y]: [f64; 2]) -> [f64; 4] {
         } => {
             let [px, py] = from(*center);
             let turns = (py.atan2(px) - f64::from(*start_angle)) / TAU;
-            gradient(turns - turns.floor(), stops, TileMode::Clamp)
+            gradient(turns - turns.floor(), stops, TileMode::Clamp, range)
         }
         Shader::Image {
             image,
@@ -58,13 +86,59 @@ pub(crate) fn color_at(paint: &Paint, [x, y]: [f64; 2]) -> [f64; 4] {
             to_image([x, y], *transform),
             [*tile_x, *tile_y],
             *sampling,
+            range,
         ),
+        Shader::Program {
+            program,
+            params,
+            image,
+        } => {
+            let texture = |p: [f32; 2]| {
+                let Some(image) = image else {
+                    return [0.0; 4];
+                };
+                let all = Rect::from_ltrb(0.0, 0.0, image.width() as f32, image.height() as f32);
+                let tile = [TileMode::Clamp; 2];
+                let color = sample(image, all, p.map(f64::from), tile, Sampling::Linear, range);
+                let [r, g, b, a] = color.map(|v| v as f32);
+                if a > 0.0 {
+                    [r / a, g / a, b / a, a]
+                } else {
+                    [0.0; 4]
+                }
+            };
+            let values = program.values(params);
+            let [r, g, b, a] = program
+                .color_at(&values, [x as f32, y as f32], texture)
+                .map(f64::from);
+            [r * a, g * a, b * a, a]
+        }
         other => unimplemented!("{other:?}"),
     };
     color.map(|v| v * f64::from(paint.alpha))
 }
 
-fn gradient(t: f64, stops: &[Stop], tile: TileMode) -> [f64; 4] {
+/// The largest `t` for which `p` lies on the circle around `t * center` with the radius
+/// `start + t * growth`, if that is not negative.
+///
+/// This is a quadratic equation, `a * t * t - 2 * b * t + c = 0`.
+fn last_circle(p: [f64; 2], center: [f64; 2], start: f64, growth: f64) -> Option<f64> {
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
+    let a = dot(center, center) - growth * growth;
+    let b = dot(p, center) + start * growth;
+    let c = dot(p, p) - start * start;
+    let is_real = |t: &f64| start + t * growth >= 0.0;
+    // One circle touches the other from inside, so the equation is linear.
+    if a.abs() < 1e-6 * (dot(center, center) + growth * growth) {
+        return Some(c / (2.0 * b)).filter(|t| t.is_finite() && is_real(t));
+    }
+    let root = (b * b - a * c).sqrt();
+    let (t0, t1) = ((b + root) / a, (b - root) / a);
+    // Without a solution, both are NaN.
+    [t0.max(t1), t0.min(t1)].into_iter().find(|t| is_real(t))
+}
+
+fn gradient(t: f64, stops: &[Stop], tile: TileMode, range: ColorRange) -> [f64; 4] {
     let t = match tile {
         TileMode::Clamp => t,
         TileMode::Repeat => t - t.floor(),
@@ -75,7 +149,7 @@ fn gradient(t: f64, stops: &[Stop], tile: TileMode) -> [f64; 4] {
         TileMode::Decal if !(0.0..=1.0).contains(&t) => return TRANSPARENT,
         TileMode::Decal => t,
     };
-    let color = |stop: &Stop| stop.color.premultiplied().map(f64::from);
+    let color = |stop: &Stop| stop.color.premultiplied_in(range).map(f64::from);
     // The first stop after `t`. Stops sharing an offset make a hard edge, and
     // the last of them wins.
     let next = stops.partition_point(|stop| f64::from(stop.offset) <= t);
@@ -105,6 +179,7 @@ fn sample(
     [x, y]: [f64; 2],
     tile: [TileMode; 2],
     sampling: Sampling,
+    range: ColorRange,
 ) -> [f64; 4] {
     let texel = |x: f64, y: f64| {
         let column = tile_index(x as i64, source.left as i64, source.right as i64, tile[0]);
@@ -114,7 +189,7 @@ fn sample(
             _ => TRANSPARENT,
         }
     };
-    match sampling {
+    let [r, g, b, a] = match sampling {
         Sampling::Nearest => texel((x + NEAREST_BIAS).floor(), (y + NEAREST_BIAS).floor()),
         Sampling::Linear => {
             // Texel centers are at half coordinates.
@@ -128,7 +203,16 @@ fn sample(
             );
             mix(upper, lower, y - top)
         }
+    };
+    if image.color_space() == ColorSpace::Srgb || a == 0.0 {
+        return [r, g, b, a];
     }
+    let straight = [r, g, b].map(|v| (v / a) as f32);
+    let [r, g, b] = image
+        .color_space()
+        .to_srgb(straight)
+        .map(|v| f64::from(range.limit(v)) * a);
+    [r, g, b, a]
 }
 
 /// Moves a texel index into `start..end`. `None` is transparent.

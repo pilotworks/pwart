@@ -6,7 +6,7 @@ This document describes the target design. See [parity](parity.md) for what actu
 
 | Crate | Responsibility | Internal dependencies |
 |---|---|---|
-| `pwart_core` | Geometry, color, `Path`, `Paint`, `Image`, `Font`, `GlyphRun`, `GlyphSource`, `Canvas`, `Picture` | none |
+| `pwart_core` | Geometry, color, `Path` and combining them, `Program`, `Paint`, `Image`, `Font`, `GlyphRun`, `GlyphSource`, `Canvas`, `Picture` | none |
 | `pwart_raster` | Flattening, fill, stroke, coverage masks, CPU renderer. The GPU renderer uses its masks and glyph placement too | `core` |
 | `pwart_text` | Font reading, shaping, glyph outlines, emoji bitmaps | `core` |
 | `pwart_gpu` | Pass splitting, batching, atlas, shaders. Works with any backend | `core`, `raster`, `hal` |
@@ -15,7 +15,8 @@ This document describes the target design. See [parity](parity.md) for what actu
 | `pwart_metal` | Backend that calls Metal | `hal` |
 | `pwart_vulkan`, `pwart_d3d12`, `pwart_gl` | Reserved for more backends, no code yet | none |
 | `pwart` | Gathers the public API | all of the above |
-| `pwart_testing` | Scenes, a long page, fonts, random pictures, image comparison, not published | `core`, `text` |
+| `pwart_testing` | Scenes and their reference images, a long page, fonts, random pictures, image comparison, a backend that checks commands, not published | `core`, `text`, `hal` |
+| `pwart_fuzz` | Looks for input that causes trouble, not published | all libraries, `testing` |
 | `pwart_notes` | A small program for notes, to use the API like any other host, not published | `pwart`, `host` |
 | `pwart_host` | Windows and system fonts for the programs here, not published | `pwart` |
 | `pwart_bench` | Measures frames on the CPU and the GPU, not published | `pwart`, `testing` |
@@ -24,6 +25,8 @@ This document describes the target design. See [parity](parity.md) for what actu
 Dependencies go one way only. `pwart_core` does not know the GPU exists, so the browser can build and test display lists without one. `pwart_gpu` does not know which graphics APIs exist, see [Backends](#backends).
 
 Renderers do not know about font files. `pwart_core` defines the trait `GlyphSource`: give me the outline of this glyph, or an image of it at about this size. `Font` is a handle to such a source, so `Picture` can hold glyph runs without `core` depending on `pwart_text`, and hosts can plug in their own glyphs.
+
+Glyphs in several colors are `Picture`s of their own, which `Canvas` copies into the one being recorded. See [D28](decisions.md#d28-color-glyphs-are-pictures).
 
 Outlines are plain `Path`s. Turning them into pixels is the job of `pwart_raster`, so text and paths share one rasterizer and one cache.
 
@@ -74,7 +77,7 @@ Each basic shape is one instance of a quad. Instances stay small and point into 
 instance:   rect, device clip rect, ids of: transform, paint, clip, outer rrect, inner rrect
 transforms: [Affine + its inverse + local units per device pixel]
 paints:     [color | gradient | image, reduced to a matrix into a canonical space]
-stops:      [color + offset]
+stops:      [color + offset], and the instructions and numbers of programs
 rrects:     [rect + 4 elliptical radii], used by shapes and by clips
 clips:      [rrect or mask id + device-to-local transform + id of the parent clip]
 masks:      [device rect + position in the atlas]
@@ -97,7 +100,7 @@ Keep the number of pipelines small and fixed:
 | `filter` | The passes that filters are made of: blur, shrink, enlarge, shadow, color matrix | yes |
 | `tiles` | Finished tiles, all in one draw call | yes |
 
-`shape` has seven variants: one for each blend mode that hardware can do, and one for all the others. All of them are created when the renderer is initialized, to avoid stutter from compiling shaders mid-run. Why `shape` handles all paints is in [D11](decisions.md#d11-one-shader-for-every-shape-and-paint).
+`shape` has 14 variants. Seven are for blending: one for each mode that hardware can do, and one for all the others. Each of them exists twice, because rare kinds of paints have their own shader: programs, layers in space, gradients between two circles, and images that are converted from another color space. See [D30](decisions.md#d30-interpret-programs-instead-of-compiling-them). All of them are created when the renderer is initialized, to avoid stutter from compiling shaders mid-run. Why `shape` handles all paints is in [D11](decisions.md#d11-one-shader-for-every-shape-and-paint).
 
 ## Backends
 
@@ -211,7 +214,7 @@ string + font ──shaping──> glyph ids + positions ──> outline ──>
 - Under rotation or skew, the transformed outline is rasterized; masks are never rotated.
 - Grayscale antialiasing, no hinting, no LCD subpixel rendering.
 
-**Emoji** come as bitmaps in a few sizes (`sbix`, `CBDT`). `pwart_text` takes the smallest one that is large enough and halves it until it is less than twice the size on screen, because bilinear filtering alone would skip pixels. The result is drawn like any image. COLR fonts are not supported yet.
+**Emoji** come as bitmaps in a few sizes (`sbix`, `CBDT`). `pwart_text` takes the smallest one that is large enough and halves it until it is less than twice the size on screen, because bilinear filtering alone would skip pixels. The result is drawn like any image. `COLR` fonts need none of this: their glyphs are pictures.
 
 ## Atlas
 
@@ -240,6 +243,8 @@ Two texture arrays, all of whose pages are bound at once, so nothing in them spl
 **Shortcuts.** A layer with a single shape, no bounds and no clips inside is drawn directly with the combined alpha. Layers that cannot be seen are skipped with everything in them.
 
 **Blending.** Six modes are done by the hardware: those where fading the source by the coverage gives correct edges. For all others, the shader reads the pixel below and computes the final color. A shader cannot read the texture it draws into, so the pass ends, the affected area is copied, and a new pass begins. Commands that do not overlap share a copy, even with different modes.
+
+**Layers in space** are drawn flat, in pixels of their own that have nothing to do with those of the screen. `layer3d.rs` in `pwart_raster` decides how many there are and where they end up, for both renderers. The shader then goes back from each device pixel to its place in the layer, with a 3 x 3 matrix and a division. For the search for changes, everything in such a layer changes all of it.
 
 If the target itself cannot be copied, the picture is drawn into a layer that stands in for it.
 
@@ -288,4 +293,4 @@ DOM + CSS → layout → paint → one Picture per scroll container → pwart
 
 - Bad input: skip the command or normalize it as described in the [API](api.md); do not panic.
 - Lost device: `Backend::is_lost` tells, and a new renderer can draw the same `Picture` again, because every GPU resource can be made from CPU-side data.
-- Running out of GPU memory is not handled. The limits make it unlikely.
+- Running out of GPU memory: the frame fails, all caches are freed, and the next frame starts over. See [D32](decisions.md#d32-memory-runs-out-with-an-error-not-a-crash).

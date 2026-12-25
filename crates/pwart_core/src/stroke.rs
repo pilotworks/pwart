@@ -90,16 +90,18 @@ impl Stroke {
         self
     }
 
-    /// The same line in a space where everything is `factor` times as large.
-    pub fn scaled(&self, factor: f32) -> Self {
-        Self {
+    /// The same line in a space where everything is `factor` times as large. `None` if
+    /// nothing is left of it, or if it has no usable size there.
+    pub fn scaled(&self, factor: f32) -> Option<Self> {
+        let scaled = Self {
             width: self.width * factor,
             dash: self.dash.as_ref().map(|dash| Dash {
                 lengths: dash.lengths.iter().map(|v| v * factor).collect(),
                 offset: dash.offset * factor,
             }),
             ..self.clone()
-        }
+        };
+        scaled.canonical()
     }
 
     /// Resolves the edge cases. `None` means there is nothing to draw.
@@ -147,6 +149,13 @@ mod tests {
         for width in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             assert_eq!(Stroke::new(width).canonical(), None);
         }
+    }
+
+    #[test]
+    fn scaling_never_makes_unusable_widths() {
+        assert_eq!(Stroke::new(3.0).scaled(2.0), Some(Stroke::new(6.0)));
+        assert_eq!(Stroke::new(30.0).scaled(1e38), None);
+        assert_eq!(Stroke::new(1e-30).scaled(1e-30), None);
     }
 
     #[test]

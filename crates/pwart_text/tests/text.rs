@@ -1,4 +1,4 @@
-use pwart_core::{PathElement, Point};
+use pwart_core::{Color, PathElement, Point};
 use pwart_text::{Direction, FontError, FontFace, ShapeOptions, ShapedText};
 
 fn noto() -> FontFace {
@@ -230,4 +230,61 @@ fn cursors_find_their_place_in_shaped_text() {
         assert_eq!(shaped.index_at(text, -5.0), 0);
         assert_eq!(shaped.index_at(text, f32::NAN), 0);
     }
+}
+
+#[test]
+fn axes_change_outlines_and_advances() {
+    let face = FontFace::from_bytes(font_test_data::CANTARELL_VF_TRIMMED, 0).unwrap();
+    let axes = face.axes();
+    assert_eq!(axes.len(), 1);
+    assert_eq!(&axes[0].tag, b"wght");
+    let bold = face.with_variations(&[(*b"wght", axes[0].max)]);
+    assert_ne!(bold.font(), face.font());
+    let (a, b) = (shape(&face, "l"), shape(&bold, "l"));
+    let glyph = a.run.glyphs[0].id;
+    let width = |face: &FontFace| face.font().outline(glyph).unwrap().bounds().width();
+    assert!(width(&bold) > 1.2 * width(&face));
+    assert!(b.advance > a.advance);
+}
+
+#[test]
+fn strange_axis_values_are_limited_or_ignored() {
+    let face = FontFace::from_bytes(font_test_data::CANTARELL_VF_TRIMMED, 0).unwrap();
+    let max = face.axes()[0].max;
+    let width = |values: &[([u8; 4], f32)]| shape(&face.with_variations(values), "lijk").advance;
+    assert_eq!(width(&[(*b"wght", 1e9)]), width(&[(*b"wght", max)]));
+    assert_eq!(width(&[(*b"wght", f32::NAN)]), width(&[]));
+    assert_eq!(width(&[(*b"nope", 5.0)]), width(&[]));
+    // Changes do not add up.
+    let again = face
+        .with_variations(&[(*b"wght", max)])
+        .with_variations(&[]);
+    assert_eq!(shape(&again, "lijk").advance, shape(&face, "lijk").advance);
+}
+
+#[test]
+fn fonts_without_axes_or_colors_stay_as_they_are() {
+    let face = noto();
+    assert!(face.axes().is_empty());
+    assert_eq!(face.palette_count(), 0);
+    let same = face.with_variations(&[(*b"wght", 900.0)]).with_palette(3);
+    assert_eq!(shape(&same, "Việt").advance, shape(&face, "Việt").advance);
+    assert!(face.font().picture(40, Color::BLACK).is_none());
+}
+
+/// Two solid colors on top of each other, in the oldest version of the format.
+#[test]
+fn color_glyphs_use_the_palette_and_the_color_of_the_text() {
+    let face = FontFace::from_bytes(font_test_data::COLRV0V1_VARIABLE, 0).unwrap();
+    let glyph = shape(&face, "\u{f0b00}").run.glyphs[0].id;
+    let red = Color::new(1.0, 0.0, 0.0, 1.0);
+    let picture = |color| face.font().picture(glyph, color).unwrap();
+    assert_ne!(picture(red).paints(), picture(Color::BLACK).paints());
+    // Cached, so its paths and masks are found again.
+    assert!(picture(red).is_same(&picture(red)));
+    let missing = shape(&face, "\u{f1100}").run.glyphs[0].id;
+    assert!(
+        face.font().picture(missing, red).is_none(),
+        "refers to itself"
+    );
 }

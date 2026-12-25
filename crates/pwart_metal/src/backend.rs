@@ -16,8 +16,8 @@ use objc2_metal::{
 };
 use pwart_hal::{
     Attribute, Backend, BackendError, Binding, BlendFactor, BufferUsage, Capabilities,
-    ComputePipelineDescriptor, Extent, Load, PipelineDescriptor, Place, Resource, ShaderSource,
-    Texture, TextureDescriptor, TextureFormat,
+    ComputePipelineDescriptor, Extent, Load, OutOfMemory, PipelineDescriptor, Place, Resource,
+    ShaderSource, Texture, TextureDescriptor, TextureFormat,
 };
 
 use crate::{
@@ -107,12 +107,15 @@ impl MetalBackend {
             .take()
             .filter(|(buffer, used)| used + data.len() <= buffer.length());
         // The commands keep the old one alive for as long as they need it.
-        let (buffer, offset) = staging.unwrap_or_else(|| {
-            (
-                allocate(&self.shared.device, data.len().max(STAGING_SIZE)),
-                0,
-            )
+        let staging = staging.or_else(|| {
+            let size = data.len().max(STAGING_SIZE);
+            allocate(&self.shared.device, size).map(|buffer| (buffer, 0))
         });
+        let Some((buffer, offset)) = staging else {
+            // The texture would lack some of its content for as long as it exists.
+            progress.has_failed = true;
+            return;
+        };
         copy_into(&buffer, offset, data);
         record(&uploads.blit, &buffer, offset);
         let used = (offset + data.len()).next_multiple_of(STAGING_ALIGNMENT);
@@ -216,17 +219,30 @@ impl Backend for MetalBackend {
         progress.has_failed
     }
 
-    fn create_buffer(&self, _label: &str, _usage: BufferUsage, size: u64) -> MetalBuffer {
-        MetalBuffer::new(&self.shared.device, size as usize)
+    fn create_buffer(
+        &self,
+        _label: &str,
+        _usage: BufferUsage,
+        size: u64,
+    ) -> Result<MetalBuffer, OutOfMemory> {
+        MetalBuffer::new(&self.shared.device, size as usize).ok_or(OutOfMemory)
     }
 
     fn write_buffer(&self, buffer: &MetalBuffer, data: &[u8]) {
         let mut progress = self.shared.progress.borrow_mut();
         let (done, next) = (progress.done(), progress.next());
-        buffer.write(&self.shared.device, data, done, next);
+        if !buffer.write(&self.shared.device, data, done, next) {
+            progress.wait();
+            let done = progress.done();
+            let is_written = buffer.write(&self.shared.device, data, done, next);
+            debug_assert!(is_written, "nothing uses the buffer anymore");
+        }
     }
 
-    fn create_texture(&self, descriptor: &TextureDescriptor<'_>) -> MetalTexture {
+    fn create_texture(
+        &self,
+        descriptor: &TextureDescriptor<'_>,
+    ) -> Result<MetalTexture, OutOfMemory> {
         let raw = MTLTextureDescriptor::new();
         // SAFETY: Sizes are checked by the renderer, and Metal reports those that it
         // cannot do.
@@ -247,7 +263,7 @@ impl Backend for MetalBackend {
         };
         raw.setUsage(MTLTextureUsage::ShaderRead | target);
         let texture = self.shared.device.newTextureWithDescriptor(&raw);
-        MetalTexture(texture.expect("Metal has no memory left for a texture"))
+        texture.map(MetalTexture).ok_or(OutOfMemory)
     }
 
     fn write_texture(
@@ -531,7 +547,8 @@ impl Backend for MetalBackend {
     fn read_texture(&self, texture: &MetalTexture) -> Result<Vec<u8>, BackendError> {
         let row_bytes = texture.width() as usize * texture.format().bytes_per_pixel() as usize;
         let length = row_bytes * texture.height() as usize;
-        let buffer = allocate(&self.shared.device, length);
+        let buffer = allocate(&self.shared.device, length)
+            .ok_or_else(|| BackendError(OutOfMemory.to_string()))?;
         autoreleasepool(|_| {
             let encoder = self.create_encoder();
             let blit = encoder.commands.blitCommandEncoder();
@@ -555,7 +572,11 @@ impl Backend for MetalBackend {
         });
         self.wait();
         if self.is_lost() {
-            return Err(BackendError("the GPU could not finish its work".into()));
+            let failure = self.shared.progress.borrow().failure.clone();
+            let reason = failure.unwrap_or_else(|| "for an unknown reason".into());
+            return Err(BackendError(format!(
+                "the GPU could not finish its work: {reason}"
+            )));
         }
         let mut data = vec![0; length];
         // SAFETY: The buffer is in shared memory, has `length` bytes, and the GPU is done

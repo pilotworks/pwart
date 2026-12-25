@@ -2,6 +2,7 @@
 //! is shrunk to less than half its size would lose most of them, and flicker when it
 //! moves. Used by both renderers, because it is part of what drawing images means.
 
+use crate::PlacedLayer;
 use pwart_core::{Affine, AlphaType, Image, Op, Paint, Picture, Rect, Sampling, Shader};
 
 /// How many pixels of an image become one, along each axis. Powers of two.
@@ -90,6 +91,13 @@ pub fn prepare_images(picture: &Picture) {
                 saved.push(transform);
                 continue;
             }
+            Op::SaveLayer3d { bounds, matrix, .. } => {
+                saved.push(transform);
+                let matrix = &picture.matrices()[matrix.0 as usize];
+                let placed = PlacedLayer::new(bounds, matrix, transform, |_| Vec::new(), u32::MAX);
+                transform = placed.map_or(transform, |(layer, _)| layer.to_layer);
+                continue;
+            }
             Op::Restore => {
                 transform = saved.pop().unwrap_or(transform);
                 continue;
@@ -168,6 +176,7 @@ fn shrunk_image(image: &Image, source: Rect, factors: ShrinkFactors) -> Option<I
         AlphaType::Premultiplied,
     )
     .ok()
+    .map(|copy| copy.with_color_space(image.color_space()))
 }
 
 fn add(sum: &mut [u64; 4], color: [u32; 4], weight: u32) {

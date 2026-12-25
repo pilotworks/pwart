@@ -1,6 +1,6 @@
 use std::fmt;
 
-use pwart_hal::{BackendError, TextureFormat};
+use pwart_hal::{BackendError, OutOfMemory, TextureFormat};
 
 #[derive(Debug)]
 pub enum Error {
@@ -20,6 +20,9 @@ pub enum Error {
     /// A blend mode needs to read the target, but its texture cannot be copied. Allow
     /// that when creating it, or pass a clear color.
     TargetNotReadable,
+    /// The GPU has no memory left, although the renderer gave back what it had. The next
+    /// frame may work, especially after closing something else.
+    OutOfMemory,
     /// Pixels read back from the GPU do not have the right size.
     UnexpectedReadback,
     Backend(BackendError),
@@ -28,6 +31,12 @@ pub enum Error {
 impl From<BackendError> for Error {
     fn from(error: BackendError) -> Self {
         Self::Backend(error)
+    }
+}
+
+impl From<OutOfMemory> for Error {
+    fn from(_: OutOfMemory) -> Self {
+        Self::OutOfMemory
     }
 }
 
@@ -50,6 +59,7 @@ impl fmt::Display for Error {
                 f,
                 "blending needs a target that can be copied, or a clear color"
             ),
+            Self::OutOfMemory => OutOfMemory.fmt(f),
             Self::UnexpectedReadback => write!(f, "GPU readback has the wrong size"),
             Self::Backend(e) => write!(f, "the graphics API reported: {e}"),
         }

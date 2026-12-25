@@ -1,4 +1,4 @@
-use pwart_hal::{Backend, BufferUsage};
+use pwart_hal::{Backend, BufferUsage, OutOfMemory};
 
 use crate::Error;
 
@@ -14,9 +14,9 @@ pub(crate) struct GrowBuffer<B: Backend> {
 impl<B: Backend> GrowBuffer<B> {
     const INITIAL_SIZE: u64 = 4096;
 
-    pub fn new(gpu: &B, label: &'static str, usage: BufferUsage) -> Self {
+    pub fn new(gpu: &B, label: &'static str, usage: BufferUsage) -> Result<Self, OutOfMemory> {
         let limits = gpu.capabilities();
-        Self {
+        Ok(Self {
             label,
             usage,
             size: Self::INITIAL_SIZE,
@@ -24,8 +24,8 @@ impl<B: Backend> GrowBuffer<B> {
                 BufferUsage::Storage | BufferUsage::Output => limits.max_storage_buffer_size,
                 BufferUsage::Uniform | BufferUsage::Vertex => limits.max_buffer_size,
             },
-            buffer: gpu.create_buffer(label, usage, Self::INITIAL_SIZE),
-        }
+            buffer: gpu.create_buffer(label, usage, Self::INITIAL_SIZE)?,
+        })
     }
 
     pub fn buffer(&self) -> &B::Buffer {
@@ -46,9 +46,20 @@ impl<B: Backend> GrowBuffer<B> {
         if size <= self.size {
             return Ok(false);
         }
-        self.size = size.next_power_of_two().min(self.max_size);
-        self.buffer = gpu.create_buffer(self.label, self.usage, self.size);
+        let size = size.next_power_of_two().min(self.max_size);
+        self.buffer = gpu.create_buffer(self.label, self.usage, size)?;
+        self.size = size;
         Ok(true)
+    }
+
+    /// Gives back memory. Also invalidates every bind group.
+    pub fn shrink(&mut self, gpu: &B) {
+        // If not even this is possible, the old one still works.
+        if self.size > Self::INITIAL_SIZE
+            && let Ok(new) = Self::new(gpu, self.label, self.usage)
+        {
+            *self = new;
+        }
     }
 
     /// Replaces the content. There must be room for it.

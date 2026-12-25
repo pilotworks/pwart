@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-    Affine, BlendMode, Color, Filter, Image, Point, Radius, Rect, Stroke, Style, color::unit,
+    Affine, BlendMode, Color, Filter, Image, Point, Program, Radius, Rect, Stroke, Style,
+    color::unit,
 };
 
 /// Gradients shorter than this have no usable direction or size.
@@ -64,6 +65,22 @@ pub enum Shader {
         stops: Arc<[Stop]>,
         tile: TileMode,
     },
+    /// From one circle to another. Unlike in a `RadialGradient`, they can have different
+    /// centers, so this can look like a cone or a ball with a highlight. The same as
+    /// `createRadialGradient` of the HTML canvas.
+    ///
+    /// Think of a circle that moves and grows evenly, painted over and over: each point has
+    /// the color of the last circle that touches it. Points that none touches stay
+    /// transparent.
+    TwoCircleGradient {
+        start_center: Point,
+        /// A radius below zero stands for a circle that has yet to appear.
+        start_radius: f32,
+        end_center: Point,
+        end_radius: f32,
+        stops: Arc<[Stop]>,
+        tile: TileMode,
+    },
     /// Goes once around `center`, clockwise. Angles are in radians and 0 points
     /// right.
     ConicGradient {
@@ -81,6 +98,15 @@ pub enum Shader {
         tile_x: TileMode,
         tile_y: TileMode,
         sampling: Sampling,
+    },
+    /// Computed for every point, see [`Program`].
+    Program {
+        program: Program,
+        /// Numbers of all parameters, one after the other. Nothing is drawn if their count is
+        /// wrong, or if one is not finite.
+        params: Arc<[f32]>,
+        /// For `texture(p)`, which is transparent without it. The edges continue forever.
+        image: Option<Image>,
     },
 }
 
@@ -106,6 +132,13 @@ impl Shader {
         let mut shader = self.clone();
         let (is_finite, is_degenerate, stops) = match &mut shader {
             Self::Solid(_) => return Some(shader),
+            Self::Program {
+                program, params, ..
+            } => {
+                let is_usable =
+                    params.len() == program.param_count() && params.iter().all(|v| v.is_finite());
+                return is_usable.then_some(shader);
+            }
             Self::LinearGradient {
                 start, end, stops, ..
             } => (
@@ -123,6 +156,27 @@ impl Shader {
                 radius.x < MIN_GRADIENT_SIZE || radius.y < MIN_GRADIENT_SIZE,
                 stops,
             ),
+            Self::TwoCircleGradient {
+                start_center,
+                start_radius,
+                end_center,
+                end_radius,
+                stops,
+                ..
+            } => {
+                let (dx, dy) = (end_center.x - start_center.x, end_center.y - start_center.y);
+                let grows = end_radius.max(*start_radius) > 0.0;
+                let changes = dx.hypot(dy).max((*end_radius - *start_radius).abs());
+                // The same circle twice says nothing about colors.
+                if !grows || changes < MIN_GRADIENT_SIZE {
+                    return None;
+                }
+                (
+                    dx.is_finite() && dy.is_finite() && changes.is_finite(),
+                    false,
+                    stops,
+                )
+            }
             Self::ConicGradient {
                 center,
                 start_angle,
@@ -311,6 +365,25 @@ mod tests {
     #[test]
     fn gradients_with_bad_geometry_draw_nothing() {
         assert_eq!(linear(Point::new(f32::NAN, 0.0), &TWO).canonical(), None);
+    }
+
+    #[test]
+    fn two_equal_circles_draw_nothing() {
+        let gradient = |end_center, end_radius| Shader::TwoCircleGradient {
+            start_center: Point::new(1.0, 2.0),
+            start_radius: 3.0,
+            end_center,
+            end_radius,
+            stops: [Stop::new(0.0, Color::BLACK), Stop::new(1.0, Color::WHITE)].into(),
+            tile: TileMode::Clamp,
+        };
+        assert_eq!(gradient(Point::new(1.0, 2.0), 3.0).canonical(), None);
+        assert_eq!(gradient(Point::new(f32::NAN, 2.0), 5.0).canonical(), None);
+        assert_eq!(
+            gradient(Point::new(1.0, 2.0), f32::INFINITY).canonical(),
+            None
+        );
+        assert!(gradient(Point::new(1.0, 2.0), 4.0).canonical().is_some());
     }
 
     #[test]

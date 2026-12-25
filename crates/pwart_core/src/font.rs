@@ -6,12 +6,12 @@ use std::{
     },
 };
 
-use crate::{Affine, Image, Path, Point};
+use crate::{Affine, Color, Image, Path, Picture, Point};
 
 /// Where the shapes of glyphs come from. Implemented by `pwart_text` for font
 /// files; hosts can implement it for their own glyphs, such as icons.
 ///
-/// Both functions use em units: the font size is 1, the origin is on the
+/// All functions use em units: the font size is 1, the origin is on the
 /// baseline, and y points down.
 ///
 /// Return the same `Path` and `Image` again for the same glyph. Renderers find
@@ -19,6 +19,14 @@ use crate::{Affine, Image, Path, Point};
 pub trait GlyphSource: Send + Sync {
     /// `None` when the glyph has no outline, as for spaces.
     fn outline(&self, glyph: u32) -> Option<Path>;
+
+    /// Drawing in several colors to use instead of anything else. `foreground` is the color
+    /// of the text, and always opaque.
+    ///
+    /// This is copied into the picture while text is being recorded.
+    fn picture(&self, _glyph: u32, _foreground: Color) -> Option<Picture> {
+        None
+    }
 
     /// Color image to use instead of the outline, as for emoji.
     ///
@@ -66,6 +74,11 @@ impl Font {
     /// See [`GlyphSource::outline`].
     pub fn outline(&self, glyph: u32) -> Option<Path> {
         self.inner.source.outline(glyph)
+    }
+
+    /// See [`GlyphSource::picture`].
+    pub fn picture(&self, glyph: u32, foreground: Color) -> Option<Picture> {
+        self.inner.source.picture(glyph, foreground)
     }
 
     /// See [`GlyphSource::image`].

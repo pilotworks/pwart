@@ -222,11 +222,13 @@ impl Chain<'_> {
                 };
                 self.push(FilterKind::Shadow, input, Some(blurred), region, params)
             }
-            DeviceFilter::ColorMatrix(m) => {
+            DeviceFilter::ColorMatrix(m, range) => {
                 let row = |i: usize| [m[i * 5], m[i * 5 + 1], m[i * 5 + 2], m[i * 5 + 3]];
                 let params = GpuFilter {
                     matrix: [row(0), row(1), row(2), row(3)],
                     color: [m[4], m[9], m[14], m[19]],
+                    // This filter has no use for these fields otherwise.
+                    shift: [range.min(), range.max()],
                     ..self.reading(input, region)
                 };
                 self.push(FilterKind::ColorMatrix, input, None, region, params)
@@ -248,7 +250,21 @@ impl Chain<'_> {
             Edge::Transparent => [1; 2],
             Edge::Mirror => small_sigma.map(|s| kernel_radius(f64::from(s)) as i32 + 3),
         };
-        //
+        // An axis that is not shrunk by the first pass may have no room for that. Then the
+        // outermost pixels miss a part of the mirror image.
+        let halvings = factors.map(|f| f.min(2));
+        let first_step = if factors == halvings {
+            halvings
+        } else {
+            [0, 1].map(|i| (factors[i] / halvings[i]).min(MAX_STEP))
+        };
+        let input_size = size(input.region);
+        let margin = [0, 1].map(|i| {
+            let left = factors[i] / first_step[i];
+            let blocks = input_size[i] / factors[i] + 2;
+            margin[i].min(((self.max / left - blocks) / 2).max(0))
+        });
+
         // Blocks begin at multiples of their size, wherever the input begins. The
         // result then does not depend on which part of a layer is being drawn.
         let block = |v: i32, axis: usize| v.div_euclid(factors[axis]);
@@ -275,7 +291,6 @@ impl Chain<'_> {
         // The last halving is done with a smoother filter. How much an average blurs
         // depends on where a pixel is in its block. That does not show if the blocks are
         // small compared to the blur.
-        let halvings = factors.map(|f| f.min(2));
         let mut left = factors;
         let mut shrunk = input;
         while left != [1, 1] {
@@ -287,7 +302,9 @@ impl Chain<'_> {
                 FilterKind::Downsample
             };
             left = [0, 1].map(|i| left[i] / params.step[i]);
-            let region = PixelRect::new(0, 0, small.right * left[0], small.bottom * left[1]);
+            // Without margins, a block may still stick out a little.
+            let end = |count: i32, axis: usize| (count * left[axis]).min(self.max);
+            let region = PixelRect::new(0, 0, end(small.right, 0), end(small.bottom, 1));
             shrunk = self.push(kind, shrunk, None, region, params);
             params = GpuFilter {
                 source_size: size(region),
@@ -305,6 +322,7 @@ impl Chain<'_> {
             last(region.right, 0),
             last(region.bottom, 1),
         );
+        let part = trimmed(part, part, self.max);
         let edge = std::mem::replace(&mut self.edge, Edge::Transparent);
         let blurred = self.blur_at_this_size(shrunk, small_sigma, part);
         self.edge = edge;
@@ -506,6 +524,26 @@ mod tests {
         plan_filters(&mut passes, &filters, input, screen, Edge::Transparent, 256);
         for pass in &passes {
             assert!(pass.size.0 <= 256 && pass.size.1 <= 256, "{pass:?}");
+        }
+    }
+
+    /// Found by the fuzzer: a blur with very different sizes along x and y.
+    #[test]
+    fn inputs_as_large_as_a_texture_leave_room_for_no_margin() {
+        const MAX: i32 = 1024;
+        for edge in [Edge::Mirror, Edge::Transparent] {
+            for size in [MAX - 60, MAX - 5, MAX] {
+                for sigma in [[8.0, 3.0], [20.0, 5.0], [5.0, 60.0], [0.0, 200.0], [5.0; 2]] {
+                    let mut passes = Vec::new();
+                    let input = PixelRect::new(-7, 3, size - 7, size + 3);
+                    let filters = [DeviceFilter::Blur(sigma)];
+                    plan_filters(&mut passes, &filters, input, input, edge, MAX);
+                    for pass in &passes {
+                        let (width, height) = pass.size;
+                        assert!(width.max(height) <= MAX as u32, "{sigma:?} {pass:?}");
+                    }
+                }
+            }
         }
     }
 

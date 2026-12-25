@@ -15,20 +15,25 @@ This table is the only place that records which features actually work.
 | Affine transform | `concat` | ✅ | ✅ | M1 |
 | Rrect, area between two rrects | `drawRRect`, `drawDRRect` | ✅ | ✅ | M2 |
 | Linear, radial, conic gradients | `SkGradientShader` | ✅ | ✅ | M2 |
+| Gradients between two circles | `MakeTwoPointConical` | ✅ | ✅ | M10 |
 | Images, smooth at any size | `drawImageRect` | ✅ | ✅ | M2, M8 |
 | Rect and rrect clips | `clipRect`, `clipRRect` | ✅ | ✅ | M2 |
 | Path fill | `drawPath` | ✅ | ✅ | M3, M9 |
 | Pictures inside of pictures | `drawPicture` | ✅ | ✅ | M9 |
 | Path clip | `clipPath` | ✅ | ✅ | M3 |
-| Glyphs (no COLR, no hinting) | `drawGlyphs` | ✅ | ✅ | M4 |
+| Glyphs (no hinting) | `drawGlyphs` | ✅ | ✅ | M4 |
 | Layers | `saveLayer` | ✅ | ✅ | M5 |
 | Blend modes (all but `kModulate`) | `SkBlendMode` | ✅ | ✅ | M5 |
 | Strokes, dashes | `SkPaint`, `SkDashPathEffect` | ✅ | ✅ | M6 |
 | Box shadows | `SkRRectBlur` | ✅ | ✅ | M7 |
 | Blur, drop shadow, color matrix | `SkImageFilter`, `SkColorFilter` | ✅ | ✅ | M7 |
 | Backdrop filters | `SaveLayerRec::fBackdrop` | ✅ | ✅ | M7 |
-| Path boolean operations | `SkPathOps` | ⬜ | ➖ | M10 |
-| Custom shaders | `SkRuntimeEffect` | ⬜ | ⬜ | M10 |
+| Variable fonts | `SkFontArguments` | ✅ | ✅ | M10 |
+| Color fonts, `COLR` 0 and 1 | `SkFont` | ✅ | ✅ | M10 |
+| Path boolean operations | `SkPathOps` | ✅ | ➖ | M10 |
+| Layers in space | `SkM44` | ✅ | ✅ | M10 |
+| Custom shaders (without loops) | `SkRuntimeEffect` | ✅ | ✅ | M10 |
+| Wide color and HDR (no HDR images; windows only on macOS) | `SkColorSpace` | 🟨 | 🟨 | M10 |
 | LCD text | yes | ➖ | ➖ | |
 | Paragraphs | `SkParagraph` | ➖ | ➖ | |
 | Image decoding | `SkCodec` | ➖ | ➖ | |
@@ -68,5 +73,7 @@ Every feature that is done works on both backends, because the renderer is the s
 | `backdrop-filter` | `filter_backdrop` | ✅ | M7 |
 | `mask-image` | `save_layer` with `DstIn` | ✅ | M5 |
 | `transform` 2D | `concat` | ✅ | M1 |
-| `transform` 3D | layer compositing | ⬜ | M10 |
+| `transform` 3D | `save_layer_3d` | ✅ | M10 |
+| `color(display-p3 ...)`, `rec2020` | `Color::from_space` | ✅ | M10 |
+| `font-variation-settings`, `font-palette` | `with_variations`, `with_palette` | ✅ | M10 |
 | SVG paths, `-webkit-text-stroke` | `draw_path`, `draw_glyphs` | ✅ | M3, M6 |

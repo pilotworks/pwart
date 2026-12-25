@@ -16,7 +16,12 @@ pub trait Surface: Sized {
     /// The image that is being drawn.
     type Frame;
 
-    fn new(event_loop: &ActiveEventLoop, window: Arc<Window>) -> Result<Self, Box<dyn Error>>;
+    /// `is_wide` asks for colors outside of sRGB, if the screen has them.
+    fn new(
+        event_loop: &ActiveEventLoop,
+        window: Arc<Window>,
+        is_wide: bool,
+    ) -> Result<Self, Box<dyn Error>>;
 
     fn backend(&self) -> Self::Backend;
 

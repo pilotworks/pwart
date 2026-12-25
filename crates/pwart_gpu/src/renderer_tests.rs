@@ -301,3 +301,149 @@ fn computed_paths_match_the_cpu() {
     // Pixels where the path crosses itself are measured with samples.
     assert!(worst <= 4 && off_by_more <= 10, "{worst}, {off_by_more} pixels");
 }
+
+#[test]
+fn freed_memory_does_not_change_the_image() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: OFFSCREEN_FORMAT,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    renderer.set_path_method(PathMethod::Gpu);
+    let target = Offscreen::new(&gpu, scenes::WIDTH, scenes::HEIGHT).unwrap();
+    for name in ["card", "text_emoji", "blend_groups", "filter_backdrop", "image_large"] {
+        let scene = scenes::find(name).unwrap_or_else(|| panic!("no scene {name}"));
+        let picture = scene.picture(Affine::IDENTITY);
+        let mut draw = || {
+            let clear = Some(scenes::BACKGROUND);
+            renderer.render(&picture, target.texture(), clear).unwrap();
+            target.read().unwrap()
+        };
+        let before = draw();
+        renderer.free_memory();
+        assert_eq!(renderer.shape.layer_bytes(), 0);
+        let mut draw = || {
+            let clear = Some(scenes::BACKGROUND);
+            renderer.render(&picture, target.texture(), clear).unwrap();
+            target.read().unwrap()
+        };
+        assert_images_match("freed-memory", &before, &draw(), Tolerance::EXACT);
+    }
+}
+
+/// Thousands of full screens on top of each other, some with expensive filters.
+#[test]
+fn endless_work_for_the_gpu_is_refused() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: OFFSCREEN_FORMAT,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    let target = Offscreen::new(&gpu, 64, 64).unwrap();
+    let screen = Rect::from_ltrb(0.0, 0.0, 64.0, 64.0);
+    renderer.set_limits(RenderLimits {
+        pixels: 100 * 64 * 64,
+        ..Default::default()
+    });
+    let mut canvas = Canvas::new(screen);
+    for _ in 0..1000 {
+        canvas.draw_rect(screen, &Paint::fill(Color::BLACK));
+    }
+    let blur = LayerPaint::new().with_filter(pwart_core::Filter::Blur(5.0));
+    canvas.with_layer(None, &blur, |canvas| {
+        canvas.draw_rect(screen, &Paint::fill(Color::BLACK));
+    });
+    let picture = canvas.finish();
+    renderer
+        .render(&picture, target.texture(), Some(Color::WHITE))
+        .unwrap();
+    let stats = renderer.stats();
+    assert_eq!((stats.instances, stats.passes), (100, 1));
+    // The content of the layer has no room either.
+    assert_eq!(stats.refused, 901);
+    // What is drawn is still right.
+    assert_eq!(target.read().unwrap().pixels()[0], [0, 0, 0, 255]);
+}
+
+/// Every operation, with random arguments, in a row of pixels. Both renderers have their
+/// own version of each.
+#[test]
+fn program_operations_match_the_cpu() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: OFFSCREEN_FORMAT,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    let target = Offscreen::new(&gpu, 64, 64).unwrap();
+    let expressions = [
+        "a + b", "a - b", "a * b", "a / b", "a % b", "min(a, b)", "max(a, b)", "abs(a)", "sign(a)",
+        "floor(a)", "ceil(a)", "fract(a)", "sqrt(a)", "exp(a)", "log(a)", "sin(a)", "cos(a)",
+        "pow(a, b)", "atan2(a, b)", "step(a, b)", "clamp(a, b, b + 1)", "mix(a, b, 0.3)",
+        "smoothstep(a, b, 0.4)", "vec3(dot(a, b))", "vec3(dot(a.xy, b.yz))", "vec3(length(a))",
+        "vec3(distance(a.x, b.y))", "normalize(a)", "select(a, b, a.x < b.x && a.y >= b.y)",
+        "select(a, b, !(a.x == b.x) || a.y != 0)", "vec3(b.zx, a.y)", "atan2(a - a, b - b)",
+        "texture(a.xy * 3).rgb", "a / 0", "vec3(a.x / (b.x - b.x))",
+    ];
+    for expression in expressions {
+        // The sine brings everything between 0 and 1, whatever its size.
+        let source = format!(
+            "let a = vec3(p.x * 0.13 - 4, p.y * 0.11 - 3, (p.x + p.y) * 0.05 - 2);
+             let b = vec3(p.y * 0.09 - 2.5, p.x * 0.07 - 1.9, (p.x - p.y) * 0.06 + 0.3);
+             let c = {expression};
+             return vec4(0.5 + 0.5 * sin(clamp(c, -100, 100)), 1);"
+        );
+        let program = pwart_core::Program::new(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
+        let shader = Shader::Program {
+            program,
+            params: [].into(),
+            image: Some(scenes::test_image()),
+        };
+        let mut canvas = Canvas::new(Rect::default());
+        let screen = Rect::from_ltrb(0.0, 0.0, 64.0, 64.0);
+        canvas.draw_rect(screen, &Paint::new(shader));
+        let picture = canvas.finish();
+        let expected = pwart_raster::render(&picture, 64, 64, None);
+        renderer
+            .render(&picture, target.texture(), Some(Color::new(0.0, 0.0, 0.0, 0.0)))
+            .unwrap();
+        // A few pixels may lie exactly where a value jumps.
+        let tolerance = Tolerance {
+            channel: 2,
+            outliers: 40,
+        };
+        let actual = target.read().unwrap();
+        let name = format!("program {}", expression.replace(['/', '*'], "_"));
+        assert_images_match(&name, &expected, &actual, tolerance);
+    }
+}
+
+/// Everything on a target for wide color. Differences are in steps of 1/255, as elsewhere.
+#[test]
+fn wide_targets_match_the_cpu() {
+    let gpu = backend();
+    let options = RendererOptions {
+        target_format: TextureFormat::Rgba16Float,
+    };
+    let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+    let (width, height) = (scenes::WIDTH, scenes::HEIGHT);
+    let target = Offscreen::new_wide(&gpu, width, height).unwrap();
+    let mut has_wide_colors = false;
+    for scene in scenes::ALL {
+        let picture = scene.picture(Affine::IDENTITY);
+        let clear = Some(scenes::BACKGROUND);
+        renderer.render(&picture, target.texture(), clear).unwrap();
+        let actual = target.read_wide().unwrap();
+        let expected = pwart_raster::render_wide(&picture, width, height, clear);
+        let difference = |(a, b): (&[f32; 4], &[f32; 4])| {
+            let channels = a.iter().zip(b).map(|(a, b)| (a - b).abs() * 255.0);
+            channels.fold(0.0, f32::max)
+        };
+        let mut differences: Vec<f32> = actual.iter().zip(&expected).map(difference).collect();
+        differences.sort_by(f32::total_cmp);
+        let worst = differences[differences.len() - 41];
+        println!("{}: {worst}", scene.name);
+        has_wide_colors |= actual.iter().flatten().any(|v| *v > 1.5);
+        assert!(worst <= 3.0, "{}: {worst}", scene.name);
+    }
+    assert!(has_wide_colors);
+}

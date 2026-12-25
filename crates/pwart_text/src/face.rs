@@ -6,18 +6,35 @@ use std::{
 };
 
 use harfrust::{
-    GlyphId,
-    font::glyph::outline::{DrawMemory, DrawOptions, PathSink},
+    GlyphId, Tag,
+    font::{
+        glyph::outline::{DrawMemory, DrawOptions, PathSink},
+        variation::Variation,
+    },
 };
-use pwart_core::{FillRule, Font, GlyphImage, GlyphSource, Path, PathBuilder, Point};
+use pwart_core::{
+    Color, FillRule, Font, GlyphImage, GlyphSource, Path, PathBuilder, Picture, Point,
+};
 
-use crate::bitmap;
+use crate::{bitmap, color};
 
 /// A parsed font file. Cloning is cheap.
 #[derive(Clone)]
 pub struct FontFace {
     pub(crate) parsed: harfrust::Font,
+    palette: u32,
     font: Font,
+}
+
+/// Something that can be changed continuously in a variable font, such as the weight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Axis {
+    /// `wght` for weight, `wdth` for width, `opsz` for the size it is made for, `slnt` for
+    /// slant, `ital` for italic. Fonts can have others.
+    pub tag: [u8; 4],
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,16 +70,60 @@ impl FontFace {
         if parsed.units_per_em() == 0 || parsed.num_glyphs() == 0 {
             return Err(FontError::Unsupported);
         }
+        Ok(Self::with_parsed(parsed, 0))
+    }
+
+    fn with_parsed(parsed: harfrust::Font, palette: u32) -> Self {
         let source = Source {
             has_images: !parsed.bitmap_strikes().is_empty(),
+            has_colors: !parsed.color_glyphs().is_empty(),
             parsed: parsed.clone(),
+            palette,
             outlines: Cache::new(16_384),
             images: Cache::new(1024),
+            pictures: Cache::new(1024),
         };
-        Ok(Self {
+        Self {
             parsed,
+            palette,
             font: Font::new(source),
-        })
+        }
+    }
+
+    /// What can be changed in this font. Empty unless it is variable.
+    pub fn axes(&self) -> Vec<Axis> {
+        let axis = |axis: harfrust::font::variation::Axis| Axis {
+            tag: axis.tag().to_be_bytes(),
+            min: axis.min_value(),
+            default: axis.default_value(),
+            max: axis.max_value(),
+        };
+        self.parsed.axes().iter().map(axis).collect()
+    }
+
+    /// The same font with other values on its axes, such as `(*b"wght", 650.0)`. Those that
+    /// are not mentioned get their default, also if they were different in `self`. Values
+    /// are limited to what the axis allows, and unknown axes are ignored.
+    ///
+    /// The file is shared, but glyphs are cached for each result separately. Keep it
+    /// instead of making it again for every frame.
+    pub fn with_variations(&self, values: &[([u8; 4], f32)]) -> Self {
+        let values = values
+            .iter()
+            .filter(|(_, value)| value.is_finite())
+            .map(|(tag, value)| Variation::new(Tag::new(tag), *value));
+        let parsed = self.parsed.instance_builder().variations(values).build();
+        Self::with_parsed(parsed, self.palette)
+    }
+
+    /// How many sets of colors there are for glyphs with several colors.
+    pub fn palette_count(&self) -> u32 {
+        self.parsed.palettes().len()
+    }
+
+    /// The same font with other colors. Indices that do not exist stand for the first one.
+    pub fn with_palette(&self, index: u32) -> Self {
+        Self::with_parsed(self.parsed.clone(), index)
     }
 
     /// The handle that canvases and renderers work with.
@@ -112,14 +173,29 @@ struct Source {
     parsed: harfrust::Font,
     /// Saves looking for images in the vast majority of fonts.
     has_images: bool,
+    has_colors: bool,
+    palette: u32,
     outlines: Cache<u32, Path>,
     images: Cache<bitmap::Key, GlyphImage>,
+    /// By glyph and the bits of the foreground color.
+    pictures: Cache<(u32, [u32; 4]), Picture>,
 }
 
 impl GlyphSource for Source {
     fn outline(&self, glyph: u32) -> Option<Path> {
         self.outlines
             .get_or_insert(glyph, || read_outline(&self.parsed, glyph))
+    }
+
+    fn picture(&self, glyph: u32, foreground: Color) -> Option<Picture> {
+        if !self.has_colors {
+            return None;
+        }
+        let Color { r, g, b, a } = foreground;
+        let key = (glyph, [r, g, b, a].map(f32::to_bits));
+        self.pictures.get_or_insert(key, || {
+            color::read(&self.parsed, self.palette, glyph, foreground)
+        })
     }
 
     fn image(&self, glyph: u32, size: f32) -> Option<GlyphImage> {
@@ -167,32 +243,42 @@ impl<K: Eq + Hash, V: Clone> Cache<K, V> {
 }
 
 fn read_outline(font: &harfrust::Font, glyph: u32) -> Option<Path> {
-    let outline = font.outline_glyphs().get(GlyphId::new(glyph))?;
-    let mut sink = Sink {
-        builder: PathBuilder::new(),
-        scale: 1.0 / f32::from(font.units_per_em()),
-    };
-    outline
-        .draw(&DrawOptions::new(), DrawMemory::Scratch, &mut sink)
-        .ok()?;
+    let scale = 1.0 / f32::from(font.units_per_em());
+    let mut builder = PathBuilder::new();
+    // From font units with y pointing up.
+    draw_outline(font, GlyphId::new(glyph), [scale, -scale], &mut builder)?;
     // Fonts are designed for this rule; contours often overlap.
-    let path = sink.builder.finish(FillRule::NonZero);
+    let path = builder.finish(FillRule::NonZero);
     (!path.is_empty() && path.is_finite()).then_some(path)
 }
 
-/// Converts from font units with y pointing up.
-struct Sink {
-    builder: PathBuilder,
-    scale: f32,
+/// Adds the outline of a glyph in font units times `scale`. `None` if it has none.
+pub(crate) fn draw_outline(
+    font: &harfrust::Font,
+    glyph: GlyphId,
+    scale: [f32; 2],
+    builder: &mut PathBuilder,
+) -> Option<()> {
+    let outline = font.outline_glyphs().get(glyph)?;
+    let mut sink = Sink { builder, scale };
+    outline
+        .draw(&DrawOptions::new(), DrawMemory::Scratch, &mut sink)
+        .ok()?;
+    Some(())
 }
 
-impl Sink {
+struct Sink<'a> {
+    builder: &'a mut PathBuilder,
+    scale: [f32; 2],
+}
+
+impl Sink<'_> {
     fn point(&self, x: f32, y: f32) -> Point {
-        Point::new(x * self.scale, -y * self.scale)
+        Point::new(x * self.scale[0], y * self.scale[1])
     }
 }
 
-impl PathSink for Sink {
+impl PathSink for Sink<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
         self.builder.move_to(self.point(x, y));
     }

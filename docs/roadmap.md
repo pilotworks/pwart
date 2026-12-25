@@ -4,7 +4,7 @@ Milestones are ordered by dependency and carry no dates. A milestone is done whe
 
 **Write by hand** items are the core algorithms, written in this repo instead of taken from a library. Reading for each milestone is in [learning](learning.md).
 
-**Current:** M1 to M9 are written and pass on macOS, on `wgpu` and on Metal. Open: CI has never run, because the repo has no remote yet, and nothing has run on Linux, Windows, the web, iOS or Android.
+**Current:** M1 to M9 and most of M10 are written and pass on macOS, on `wgpu` and on Metal. Open: CI has never run, because the repo has no remote yet, and nothing has run on Linux, Windows, the web, iOS or Android.
 
 ## Platform support
 
@@ -154,13 +154,19 @@ Independent of the milestones, one at a time. The renderer reaches the GPU only 
 
 ## M10. Going deeper, following Skia
 
-Pick by interest, in no particular order:
+Pick by interest, in no particular order.
 
-- PathOps: union, intersection and difference of paths.
-- Compositing layers with a 4×4 matrix for CSS 3D.
-- Wide gamut and HDR.
-- User-written shaders, similar to SkSL.
-- Variable fonts, COLR color fonts (v0 and v1). Until then, fonts that only have COLR glyphs draw nothing or a plain outline.
+Done:
+
+- Union, intersection and difference of paths.
+- Layers with a 4×4 matrix for CSS 3D.
+- Wide gamut and HDR, for everything but images with more than 8 bits, and windows on systems other than macOS.
+- Programs for paints, similar to SkSL.
+- Variable fonts, and color fonts with `COLR` tables.
+- Reference images, a fuzzer, limits for the GPU, and an error instead of a crash when memory runs out.
+
+Open:
+
 - A C ABI, then bindings for languages such as Swift, Kotlin and JavaScript. Wait until the Rust API is stable, because every change would break all bindings.
 
 ## Deliberately postponed

@@ -11,7 +11,7 @@ use pwart::{Affine, Picture, backend::wgpu::WgpuContext};
 use pwart_host::surface;
 use pwart_testing::scenes;
 
-const USAGE: &str = "usage: pwart_viewer [scene | --text <text>] [--png <path> [--cpu]]
+const USAGE: &str = "usage: pwart_viewer [scene | --text <text>] [--png <path> [--cpu] | --wide]
        pwart_viewer page [--scroll-test <seconds>] [--backend <name>]\n\
                      backends: metal, wgpu";
 
@@ -47,6 +47,8 @@ struct Args {
     content: Content,
     png: Option<PathBuf>,
     cpu: bool,
+    /// Colors outside of sRGB, in a window.
+    wide: bool,
     backend: BackendName,
 }
 
@@ -72,12 +74,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         content: Content::Scene(0),
         png: None,
         cpu: false,
+        wide: false,
         backend: BackendName::default(),
     };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--png" => parsed.png = Some(args.next().ok_or("--png needs a path")?.into()),
             "--cpu" => parsed.cpu = true,
+            "--wide" => parsed.wide = true,
             "--backend" => {
                 parsed.backend = match args.next().as_deref() {
                     #[cfg(target_os = "macos")]
@@ -138,13 +142,14 @@ fn run(args: Args) -> Result<(), Box<dyn Error>> {
         content,
         png,
         cpu,
+        wide,
         backend,
     } = args;
     let Some(path) = png else {
         return match backend {
             #[cfg(target_os = "macos")]
-            BackendName::Metal => window::run::<surface::metal::MetalSurface>(content),
-            BackendName::Wgpu => window::run::<surface::wgpu::WgpuSurface>(content),
+            BackendName::Metal => window::run::<surface::metal::MetalSurface>(content, wide),
+            BackendName::Wgpu => window::run::<surface::wgpu::WgpuSurface>(content, wide),
         };
     };
     let pixmap = match backend {

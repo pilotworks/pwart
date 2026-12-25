@@ -3,16 +3,16 @@
 use std::sync::{Arc, OnceLock};
 
 use pwart_core::{
-    Affine, AlphaType, BlendMode, BoxShadow, Canvas, Cap, Color, DropShadow, FillRule, Filter,
-    Image, Join, LayerPaint, Paint, Path, PathBuilder, Picture, Point, RRect, Radius, Rect,
-    Sampling, Shader, Stop, Stroke, TileMode,
+    Affine, AlphaType, BlendMode, BoxShadow, Canvas, Cap, Color, ColorSpace, DropShadow, FillRule,
+    Filter, Image, Join, LayerPaint, Matrix4, Paint, Path, PathBuilder, PathOp, Picture, Point,
+    Program, RRect, Radius, Rect, Sampling, Shader, Stop, Stroke, TileMode,
 };
 
 pub const WIDTH: u32 = 400;
 pub const HEIGHT: u32 = 300;
 pub const BACKGROUND: Color = Color::new(0.95, 0.95, 0.97, 1.0);
 
-use crate::fonts::{emoji, sans, shape};
+use crate::fonts::{color, emoji, sans, shape, variable};
 
 const BLUE: Color = Color::new(0.2, 0.4, 1.0, 1.0);
 const RED: Color = Color::new(0.9, 0.2, 0.25, 1.0);
@@ -49,6 +49,7 @@ pub const ALL: &[Scene] = scenes![
     gradient_transparent,
     gradient_radial,
     gradient_conic,
+    gradient_two_circles,
     image_sampling,
     image_tiled,
     image_transformed,
@@ -87,6 +88,13 @@ pub const ALL: &[Scene] = scenes![
     filter_clipped,
     filter_backdrop,
     nested_pictures,
+    text_color_font,
+    text_variable,
+    path_ops,
+    layer_3d,
+    layer_3d_effects,
+    programs,
+    wide_color,
     chart,
     grid_10000,
 ];
@@ -436,6 +444,35 @@ fn gradient_radial(c: &mut Canvas) {
     }
 }
 
+fn gradient_two_circles(c: &mut Canvas) {
+    // Start and end: position and radius. A ball with a highlight, a cone, one that begins
+    // with nothing, circles that touch, and rings.
+    let circles = [
+        ([30.3, 25.2, 5.0], [47.1, 45.4, 40.0]),
+        ([25.2, 45.1, 8.0], [70.3, 45.2, 20.0]),
+        ([20.1, 20.2, -10.0], [60.2, 60.3, 30.0]),
+        ([20.2, 45.1, 10.0], [50.2, 45.1, 40.0]),
+        ([45.1, 45.2, 10.0], [45.1, 45.2, 30.0]),
+    ];
+    for (row, tile) in [TileMode::Clamp, TileMode::Mirror, TileMode::Decal]
+        .into_iter()
+        .enumerate()
+    {
+        for (column, (start, end)) in circles.into_iter().enumerate() {
+            let (x, y) = (8.0 + 78.0 * column as f32, 8.0 + 98.0 * row as f32);
+            let shader = Shader::TwoCircleGradient {
+                start_center: Point::new(x + start[0] * 0.8, y + start[1]),
+                start_radius: start[2],
+                end_center: Point::new(x + end[0] * 0.8, y + end[1]),
+                end_radius: end[2],
+                stops: stops(&RAINBOW),
+                tile,
+            };
+            c.draw_rect(Rect::from_xywh(x, y, 72.0, 90.0), &Paint::new(shader));
+        }
+    }
+}
+
 fn gradient_conic(c: &mut Canvas) {
     for (i, start_angle) in [0.0, 1.0, -2.0].into_iter().enumerate() {
         let left = 15.0 + 128.0 * i as f32;
@@ -450,7 +487,7 @@ fn gradient_conic(c: &mut Canvas) {
 }
 
 /// 8 x 6 pixels with no symmetry, some of them translucent.
-pub(crate) fn test_image() -> Image {
+pub fn test_image() -> Image {
     static IMAGE: OnceLock<Image> = OnceLock::new();
     IMAGE
         .get_or_init(|| {
@@ -1805,6 +1842,339 @@ fn filter_backdrop(c: &mut Canvas) {
         let panel = RRect::uniform(Rect::from_ltrb(250.0, 180.0, 390.0, 290.0), 20.0);
         c.filter_backdrop(&panel, &[Filter::Blur(3.0), Filter::grayscale(1.0)]);
     });
+}
+
+/// In rows: gradients that repeat or go around, sizes and extend modes, transforms, blend
+/// modes, and the color of the text.
+const COLOR_GLYPHS: [u32; 40] = [
+    0xf0100, 0xf0102, 0xf0200, 0xf0201, 0xf0208, 0xf0210, 0xf0220, 0xf0240, //
+    0xf0300, 0xf0302, 0xf0500, 0xf0501, 0xf0502, 0xf0503, 0xf0504, 0xf0505, //
+    0xf0600, 0xf0601, 0xf0700, 0xf0702, 0xf0800, 0xf0802, 0xf0900, 0xf0903, //
+    0xf0a03, 0xf0a05, 0xf0a07, 0xf0a0b, 0xf0a0c, 0xf0a17, 0xf0a18, 0xf0a1b, //
+    0xf0b00, 0xf0b02, 0xf0c01, 0xf0d00, 0xf0e00, 0xf0e01, 0xf1000, 0xf1400,
+];
+
+/// All kinds of gradients, transforms and blend modes, in glyphs.
+fn text_color_font(c: &mut Canvas) {
+    let face = color();
+    let ink = Paint::fill(Color::new(0.1, 0.4, 0.2, 1.0));
+    let mut glyphs = COLOR_GLYPHS.iter().copied();
+    for row in 0..5 {
+        for column in 0..8 {
+            let Some(code) = glyphs.next() else { return };
+            let text: String = char::from_u32(code).into_iter().collect();
+            let paint = if row == 4 {
+                ink.clone().with_alpha(0.5)
+            } else {
+                ink.clone()
+            };
+            let origin = Point::new(4.0 + 49.0 * column as f32, 50.0 + 58.0 * row as f32);
+            c.draw_glyphs(&shape(face, &text, 46.0).run, origin, &paint);
+        }
+    }
+}
+
+/// Every weight, also outlined.
+fn text_variable(c: &mut Canvas) {
+    let face = variable();
+    let axis = face.axes()[0];
+    for step in 0..5 {
+        let weight = axis.min + (axis.max - axis.min) * step as f32 / 4.0;
+        let face = face.with_variations(&[(axis.tag, weight)]);
+        let run = shape(&face, "lijk", 50.0).run;
+        let y = 55.0 + 55.0 * step as f32;
+        c.draw_glyphs(&run, Point::new(20.0, y), &Paint::fill(Color::BLACK));
+        let outline = Paint::fill(Color::BLACK).with_stroke(Stroke::new(1.5));
+        c.draw_glyphs(&run, Point::new(210.0, y), &outline);
+    }
+}
+
+/// Two shapes, then what they have in common, and so on. Outlines show the pieces.
+fn path_ops(c: &mut Canvas) {
+    let mut star = PathBuilder::new();
+    for i in 0..5_u8 {
+        let angle = f32::from(i) * 0.8 * std::f32::consts::PI;
+        let p = Point::new(70.0 + 55.0 * angle.sin(), 70.0 - 55.0 * angle.cos());
+        if i == 0 {
+            star.move_to(p);
+        } else {
+            star.line_to(p);
+        }
+    }
+    star.close();
+    let star = star.finish(FillRule::NonZero);
+    let circle = RRect::uniform(Rect::from_xywh(52.0, 48.0, 70.0, 70.0), 35.0);
+    let circle = Path::from_rrect(&circle);
+    let results = [
+        star.clone(),
+        star.simplified().expect("finite"),
+        star.combine(&circle, PathOp::Union).expect("finite"),
+        star.combine(&circle, PathOp::Intersect).expect("finite"),
+        star.combine(&circle, PathOp::Difference).expect("finite"),
+        star.combine(&circle, PathOp::Xor).expect("finite"),
+    ];
+    let fill = Paint::fill(Color::new(0.3, 0.6, 0.9, 1.0));
+    let line = Paint::fill(Color::BLACK).with_stroke(Stroke::new(2.0));
+    for (i, path) in results.iter().enumerate() {
+        c.with_save(|c| {
+            c.concat(Affine::translate(
+                (i % 3) as f32 * 132.0,
+                (i / 3) as f32 * 145.0,
+            ));
+            c.draw_path(path, &fill);
+            c.draw_path(path, &line);
+        });
+    }
+}
+
+const CARD: Rect = Rect::from_ltrb(-55.0, -40.0, 55.0, 40.0);
+
+fn playing_card(c: &mut Canvas) {
+    let shape = RRect::uniform(CARD, 8.0);
+    c.draw_rrect(&shape, &Paint::fill(Color::new(0.2, 0.35, 0.7, 1.0)));
+    let text = shape_text("Việt 3D");
+    c.draw_glyphs(&text, Point::new(-44.0, 0.0), &Paint::fill(Color::WHITE));
+    for i in 0..6 {
+        let line = Rect::from_xywh(-44.0 + 15.0 * i as f32, 12.0, 8.0, 18.0);
+        c.draw_rect(line, &Paint::fill(Color::new(1.0, 0.7, 0.2, 1.0)));
+    }
+}
+
+fn shape_text(text: &str) -> pwart_core::GlyphRun {
+    shape(sans(), text, 22.0).run
+}
+
+/// Turned around each axis, seen from behind, and almost from the side.
+fn layer_3d(c: &mut Canvas) {
+    let perspective = Matrix4::perspective(250.0);
+    let turns = [
+        Matrix4::IDENTITY,
+        Matrix4::rotate_y(0.9),
+        Matrix4::rotate_x(0.9),
+        Matrix4::rotate_z(0.3).then(Matrix4::rotate_y(-0.7)),
+        Matrix4::rotate_y(2.6),
+        Matrix4::rotate_y(1.5),
+        Matrix4::translate(0.0, 0.0, 80.0).then(Matrix4::rotate_x(-0.8)),
+        Matrix4::translate(0.0, 0.0, -300.0),
+        Matrix4::rotate_x(0.4).then(Matrix4::rotate_y(0.5)),
+    ];
+    for (i, turn) in turns.into_iter().enumerate() {
+        c.with_save(|c| {
+            let (x, y) = (67.3 + 132.0 * (i % 3) as f32, 50.2 + 99.0 * (i / 3) as f32);
+            c.concat(Affine::translate(x, y));
+            c.with_layer_3d(
+                CARD,
+                &turn.then(perspective),
+                &LayerPaint::new(),
+                playing_card,
+            );
+        });
+    }
+}
+
+/// With clips, filters, blend modes and other layers, inside and outside.
+fn layer_3d_effects(c: &mut Canvas) {
+    let turn = Matrix4::rotate_y(0.7).then(Matrix4::perspective(250.0));
+    let shadow = Filter::DropShadow(DropShadow {
+        offset: Point::new(6.0, 8.0),
+        blur_sigma: 4.0,
+        color: Color::new(0.0, 0.0, 0.0, 0.6),
+    });
+    let stripes = Rect::from_ltrb(0.0, 30.0, 400.0, 60.0);
+    c.draw_rect(stripes, &Paint::fill(Color::new(0.9, 0.5, 0.4, 1.0)));
+    let at = |c: &mut Canvas, i: usize, f: &dyn Fn(&mut Canvas)| {
+        c.with_save(|c| {
+            let (x, y) = (67.0 + 132.0 * (i % 3) as f32, 70.0 + 140.0 * (i / 3) as f32);
+            c.concat(Affine::translate(x, y));
+            f(c);
+        });
+    };
+    at(c, 0, &|c| {
+        let layer = LayerPaint::new().with_filter(shadow.clone());
+        c.with_layer_3d(CARD, &turn, &layer, playing_card);
+    });
+    at(c, 1, &|c| {
+        let layer = LayerPaint::new()
+            .with_alpha(0.6)
+            .with_blend(BlendMode::Multiply);
+        c.with_layer_3d(CARD, &turn, &layer, playing_card);
+    });
+    at(c, 2, &|c| {
+        c.clip_rrect(&RRect::uniform(CARD, 40.0));
+        c.concat(Affine::scale(1.3, 1.3));
+        c.with_layer_3d(CARD, &turn, &LayerPaint::new(), playing_card);
+    });
+    // One inside of another, which flattens it first.
+    at(c, 3, &|c| {
+        c.with_layer_3d(CARD, &turn, &LayerPaint::new(), |c| {
+            c.draw_rect(CARD, &Paint::fill(Color::new(0.8, 0.9, 0.8, 1.0)));
+            let inner = Matrix4::rotate_x(0.9).then(Matrix4::perspective(150.0));
+            c.with_layer_3d(CARD, &inner, &LayerPaint::new(), playing_card);
+        });
+    });
+    // Groups, clips and blurs in a layer have nothing to do with the screen.
+    at(c, 4, &|c| {
+        c.with_layer_3d(CARD, &turn, &LayerPaint::new(), |c| {
+            c.clip_rrect(&RRect::uniform(CARD.outset(-4.0, -4.0), 30.0));
+            playing_card(c);
+            let half = Rect::from_ltrb(0.0, -40.0, 55.0, 40.0);
+            c.filter_backdrop(&RRect::uniform(half, 0.0), &[Filter::Blur(2.0)]);
+            c.with_layer(None, &LayerPaint::new().with_alpha(0.5), |c| {
+                c.draw_rect(CARD.outset(-20.0, -20.0), &Paint::fill(Color::BLACK));
+            });
+        });
+    });
+    at(c, 5, &|c| {
+        let layer = LayerPaint::new().with_filter(Filter::Blur(3.0));
+        c.with_layer_3d(CARD, &turn, &layer, playing_card);
+    });
+    // Hardly anything in a large layer, right at the edge of what is drawn.
+    c.with_save(|c| {
+        c.concat(Affine::translate(200.0, 150.0));
+        let bounds = Rect::from_ltrb(-190.0, -140.0, 190.0, 140.0);
+        c.with_layer_3d(bounds, &turn, &LayerPaint::new(), |c| {
+            let bar = Rect::from_xywh(-60.0, -8.0, 90.0, 6.0);
+            c.draw_rect(bar, &Paint::fill(Color::new(0.1, 0.5, 0.3, 1.0)));
+        });
+    });
+}
+
+/// The same programs in every picture, so that they are only read once.
+fn program(index: usize) -> Program {
+    const SOURCES: [&str; 6] = [
+        // Ripples around a point.
+        "param center: vec2; param time;
+         let wave = 0.5 + 0.5 * sin(distance(p, center) * 0.3 - time);
+         return vec4(mix(vec3(0.1, 0.2, 0.6), vec3(0.9), wave), 1);",
+        // Checkerboard with soft edges.
+        "param size;
+         let cell = p / size;
+         let wave = sin(cell * 3.14159);
+         let side = smoothstep(-0.2, 0.2, wave.x * wave.y);
+         return vec4(mix(vec3(0.9, 0.4, 0.2), vec3(1, 0.9, 0.7), side), 1);",
+        // An image seen through water.
+        "param strength;
+         let shift = vec2(sin(p.y * 0.2), cos(p.x * 0.15)) * strength;
+         return texture((p + shift) / 14);",
+        // Angles, conditions and transparency.
+        "param center: vec2;
+         let d = p - center;
+         let turns = (atan2(d.y, d.x) / 6.28318) % 1;
+         let r = length(d);
+         let is_ring = r > 20 && r < 50;
+         let color = clamp(abs((turns * 6 + vec3(0, 4, 2)) % 6 - 3) - 1, 0, 1);
+         return vec4(color, select(0.15, 1, is_ring));",
+        // A shape from distances.
+        "param center: vec2;
+         let q = abs(p - center) - vec2(30, 18);
+         let outside = max(q, 0);
+         let d = length(outside) + min(max(q.x, q.y), 0) - 12;
+         let glow = exp(-abs(d) / 6);
+         return vec4(0.1, 0.6, 0.5, select(glow, 1, d < 0));",
+        // The remaining functions.
+        "let a = pow(fract(p.x / 40), 2) + step(60, p.y) * 0.2;
+         let b = sqrt(p.y / 130) * (1 - floor(p.x / 66) * 0.4);
+         let c = dot(normalize(p + 1), vec2(0.6, 0.8)) * 0.8 + 0.05 * sign(p.x - 50);
+         return vec4(a, max(b, 0.1), c + 0.1 * ceil(log(p.y + 1.5) - 3), 1).zyxw;",
+    ];
+    static PROGRAMS: OnceLock<Vec<Program>> = OnceLock::new();
+    let compile = |source: &&str| Program::new(source).unwrap_or_else(|e| panic!("{e}"));
+    let programs = PROGRAMS.get_or_init(|| SOURCES.iter().map(compile).collect());
+    programs[index].clone()
+}
+
+fn programs(c: &mut Canvas) {
+    let params: [&[f32]; 6] = [
+        &[40.3, 50.2, 1.0],
+        &[17.3],
+        &[6.0],
+        &[60.2, 65.1],
+        &[62.0, 65.0],
+        &[],
+    ];
+    let rect = Rect::from_ltrb(0.0, 0.0, 122.0, 130.0);
+    for (i, params) in params.into_iter().enumerate() {
+        let shader = Shader::Program {
+            program: program(i),
+            params: params.into(),
+            image: (i == 2).then(test_image),
+        };
+        let paint = Paint::new(shader);
+        c.with_save(|c| {
+            c.concat(Affine::translate(
+                9.0 + 130.0 * (i % 3) as f32,
+                10.0 + 145.0 * (i / 3) as f32,
+            ));
+            match i {
+                0 => c.draw_rrect(&RRect::uniform(rect, 30.0), &paint),
+                1 => c.draw_rect(rect, &paint.with_blend(BlendMode::Multiply)),
+                5 => c.draw_rect(rect, &paint.with_alpha(0.7)),
+                _ => c.draw_rect(rect, &paint),
+            }
+        });
+    }
+}
+
+/// Colors that most screens cannot show. Here, they look like the closest ones that they
+/// can. On a wide target, the difference is larger.
+fn wide_color(c: &mut Canvas) {
+    let p3 = |r, g, b| Color::from_space(ColorSpace::DisplayP3, r, g, b);
+    let pairs = [
+        (Color::new(1.0, 0.0, 0.0, 1.0), p3(1.0, 0.0, 0.0)),
+        (Color::new(0.0, 1.0, 0.0, 1.0), p3(0.0, 1.0, 0.0)),
+        (Color::WHITE, Color::WHITE.brightened(3.0)),
+        (
+            p3(0.2, 0.7, 0.9),
+            Color::from_space(ColorSpace::Rec2020, 0.2, 0.7, 0.9),
+        ),
+    ];
+    for (i, (normal, wide)) in pairs.into_iter().enumerate() {
+        let x = 10.0 + 97.0 * i as f32;
+        c.draw_rect(Rect::from_xywh(x, 10.0, 87.0, 80.0), &Paint::fill(normal));
+        let inner = RRect::uniform(Rect::from_xywh(x + 20.0, 25.0, 47.0, 50.0), 12.0);
+        c.draw_rrect(&inner, &Paint::fill(wide).with_alpha(0.9));
+    }
+    let gradient = Shader::LinearGradient {
+        start: Point::new(10.0, 0.0),
+        end: Point::new(390.0, 0.0),
+        stops: [
+            Stop::new(0.0, p3(1.0, 0.1, 0.2)),
+            Stop::new(0.5, Color::WHITE.brightened(4.0)),
+            Stop::new(1.0, p3(0.0, 0.9, 0.3)),
+        ]
+        .into(),
+        tile: TileMode::Clamp,
+    };
+    c.draw_rect(
+        Rect::from_xywh(10.0, 100.0, 380.0, 40.0),
+        &Paint::new(gradient),
+    );
+    let spaces = [ColorSpace::Srgb, ColorSpace::DisplayP3, ColorSpace::Rec2020];
+    for (i, space) in spaces.into_iter().enumerate() {
+        let image = test_image().with_color_space(space);
+        let source = Rect::from_ltrb(0.0, 0.0, 8.0, 6.0);
+        let place = Rect::from_xywh(10.0 + 130.0 * i as f32, 150.0, 120.0, 80.0);
+        c.draw_image(
+            &image,
+            source,
+            place,
+            Sampling::Linear,
+            &Paint::fill(Color::BLACK),
+        );
+    }
+    // Effects have to keep the range.
+    let layer = LayerPaint::new()
+        .with_filter(Filter::Blur(3.0))
+        .with_filter(Filter::saturate(1.2))
+        .with_alpha(0.8);
+    c.with_layer(None, &layer, |c| {
+        let bright = Paint::fill(p3(1.0, 0.5, 0.0).brightened(2.0));
+        c.draw_rect(Rect::from_xywh(20.0, 245.0, 160.0, 40.0), &bright);
+    });
+    let plus = Paint::fill(p3(0.1, 0.3, 0.9)).with_blend(BlendMode::Plus);
+    c.draw_rect(Rect::from_xywh(210.0, 240.0, 170.0, 50.0), &plus);
+    let multiply = Paint::fill(p3(0.9, 0.6, 0.1)).with_blend(BlendMode::Multiply);
+    c.draw_rect(Rect::from_xywh(290.0, 225.0, 60.0, 70.0), &multiply);
 }
 
 #[cfg(test)]

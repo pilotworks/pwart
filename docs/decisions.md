@@ -76,9 +76,11 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 
 **Why:** perspective complicates AA, bounds, flattening and caching. CSS 3D transforms usually apply to a whole element, so the element can be drawn to a flat layer and composited with a 4×4 matrix.
 
-**Cost:** content magnified by perspective may look blurry.
+**Cost:** a layer has the same resolution everywhere, namely that of its nearest part. Parts that are far away have too many pixels and can flicker.
 
-**Revisit when:** the browser needs CSS 3D.
+**Done in M10** with `save_layer_3d`. Nothing else had to learn about perspective.
+
+**Revisit when:** strongly tilted layers matter. Smaller copies of the layer would help.
 
 ## D9. Data in tables, instances hold only indices
 
@@ -154,7 +156,7 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 
 **Cost:** soft edges inside a layer are rounded before blending. Modes that divide by small values, such as `ColorBurn`, `ColorDodge` and `Saturation`, magnify this to a few units.
 
-**Revisit when:** wide gamut or HDR is added in M10.
+**With wide color,** layers have the format of the target, which is `Rgba16Float`. See [D31](#d31-extended-srgb-for-wide-color-and-hdr).
 
 ## D18. Strokes are unions of pieces, not outlines
 
@@ -226,9 +228,9 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 
 **Cost:** a slow machine waits longer than intended, unless the host lowers the limit. A path of enormous detail that somebody really wants to see is refused, unless the host raises it.
 
-**With compute shaders,** only sorting edges into tiles counts, which is little work. How long the GPU takes is not limited, except by the number of edges per tile.
+**With compute shaders,** only sorting edges into tiles counts, which is little work. Each edge in a tile counts 32 steps for what it costs the GPU.
 
-**Revisit when:** a hostile picture is found that keeps the GPU busy for too long.
+**On the GPU,** the planner counts pixels, with factors for clips, filters, backdrops and programs. They were measured on one machine, and only have to tell a slow frame from one that never ends.
 
 ## D25. Write shaders in WGSL and translate them
 
@@ -255,3 +257,71 @@ Each entry records the choice, the reasoning, the cost and when to revisit it. W
 **Cost:** the backend needs compute shaders, or the CPU does all of it as before. The GPU also spends time on it, which matters if the GPU is the bottleneck.
 
 **Revisit when:** flattening becomes the slowest part, for example for maps with millions of edges.
+
+## D27. A fuzzer of our own
+
+**Considered:** `cargo-fuzz`, the usual choice. It needs a nightly compiler and another tool.
+
+**Why our own:** the part that matters is small. LLVM adds a counter to every branch, also with the stable compiler, and calls a function with their addresses. Keeping input that reaches new branches takes about 200 lines. In exchange, everyone can run it with `cargo run`, and it checks time and memory as well.
+
+**A backend that draws nothing** checks every command that the renderer gives to the GPU. This finds mistakes that graphics APIs may ignore, and tries hundreds of pictures per second.
+
+**Cost:** fewer and simpler ways to change input than libFuzzer has.
+
+**Revisit when:** it no longer finds anything, although there is something to find.
+
+## D28. Color glyphs are pictures
+
+**Considered:** images for each size, like bitmap emoji. A command of their own that renderers draw.
+
+**Why pictures:** a `COLR` glyph consists of paths, gradients, transforms and layers, which is what a `Picture` is. `Canvas` copies it while recording, so renderers, tiles and the search for changes did not need a single line. It stays sharp at any size.
+
+**Cost:** about 20 commands per glyph instead of one. Recording 1000 of them took 0.5 ms.
+
+**Revisit when:** a page full of such emoji is slow.
+
+## D29. Combine paths on a grid of whole numbers
+
+**Considered:** computing where curves cross directly, like Skia. That keeps the result exact, but every decision depends on floating point numbers, and two of them can contradict each other. Skia has worked on such cases for years.
+
+**Why a grid:** with lines between whole numbers, the question on which side a point lies has an exact answer. The shape can be off by a tiny amount, but never has a hole. Each line remembers which part of which curve it stands for, so the result consists of curves again. Newton's method then finds the exact crossings.
+
+**What went wrong first:** rounding a crossing to the grid can place it one step beside the end of a line. The tiny line between them met others again, one step farther in every round, without end. Crossings that close to an end now use the end.
+
+**Cost:** slower than a direct method for simple shapes. Curves that touch without crossing can count as crossing if they are closer than 1/2000 of their size.
+
+**Revisit when:** somebody combines paths in every frame.
+
+## D30. Interpret programs instead of compiling them
+
+**Considered:** translating them to WGSL and creating a pipeline for each, like Skia's runtime effects.
+
+**Why not:** creating a pipeline can take longer than a frame, and at least seven would be needed for each program, one for every kind of blending. Either the first frame stutters, or hosts have to announce programs in advance. Skia is known for the former.
+
+**Instead,** programs become a list of instructions in a storage buffer, and pipelines that always exist carry them out. New programs cost nothing, different ones can share a draw call, and no source code from strangers ever reaches a driver. The CPU renderer runs the same instructions, so the reference works for programs as well.
+
+**Cost:** time on the GPU, see [performance](performance.md#programs-and-layers-in-space). There are no loops, but that also means that every program ends.
+
+**Rare paints have pipelines of their own.** Programs, layers in space, gradients between two circles and converted images were in the shader for everything else at first. That made layers 16% slower, even in pictures without any of them.
+
+**Revisit when:** programs are used for more than effects. Popular ones could be compiled in the background, and interpreted until then.
+
+## D31. Extended sRGB for wide color and HDR
+
+**Considered:** linear light, which most HDR systems use. Or the space of the screen.
+
+**Why:** everything stays as it is: blending, gradients and filters work on the same numbers as before, and colors inside of sRGB look the same on every target. Only the limits at 0 and 1 are gone. macOS and iOS can show this directly.
+
+**Cost:** other systems want linear numbers, and need another pass at the end. 16-bit floats take twice the memory. Blend modes that are only defined from 0 to 1 cannot go beyond.
+
+**Images keep their own numbers** and are converted while drawing. Converting them to 8-bit sRGB first would lose the colors that they were made for.
+
+**Revisit when:** Windows or Android get wide color, or when HDR images are needed.
+
+## D32. Memory runs out with an error, not a crash
+
+**Why:** `create_buffer` and `create_texture` return a `Result`, and so does everything that needs them. The renderer gives up the frame, frees all caches and layers, and works again in the next one. A test lets every single allocation of all scenes fail once.
+
+**Cost:** nothing is drawn in that frame. Drawing without the part that did not fit would be nicer, but hard to get right for something so rare.
+
+**Not possible on the web,** where the answer comes too late.

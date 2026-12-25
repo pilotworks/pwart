@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use pwart_core::{Color, Picture, Point, Rect};
+use pwart_core::{Color, ColorRange, Picture, Point, Rect};
 use pwart_hal::{Backend, Extent, Load, Place, Texture, TextureFormat};
 use pwart_raster::PixelRect;
 
@@ -9,7 +9,7 @@ use crate::{
     filters::{device_rect, pixel_rect, trimmed},
     layers::{create_target, texture_size},
     masks::DEFAULT_WORK,
-    plan::{Caches, DEFAULT_LAYER_BYTES, Plan},
+    plan::{Caches, DEFAULT_LAYER_BYTES, DEFAULT_PIXELS, Plan},
     recorder::Recorder,
     shape::{ShapePipeline, Target, stored},
     tile_pipeline::{Placement, TilePipeline, TileTexture},
@@ -17,6 +17,8 @@ use crate::{
 };
 
 pub struct RendererOptions {
+    /// `Rgba16Float` holds colors outside of `0..=1`, for wide color and HDR. The system has
+    /// to be told that it is extended sRGB, encoded like usual and not linear.
     pub target_format: TextureFormat,
 }
 
@@ -36,8 +38,8 @@ pub struct FrameStats {
     /// Paths and glyphs that are missing, because this frame already had enough to
     /// do. Draw another frame to see them.
     pub postponed: usize,
-    /// Paths, glyphs and layers that are missing because they exceed the
-    /// [`RenderLimits`] on their own.
+    /// Whatever is missing because it exceeds the [`RenderLimits`], and will not appear
+    /// in the next frame either.
     pub refused: usize,
 }
 
@@ -53,6 +55,10 @@ pub struct RenderLimits {
     /// Memory for the textures of all layers and filters in a frame, in bytes. Frames
     /// with many layers get by with less, but take longer. Approximate.
     pub layer_bytes: u64,
+    /// Pixels that the GPU draws in each picture, counted again for everything on top of
+    /// each other. Clips, filters and special blend modes count several times. Systems
+    /// reset a GPU that is busy for seconds, which affects other programs as well.
+    pub pixels: u64,
 }
 
 impl Default for RenderLimits {
@@ -60,6 +66,7 @@ impl Default for RenderLimits {
         Self {
             path_steps: DEFAULT_WORK,
             layer_bytes: DEFAULT_LAYER_BYTES,
+            pixels: DEFAULT_PIXELS,
         }
     }
 }
@@ -131,8 +138,10 @@ impl<B: Backend> TileCache<B> {
     }
 
     /// A texture with at least the given size.
-    fn scratch(&mut self, (width, height): (u32, u32)) -> Option<&B::Texture> {
-        let (gpu, format) = self.owner.as_ref()?;
+    fn scratch(&mut self, (width, height): (u32, u32)) -> Result<Option<&B::Texture>, Error> {
+        let Some((gpu, format)) = &self.owner else {
+            return Ok(None);
+        };
         self.idle_frames = 0;
         let old = self
             .scratch
@@ -140,10 +149,10 @@ impl<B: Backend> TileCache<B> {
             .map_or((0, 0), |t| (t.width(), t.height()));
         if old.0 < width || old.1 < height {
             let (width, height) = (width.max(old.0), height.max(old.1));
-            let texture = create_target(gpu, "tile scratch", *format, width, height);
+            let texture = create_target(gpu, "tile scratch", *format, width, height)?;
             self.scratch = Some(texture);
         }
-        self.scratch.as_ref()
+        Ok(self.scratch.as_ref())
     }
 }
 
@@ -178,8 +187,8 @@ impl<B: Backend> Renderer<B> {
         let limits = gpu.capabilities();
         let mut renderer = Self {
             format,
-            shape: ShapePipeline::new(&gpu, format),
-            tiles: TilePipeline::new(&gpu, format),
+            shape: ShapePipeline::new(&gpu, format)?,
+            tiles: TilePipeline::new(&gpu, format)?,
             gpu,
             plan: Plan::default(),
             caches: Caches::new(limits.max_texture_size, limits.max_texture_layers),
@@ -191,6 +200,9 @@ impl<B: Backend> Renderer<B> {
             clock: None,
         };
         renderer.caches.masks.has_compute = limits.has_compute;
+        if format == TextureFormat::Rgba16Float {
+            renderer.plan.range = ColorRange::Wide;
+        }
         Ok(renderer)
     }
 
@@ -202,6 +214,7 @@ impl<B: Backend> Renderer<B> {
     pub fn set_limits(&mut self, limits: RenderLimits) {
         self.caches.masks.work_per_frame = limits.path_steps;
         self.caches.max_layer_bytes = limits.layer_bytes;
+        self.caches.max_pixels = limits.pixels;
         self.shape.set_max_layer_bytes(limits.layer_bytes);
     }
 
@@ -246,6 +259,33 @@ impl<B: Backend> Renderer<B> {
         target: &B::Texture,
         clear: Option<Color>,
     ) -> Result<(), Error> {
+        let result = self.try_render(picture, target, clear);
+        self.free_memory_after(&result);
+        result
+    }
+
+    /// Gives back the memory of everything that can be made again: masks, images, layers.
+    /// The next frame takes longer. For when the system asks for it, or when nothing will
+    /// be drawn for a while. A [`TileCache`] is separate, and can just be dropped.
+    pub fn free_memory(&mut self) {
+        self.caches.masks.slots.reset();
+        self.caches.small_images.reset();
+        self.shape.free_memory(&self.gpu);
+    }
+
+    /// Without this, the next frame would fail as well.
+    fn free_memory_after(&mut self, result: &Result<(), Error>) {
+        if matches!(result, Err(Error::OutOfMemory)) {
+            self.free_memory();
+        }
+    }
+
+    fn try_render(
+        &mut self,
+        picture: &Picture,
+        target: &B::Texture,
+        clear: Option<Color>,
+    ) -> Result<(), Error> {
         self.begin_frame();
         let bounds = Rect::from_ltrb(0.0, 0.0, target.width() as f32, target.height() as f32);
         let recorder = self.draw(picture, bounds, target, clear)?;
@@ -264,6 +304,22 @@ impl<B: Backend> Renderer<B> {
     /// blend modes and backdrop filters only see the picture and its background, not
     /// what is on the target, and backdrop filters also read what is out of view.
     pub fn render_tiled(
+        &mut self,
+        cache: &mut TileCache<B>,
+        content: &TiledPicture<'_>,
+        target: &B::Texture,
+        clear: Option<Color>,
+    ) -> Result<(), Error> {
+        let result = self.try_render_tiled(cache, content, target, clear);
+        if matches!(result, Err(Error::OutOfMemory)) {
+            // Some of its tiles may never have been drawn.
+            *cache = TileCache::new();
+        }
+        self.free_memory_after(&result);
+        result
+    }
+
+    fn try_render_tiled(
         &mut self,
         cache: &mut TileCache<B>,
         content: &TiledPicture<'_>,
@@ -301,7 +357,7 @@ impl<B: Backend> Renderer<B> {
             let grid = &mut cache.grid;
             if grid.reserve(whole.right, whole.bottom, max_tiles) || cache.tiles.is_none() {
                 let (size, count) = (grid.tile_size as u32, grid.capacity() as u32);
-                cache.tiles = Some(self.tiles.create_texture(&self.gpu, size, count));
+                cache.tiles = Some(self.tiles.create_texture(&self.gpu, size, count)?);
             }
             let started = self.now();
             grid.update(content.picture, content.background, &mut self.caches.runs);
@@ -326,7 +382,7 @@ impl<B: Backend> Renderer<B> {
         };
         self.stats.uploaded_bytes += self.tiles.upload(&self.gpu, &visible, &placement)?;
         let mut recorder = self.recorder();
-        let load = clear.map_or(Load::Keep, |c| Load::Clear(stored(c)));
+        let load = clear.map_or(Load::Keep, |c| Load::Clear(stored(c, self.plan.range)));
         if let Some(tiles) = &cache.tiles {
             self.tiles
                 .draw(&mut recorder, tiles, visible.len(), target, load);
@@ -353,7 +409,8 @@ impl<B: Backend> Renderer<B> {
         let max = self.gpu.capabilities().max_texture_size;
         let needed = trimmed(pixel_rect(cache.grid.needed_for(area)), area, max as i32);
         let size = texture_size(needed.width(), needed.height(), max);
-        let (Some(scratch), background) = (cache.scratch(size).cloned(), content.background) else {
+        let (Some(scratch), background) = (cache.scratch(size)?.cloned(), content.background)
+        else {
             return Ok(());
         };
         let needed_device = device_rect(needed);
@@ -426,7 +483,7 @@ impl<B: Backend> Renderer<B> {
             clear,
         };
         self.shape
-            .encode(&self.gpu, &mut recorder, &self.plan, &target);
+            .encode(&self.gpu, &mut recorder, &self.plan, &target)?;
         // Do not keep images alive until the next frame.
         self.plan.images.clear();
         self.stats.passes = recorder.passes;
@@ -452,6 +509,37 @@ impl<B: Backend> Renderer<B> {
         self.refused_layers = 0;
         self.caches.masks.begin_frame();
         self.times = FrameTimes::default();
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use pwart_core::Affine;
+    use pwart_testing::{CheckingBackend, scenes};
+
+    use super::*;
+
+    #[test]
+    fn a_failed_frame_gives_back_everything() {
+        let gpu = CheckingBackend::default();
+        let options = RendererOptions {
+            target_format: TextureFormat::Rgba8Unorm,
+        };
+        let mut renderer = Renderer::new(gpu.clone(), options).unwrap();
+        let target = gpu.target(scenes::WIDTH, scenes::HEIGHT);
+        let draw = |renderer: &mut Renderer<_>, name: &str| {
+            let picture = scenes::find(name).unwrap().picture(Affine::IDENTITY);
+            renderer.render(&picture, &target, Some(Color::WHITE))
+        };
+        draw(&mut renderer, "layer_nested").unwrap();
+        draw(&mut renderer, "text_sizes").unwrap();
+        assert!(renderer.shape.layer_bytes() > 0);
+        assert!(renderer.caches.masks.slots.page_count() > 0);
+        gpu.set_room(Some(0));
+        let result = draw(&mut renderer, "filter_blur");
+        assert!(matches!(result, Err(Error::OutOfMemory)));
+        assert_eq!(renderer.shape.layer_bytes(), 0);
+        assert_eq!(renderer.caches.masks.slots.page_count(), 0);
     }
 }
 

@@ -1,10 +1,10 @@
 use std::ops::Range;
 
 use bytemuck::cast_slice;
-use pwart_core::{BlendMode, Color, Rect};
+use pwart_core::{BlendMode, Color, ColorRange, Rect};
 use pwart_hal::{
-    Attribute, Backend, Binding, Blend, BlendFactor, BufferUsage, Extent, Load, PipelineDescriptor,
-    Place, RenderPass, Resource, ShaderSource, Texture, TextureFormat,
+    Attribute, Backend, Binding, Blend, BlendFactor, BufferUsage, Extent, Load, OutOfMemory,
+    PipelineDescriptor, Place, RenderPass, Resource, ShaderSource, Texture, TextureFormat,
 };
 
 use crate::{
@@ -56,6 +56,9 @@ pub(crate) struct ShapePipeline<B: Backend> {
     fixed: [B::Pipeline; 6],
     /// For all other modes.
     backdrop_pipeline: B::Pipeline,
+    /// The same for `Batch::is_special`.
+    fixed_special: [B::Pipeline; 6],
+    backdrop_special: B::Pipeline,
     layout: B::BindGroupLayout,
     bind_group: B::BindGroup,
     /// One `Frame` per layer, selected by an offset.
@@ -76,28 +79,28 @@ pub(crate) struct ShapePipeline<B: Backend> {
 }
 
 impl<B: Backend> ShapePipeline<B> {
-    pub fn new(gpu: &B, format: TextureFormat) -> Self {
+    pub fn new(gpu: &B, format: TextureFormat) -> Result<Self, OutOfMemory> {
         // In the order of the binding numbers in the shader.
         let mut bindings = vec![Binding::Uniform];
         bindings.extend([Binding::Storage; TABLES]);
         bindings.extend([Binding::TextureArray; 2]);
         let layout = gpu.create_bind_group_layout("shape", &bindings);
-        let frames = GrowBuffer::new(gpu, "layer uniforms", BufferUsage::Uniform);
+        let frames = GrowBuffer::new(gpu, "layer uniforms", BufferUsage::Uniform)?;
+        let table = |label| GrowBuffer::new(gpu, label, BufferUsage::Storage);
         let tables = [
-            "transforms",
-            "paints",
-            "gradient stops",
-            "rrects",
-            "clips",
-            "masks",
-            "shadows",
-        ]
-        .map(|label| GrowBuffer::new(gpu, label, BufferUsage::Storage));
-        let instances = GrowBuffer::new(gpu, "instances", BufferUsage::Vertex);
-        let images = ImageCache::new(gpu);
+            table("transforms")?,
+            table("paints")?,
+            table("gradient stops")?,
+            table("rrects")?,
+            table("clips")?,
+            table("masks")?,
+            table("shadows")?,
+        ];
+        let instances = GrowBuffer::new(gpu, "instances", BufferUsage::Vertex)?;
+        let images = ImageCache::new(gpu)?;
         let atlases = [
-            Atlas::new(gpu, "mask atlas", TextureFormat::R8Unorm),
-            Atlas::new(gpu, "small image atlas", TextureFormat::Rgba8Unorm),
+            Atlas::new(gpu, "mask atlas", TextureFormat::R8Unorm)?,
+            Atlas::new(gpu, "small image atlas", TextureFormat::Rgba8Unorm)?,
         ];
 
         let shader = gpu.create_shader(&ShaderSource {
@@ -105,14 +108,18 @@ impl<B: Backend> ShapePipeline<B> {
             wgsl: include_str!("shaders/shape.wgsl"),
         });
         let layouts = [&layout, images.layout(), images.layout()];
-        let pipeline = |blend| create_pipeline(gpu, &shader, &layouts, format, blend);
-        Self {
-            fixed: FIXED_MODES.map(|mode| pipeline(BatchBlend::Fixed(mode))),
-            backdrop_pipeline: pipeline(BatchBlend::Backdrop),
+        let pipeline =
+            |blend, is_special| create_pipeline(gpu, &shader, &layouts, format, blend, is_special);
+        let has_compute = gpu.capabilities().has_compute;
+        Ok(Self {
+            fixed: FIXED_MODES.map(|mode| pipeline(BatchBlend::Fixed(mode), false)),
+            backdrop_pipeline: pipeline(BatchBlend::Backdrop, false),
+            fixed_special: FIXED_MODES.map(|mode| pipeline(BatchBlend::Fixed(mode), true)),
+            backdrop_special: pipeline(BatchBlend::Backdrop, true),
             layers: LayerPool::new(),
-            filters: FilterPipeline::new(gpu, images.layout()),
+            filters: FilterPipeline::new(gpu, images.layout())?,
             format,
-            backdrop: Backdrop::new(gpu, images.layout(), format),
+            backdrop: Backdrop::new(gpu, images.layout(), format)?,
             bind_group: create_bind_group(gpu, &layout, &frames, &tables, &atlases),
             layout,
             frames,
@@ -120,11 +127,35 @@ impl<B: Backend> ShapePipeline<B> {
             instances,
             images,
             atlases,
-            coverage: gpu
-                .capabilities()
-                .has_compute
-                .then(|| CoveragePipeline::new(gpu)),
+            coverage: if has_compute {
+                Some(CoveragePipeline::new(gpu)?)
+            } else {
+                None
+            },
+        })
+    }
+
+    /// Gives back everything that can be made again. `Caches` has to forget its slots.
+    pub fn free_memory(&mut self, gpu: &B) {
+        self.images.clear();
+        self.layers.clear();
+        for atlas in &mut self.atlases {
+            atlas.clear();
         }
+        if let Ok(new) = Backdrop::new(gpu, self.images.layout(), self.format) {
+            self.backdrop = new;
+        }
+        if let Some(coverage) = &mut self.coverage {
+            coverage.free_memory(gpu);
+        }
+        self.filters.free_memory(gpu);
+        self.frames.shrink(gpu);
+        self.instances.shrink(gpu);
+        for table in &mut self.tables {
+            table.shrink(gpu);
+        }
+        self.bind_group =
+            create_bind_group(gpu, &self.layout, &self.frames, &self.tables, &self.atlases);
     }
 
     pub fn upload(
@@ -151,8 +182,8 @@ impl<B: Backend> ShapePipeline<B> {
         ];
         let [mask_atlas, image_atlas] = &mut self.atlases;
         uploaded += caches.masks.slots.upload_bytes() + caches.small_images.upload_bytes();
-        let (mut replaced, jobs) = mask_atlas.sync(gpu, &mut caches.masks.slots);
-        replaced |= image_atlas.sync(gpu, &mut caches.small_images).0;
+        let (mut replaced, jobs) = mask_atlas.sync(gpu, &mut caches.masks.slots)?;
+        replaced |= image_atlas.sync(gpu, &mut caches.small_images)?.0;
 
         // One per layer, as far apart as dynamic offsets have to be.
         let limits = gpu.capabilities();
@@ -217,17 +248,32 @@ impl<B: Backend> ShapePipeline<B> {
 
     /// Records everything, layer by layer.
     ///
-    /// `upload` must have been called with the same plan.
+    /// `upload` must have been called with the same plan. After an error, nothing that was
+    /// recorded may be submitted.
     pub fn encode(
         &mut self,
         gpu: &B,
         recorder: &mut Recorder<B>,
         plan: &Plan,
         target: &Target<'_, B>,
-    ) {
-        let limits = gpu.capabilities();
+    ) -> Result<(), OutOfMemory> {
         // Drawing changes the pool, but nothing else.
         let mut pool = std::mem::replace(&mut self.layers, LayerPool::new());
+        let result = self.encode_layers(gpu, recorder, plan, target, &mut pool);
+        pool.end_frame();
+        self.layers = pool;
+        result
+    }
+
+    fn encode_layers(
+        &mut self,
+        gpu: &B,
+        recorder: &mut Recorder<B>,
+        plan: &Plan,
+        target: &Target<'_, B>,
+        pool: &mut LayerPool<B>,
+    ) -> Result<(), OutOfMemory> {
+        let limits = gpu.capabilities();
         // Index into the pool, for each layer that was begun. `usize::MAX` for others.
         let mut slots = vec![usize::MAX; plan.layer_count as usize];
         let target_id = plan.layers.last().map(|layer| layer.id);
@@ -239,7 +285,7 @@ impl<B: Backend> ShapePipeline<B> {
             } else {
                 let slot = &mut slots[layer.id as usize];
                 if *slot == usize::MAX {
-                    *slot = pool.acquire(gpu, self.images.layout(), self.format, size);
+                    *slot = pool.acquire(gpu, self.images.layout(), self.format, size)?;
                 }
                 pool.get(*slot).texture.clone()
             };
@@ -247,13 +293,13 @@ impl<B: Backend> ShapePipeline<B> {
             if batches.any(|batch| batch.blend == BatchBlend::Backdrop) {
                 let (width, height) = (texture.width(), texture.height());
                 self.backdrop
-                    .reserve(gpu, self.images.layout(), width, height);
+                    .reserve(gpu, self.images.layout(), width, height)?;
             }
             let offset = index as u32 * limits.uniform_alignment;
             let mut recording = LayerRecording {
                 pipeline: self,
                 gpu,
-                pool: &mut pool,
+                pool,
                 plan,
                 layer,
                 frame_offset: offset,
@@ -263,21 +309,20 @@ impl<B: Backend> ShapePipeline<B> {
             };
             let load = match (layer.starts_with, target.clear) {
                 (Start::Transparent, _) => Load::Clear([0.0; 4]),
-                (Start::Target, Some(color)) => Load::Clear(stored(color)),
+                (Start::Target, Some(color)) => Load::Clear(stored(color, plan.range)),
                 (Start::Target, None) | (Start::EarlierParts, _) => Load::Keep,
             };
-            recording.record(recorder, load);
+            recording.record(recorder, load)?;
             for child in &layer.children {
                 pool.release(slots[*child as usize]);
             }
             if layer.is_last && !is_target {
                 let slot = slots[layer.id as usize];
                 slots[layer.id as usize] =
-                    self.filter(gpu, recorder, &mut pool, plan, &layer.filters, slot);
+                    self.filter(gpu, recorder, pool, plan, &layer.filters, slot)?;
             }
         }
-        pool.end_frame();
-        self.layers = pool;
+        Ok(())
     }
 
     /// Applies filters to a texture of the pool, and gives it back. Returns the one
@@ -290,25 +335,29 @@ impl<B: Backend> ShapePipeline<B> {
         plan: &Plan,
         range: &Range<usize>,
         input: usize,
-    ) -> usize {
+    ) -> Result<usize, OutOfMemory> {
         if range.is_empty() {
-            return input;
+            return Ok(input);
         }
         let passes = &plan.filter_passes;
         let result = self
             .filters
-            .encode(gpu, recorder, pool, passes, range.clone(), input);
+            .encode(gpu, recorder, pool, passes, range.clone(), input)?;
         pool.release(input);
-        result
+        Ok(result)
     }
 
-    fn pipeline(&self, blend: BatchBlend) -> &B::Pipeline {
-        let fixed = |mode| FIXED_MODES.iter().position(|m| *m == mode);
-        match blend {
-            BatchBlend::Fixed(mode) => fixed(mode).map(|i| &self.fixed[i]),
+    fn pipeline(&self, batch: &Batch) -> &B::Pipeline {
+        let (fixed, backdrop) = if batch.is_special {
+            (&self.fixed_special, &self.backdrop_special)
+        } else {
+            (&self.fixed, &self.backdrop_pipeline)
+        };
+        let index = match batch.blend {
+            BatchBlend::Fixed(mode) => FIXED_MODES.iter().position(|m| *m == mode),
             BatchBlend::Backdrop => None,
-        }
-        .unwrap_or(&self.backdrop_pipeline)
+        };
+        index.map_or(backdrop, |i| &fixed[i])
     }
 
     /// See `LayerPool::max_bytes`.
@@ -349,7 +398,7 @@ struct LayerRecording<'a, B: Backend> {
 
 impl<B: Backend> LayerRecording<'_, B> {
     /// A new pass begins wherever the target has to be copied.
-    fn record(&mut self, recorder: &mut Recorder<B>, first: Load) {
+    fn record(&mut self, recorder: &mut Recorder<B>, first: Load) -> Result<(), OutOfMemory> {
         let plan = self.plan;
         let batches = self.layer.batches.iter();
         let mut batches = batches.map(|i| &plan.batches[*i as usize]).peekable();
@@ -371,17 +420,21 @@ impl<B: Backend> LayerRecording<'_, B> {
             }
             load = Load::Keep;
             let Some(batch) = batches.next() else {
-                return;
+                return Ok(());
             };
             self.copy_backdrop(recorder, batch.bounds);
-            waiting = Some((batch, self.filter_backdrop(recorder, batch)));
+            waiting = Some((batch, self.filter_backdrop(recorder, batch)?));
         }
     }
 
     /// Where the filtered copy of the target is in the pool, if the batch needs one.
-    fn filter_backdrop(&mut self, recorder: &mut Recorder<B>, batch: &Batch) -> Option<usize> {
+    fn filter_backdrop(
+        &mut self,
+        recorder: &mut Recorder<B>,
+        batch: &Batch,
+    ) -> Result<Option<usize>, OutOfMemory> {
         let Some(BatchTexture::Backdrop(index)) = batch.texture else {
-            return None;
+            return Ok(None);
         };
         let backdrop = &self.plan.backdrops[index as usize];
         let (width, height) = (backdrop.area.width(), backdrop.area.height());
@@ -389,7 +442,7 @@ impl<B: Backend> LayerRecording<'_, B> {
         let size = texture_size(width as u32, height as u32, max);
         let pipeline = self.pipeline;
         let layout = pipeline.images.layout();
-        let input = self.pool.acquire(self.gpu, layout, pipeline.format, size);
+        let input = self.pool.acquire(self.gpu, layout, pipeline.format, size)?;
         let origin = Some(Place::default());
         self.copy(
             recorder,
@@ -398,7 +451,8 @@ impl<B: Backend> LayerRecording<'_, B> {
             origin,
         );
         let range = &backdrop.filters;
-        Some(pipeline.filter(self.gpu, recorder, self.pool, self.plan, range, input))
+        let result = pipeline.filter(self.gpu, recorder, self.pool, self.plan, range, input)?;
+        Ok(Some(result))
     }
 
     fn bind_group(&self, texture: Option<BatchTexture>, filtered: Option<usize>) -> &B::BindGroup {
@@ -431,7 +485,7 @@ impl<B: Backend> LayerRecording<'_, B> {
 
     fn draw(&self, pass: &mut B::Pass<'_>, batch: &Batch, filtered: Option<usize>) {
         let pipeline = self.pipeline;
-        pass.set_pipeline(pipeline.pipeline(batch.blend));
+        pass.set_pipeline(pipeline.pipeline(batch));
         let texture = self.bind_group(batch.texture, filtered);
         pass.set_bind_group(1, texture, 0);
         pass.draw(6, batch.instances.clone());
@@ -475,8 +529,8 @@ fn layer_size(layer: &LayerPlan, max: u32) -> (u32, u32) {
 }
 
 /// The color as it is in a target.
-pub(crate) fn stored(color: Color) -> [f64; 4] {
-    color.premultiplied().map(f64::from)
+pub(crate) fn stored(color: Color, range: ColorRange) -> [f64; 4] {
+    color.premultiplied_in(range).map(f64::from)
 }
 
 fn create_bind_group<B: Backend>(
@@ -519,14 +573,17 @@ fn create_pipeline<B: Backend>(
     layouts: &[&B::BindGroupLayout],
     format: TextureFormat,
     blend: BatchBlend,
+    is_special: bool,
 ) -> B::Pipeline {
     gpu.create_pipeline(&PipelineDescriptor {
-        label: &format!("shape {blend:?}"),
+        label: &format!("{} {blend:?}", if is_special { "special" } else { "shape" }),
         shader,
         vertex_entry: "vs_main",
-        fragment_entry: match blend {
-            BatchBlend::Fixed(_) => "fs_main",
-            BatchBlend::Backdrop => "fs_backdrop",
+        fragment_entry: match (blend, is_special) {
+            (BatchBlend::Fixed(_), false) => "fs_main",
+            (BatchBlend::Backdrop, false) => "fs_backdrop",
+            (BatchBlend::Fixed(_), true) => "fs_special",
+            (BatchBlend::Backdrop, true) => "fs_special_backdrop",
         },
         layouts,
         attributes: &INSTANCE,

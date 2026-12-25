@@ -4,7 +4,7 @@ A general-purpose, cross-platform 2D graphics library that runs on the GPU, writ
 
 It is meant for anything that draws in 2D: app UIs, editors, charts, 2D games, browsers. A custom browser is the first user and helps decide what gets built first, but the library knows nothing about HTML or CSS.
 
-> **Status: M9 is written, except for phones.** `Canvas` draws text with color emoji, and fills or strokes rounded rects and arbitrary paths, with colors, gradients and images. It supports nested clips, layers with group opacity, all blend modes of CSS, box shadows, blurs and the other filters of CSS, and any affine transform, on the GPU and on the CPU. Long pages scroll at 120 Hz on the development machine, because finished parts are kept as tiles. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
+> **Status: M10 is written, except for phones and bindings for other languages.** `Canvas` draws text with color emoji, and fills or strokes rounded rects and arbitrary paths, with colors, gradients and images. It supports nested clips, layers with group opacity, all blend modes of CSS, box shadows, blurs and the other filters of CSS, any affine transform, layers that turn in space, variable and color fonts, small programs as paints, and wide color, on the GPU and on the CPU. Long pages scroll at 120 Hz on the development machine, because finished parts are kept as tiles. Everything below is a goal. Actual progress is tracked in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md).
 
 ## Goals
 

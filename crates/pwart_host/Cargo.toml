@@ -16,5 +16,6 @@ winit.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
 objc2-quartz-core.workspace = true
 raw-window-metal.workspace = true

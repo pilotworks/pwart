@@ -5,6 +5,7 @@ use objc2::{
     runtime::ProtocolObject,
 };
 use objc2_core_foundation::CGSize;
+use objc2_core_graphics::{CGColorSpace, kCGColorSpaceExtendedSRGB, kCGColorSpaceSRGB};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use pwart::{
     backend::metal::{MetalBackend, MetalTexture, objc2_metal::MTLPixelFormat},
@@ -28,13 +29,18 @@ pub struct MetalSurface {
     backend: MetalBackend,
     /// The layer is part of its view.
     window: Arc<Window>,
+    is_wide: bool,
 }
 
 impl Surface for MetalSurface {
     type Backend = MetalBackend;
     type Frame = Retained<ProtocolObject<dyn CAMetalDrawable>>;
 
-    fn new(_: &ActiveEventLoop, window: Arc<Window>) -> Result<Self, Box<dyn Error>> {
+    fn new(
+        _: &ActiveEventLoop,
+        window: Arc<Window>,
+        is_wide: bool,
+    ) -> Result<Self, Box<dyn Error>> {
         let RawWindowHandle::AppKit(handle) = window.window_handle()?.as_raw() else {
             return Err("this is not a window of macOS".into());
         };
@@ -46,13 +52,25 @@ impl Surface for MetalSurface {
         let layer: Retained<CAMetalLayer> = layer.ok_or("the window has no layer")?;
         let backend = backend()?;
         layer.setDevice(Some(backend.device()));
-        layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        // Without a color space, the numbers would mean the colors of this screen, and look
+        // too saturated on most.
+        // SAFETY: These are constants of the system.
+        let (srgb, extended) = unsafe { (kCGColorSpaceSRGB, kCGColorSpaceExtendedSRGB) };
+        let space = CGColorSpace::with_name(Some(if is_wide { extended } else { srgb }));
+        layer.setColorspace(space.as_deref());
+        layer.setPixelFormat(if is_wide {
+            MTLPixelFormat::RGBA16Float
+        } else {
+            MTLPixelFormat::BGRA8Unorm
+        });
+        layer.setWantsExtendedDynamicRangeContent(is_wide);
         // Speeds up blend modes that read what is below.
         layer.setFramebufferOnly(false);
         let mut surface = Self {
             layer,
             backend,
             window,
+            is_wide,
         };
         surface.resize(surface.window.inner_size());
         Ok(surface)
@@ -63,7 +81,11 @@ impl Surface for MetalSurface {
     }
 
     fn format(&self) -> TextureFormat {
-        TextureFormat::Bgra8Unorm
+        if self.is_wide {
+            TextureFormat::Rgba16Float
+        } else {
+            TextureFormat::Bgra8Unorm
+        }
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>) {

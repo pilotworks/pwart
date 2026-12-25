@@ -11,6 +11,7 @@ workspace = true
 harfrust.workspace = true
 png.workspace = true
 pwart_core.workspace = true
+read-fonts.workspace = true
 
 [dev-dependencies]
 font-test-data.workspace = true

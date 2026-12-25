@@ -1,7 +1,8 @@
 use crate::{
-    Affine, BoxShadow, FillRule, Filter, FiltersId, GlyphRun, GlyphRunId, Image, Join, LayerId,
-    LayerPaint, Op, Paint, PaintId, Path, PathBuilder, PathId, Picture, Point, RRect, RRectId,
-    Radius, Rect, Sampling, Shader, Stroke, StrokeId, Style, TileMode, picture::Inner,
+    Affine, BoxShadow, Color, FillRule, Filter, FiltersId, GlyphRun, GlyphRunId, Image, Join,
+    LayerId, LayerPaint, Matrix4, MatrixId, Op, Paint, PaintId, Path, PathBuilder, PathId, Picture,
+    Point, PositionedGlyph, RRect, RRectId, Radius, Rect, Sampling, Shader, Stroke, StrokeId,
+    Style, TileMode, picture::Inner,
 };
 
 /// Records drawing commands into a [`Picture`]. Never draws anything itself.
@@ -26,6 +27,7 @@ impl Canvas {
                 glyph_runs: Vec::new(),
                 strokes: Vec::new(),
                 layers: Vec::new(),
+                matrices: Vec::new(),
                 filters: Vec::new(),
             },
             last_paint: None,
@@ -67,6 +69,30 @@ impl Canvas {
         self.recording.ops.push(Op::SaveLayer { bounds, paint });
     }
 
+    /// Like [`save_layer`](Self::save_layer), but turns the finished layer in space, inside
+    /// of the current transform. What is drawn into it stays flat.
+    ///
+    /// `bounds` is required, because the layer needs a size of its own: as many pixels as it
+    /// covers on screen where it is closest to the viewer. Content outside is cut off.
+    /// Nothing is drawn for layers that are seen from the side or are behind the viewer. The
+    /// back shows the content mirrored, see [`Matrix4::shows_front`].
+    ///
+    /// Layers do not cut through each other: later ones are on top, so draw those that are
+    /// farther away first. To turn several layers together, combine their matrices.
+    pub fn save_layer_3d(&mut self, bounds: Rect, matrix: &Matrix4, layer: &LayerPaint) {
+        if bounds.is_empty() || !bounds.is_finite() {
+            return self.save_layer(Some(Rect::default()), layer);
+        }
+        self.depth += 1;
+        self.recording.layers.push(layer.canonical());
+        self.recording.matrices.push(*matrix);
+        self.recording.ops.push(Op::SaveLayer3d {
+            bounds,
+            matrix: MatrixId((self.recording.matrices.len() - 1) as u32),
+            paint: LayerId((self.recording.layers.len() - 1) as u32),
+        });
+    }
+
     /// Undoes every state change since the matching `save`. Finishes the layer if
     /// it was a `save_layer`.
     pub fn restore(&mut self) {
@@ -91,6 +117,18 @@ impl Canvas {
         f: impl FnOnce(&mut Self),
     ) {
         self.save_layer(bounds, layer);
+        self.run_and_restore(f);
+    }
+
+    /// Runs `f` between `save_layer_3d` and `restore`.
+    pub fn with_layer_3d(
+        &mut self,
+        bounds: Rect,
+        matrix: &Matrix4,
+        layer: &LayerPaint,
+        f: impl FnOnce(&mut Self),
+    ) {
+        self.save_layer_3d(bounds, matrix, layer);
         self.run_and_restore(f);
     }
 
@@ -276,6 +314,60 @@ impl Canvas {
         if !is_usable || run.glyphs.is_empty() {
             return;
         }
+        // Without a single color, there is none to give to such glyphs.
+        let (foreground, alpha) = match paint.shader {
+            Shader::Solid(color) => (Color { a: 1.0, ..color }, color.a),
+            _ => (Color::BLACK, 1.0),
+        };
+        let picture = |glyph: &PositionedGlyph| run.font.picture(glyph.id, foreground);
+        if !run.glyphs.iter().any(|glyph| picture(glyph).is_some()) {
+            return self.draw_run(run, origin, paint);
+        }
+        let mut plain = Vec::new();
+        for glyph in run.glyphs.iter() {
+            let Some(picture) = picture(glyph) else {
+                plain.push(*glyph);
+                continue;
+            };
+            // Glyphs may overlap, so the order matters.
+            self.draw_plain_glyphs(run, std::mem::take(&mut plain), origin, paint);
+            let place = Affine::scale(run.size, run.size).then(Affine::translate(
+                origin.x + glyph.offset.x,
+                origin.y + glyph.offset.y,
+            ));
+            if !place.is_finite() {
+                continue;
+            }
+            let layer = LayerPaint::new()
+                .with_alpha(alpha * paint.alpha)
+                .with_blend(paint.blend);
+            if layer == LayerPaint::new() {
+                self.draw_picture(&picture, place);
+            } else {
+                self.with_layer(None, &layer, |canvas| canvas.draw_picture(&picture, place));
+            }
+        }
+        self.draw_plain_glyphs(run, plain, origin, paint);
+    }
+
+    /// Some of the glyphs of a run.
+    fn draw_plain_glyphs(
+        &mut self,
+        run: &GlyphRun,
+        glyphs: Vec<PositionedGlyph>,
+        origin: Point,
+        paint: &Paint,
+    ) {
+        if !glyphs.is_empty() {
+            let run = GlyphRun {
+                glyphs: glyphs.into(),
+                ..run.clone()
+            };
+            self.draw_run(&run, origin, paint);
+        }
+    }
+
+    fn draw_run(&mut self, run: &GlyphRun, origin: Point, paint: &Paint) {
         let Some(stroke) = self.add_stroke(&paint.style) else {
             return;
         };
@@ -388,6 +480,7 @@ impl Canvas {
         let (paths, runs) = (start(to.paths.len()), start(to.glyph_runs.len()));
         let (strokes, layers) = (start(to.strokes.len()), start(to.layers.len()));
         let filters = start(to.filters.len());
+        let matrices = start(to.matrices.len());
         to.paints.extend_from_slice(picture.paints());
         to.rrects.extend_from_slice(picture.rrects());
         to.paths.extend_from_slice(picture.paths());
@@ -395,12 +488,17 @@ impl Canvas {
         to.strokes.extend_from_slice(picture.strokes());
         to.layers.extend_from_slice(picture.layers());
         to.filters.extend_from_slice(picture.filters());
+        to.matrices.extend_from_slice(picture.matrices());
         // The same commands, with ids that count from the new places.
         let ops = picture.ops().iter().map(|op| {
             let mut op = *op;
             match &mut op {
                 Op::Save | Op::Restore | Op::Concat(_) | Op::ClipRect(_) => {}
                 Op::SaveLayer { paint, .. } => paint.0 += layers,
+                Op::SaveLayer3d { matrix, paint, .. } => {
+                    matrix.0 += matrices;
+                    paint.0 += layers;
+                }
                 Op::ClipRRect(id) => id.0 += rrects,
                 Op::ClipPath(id) => id.0 += paths,
                 Op::DrawRect { paint, .. } => paint.0 += paints,

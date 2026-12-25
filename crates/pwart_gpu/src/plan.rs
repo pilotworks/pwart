@@ -4,13 +4,13 @@ use std::{collections::HashMap, ops::Range};
 
 use bytemuck::{Pod, Zeroable};
 use pwart_core::{
-    Affine, BlendMode, GlyphRun, Image, LayerPaint, Op, Paint, Path, Picture, Point, RRect,
-    RRectId, Rect, Sampling, Shader, Stroke, StrokeId, Style, TileMode,
+    Affine, BlendMode, ColorRange, ColorSpace, GlyphRun, Image, LayerPaint, Op, Paint, Path,
+    Picture, Point, RRect, RRectId, Rect, Sampling, Shader, Stroke, StrokeId, Style, TileMode,
 };
 
 use pwart_raster::{
-    DeviceFilter, GlyphPlacement, ShrinkFactors, device_filters, image_alpha, layer_region,
-    place_glyphs, shrink_factors, shrunk_paint,
+    DeviceFilter, GlyphPlacement, PlacedLayer, ShrinkFactors, device_filters, image_alpha,
+    layer_region, place_glyphs, shrink_factors, shrunk_paint,
 };
 
 use crate::{
@@ -173,6 +173,10 @@ pub(crate) struct BackdropPlan {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Batch {
     pub blend: BatchBlend,
+    /// Whether it needs the pipelines for rare kinds of paints: programs, layers in space,
+    /// gradients between two circles, and images in other color spaces. In the usual shader, they would slow down
+    /// everything else, even if they are not used.
+    pub is_special: bool,
     /// Batches without a texture accept commands with any texture.
     pub texture: Option<BatchTexture>,
     pub instances: Range<u32>,
@@ -245,6 +249,12 @@ pub(crate) struct Plan {
     live_bytes: u64,
     /// Layers and filters that were left out, because they need too much memory.
     pub refused: usize,
+    /// Of the target, and therefore of all layers.
+    pub range: ColorRange,
+    /// What the GPU may still do for this picture.
+    pixels_left: f64,
+    /// For each clip, how many there are with those around it.
+    clip_depths: Vec<u32>,
 }
 
 struct Saved {
@@ -258,6 +268,8 @@ struct LayerUse {
     filters: Vec<DeviceFilter>,
     alpha: f32,
     blend: BlendMode,
+    /// Set if it is turned in space.
+    placed: Option<PlacedLayer>,
 }
 
 struct OpenLayer {
@@ -370,6 +382,10 @@ struct PaintUse {
     /// Index into `Plan::paints`.
     id: u32,
     blend: BatchBlend,
+    /// See `Batch::is_special`.
+    is_special: bool,
+    /// Number of instructions. Zero for paints without a program.
+    program_length: u32,
     texture: Option<BatchTexture>,
 }
 
@@ -388,11 +404,24 @@ pub(crate) struct Caches {
     pub runs: RunBounds,
     /// For all layers of a frame together, in bytes.
     pub max_layer_bytes: u64,
+    /// See `RenderLimits::pixels`.
+    pub max_pixels: u64,
     max_texture_size: i32,
 }
 
 /// Enough for several blurred layers on a 5K screen.
 pub(crate) const DEFAULT_LAYER_BYTES: u64 = 1 << 30;
+
+/// Takes about 0.2 seconds on the development machine. Covers a 4K screen 240 times.
+pub(crate) const DEFAULT_PIXELS: u64 = 2_000_000_000;
+
+/// How much longer some pixels take than a simple one. Measured, but roughly: this only
+/// has to tell a slow frame from one that never ends.
+const FILTER_COST: f64 = 6.0;
+const BACKDROP_COST: f64 = 3.0;
+/// To begin with a program, before any of its instructions. Each of those takes about as
+/// long as a simple pixel.
+const PROGRAM_COST: f64 = 15.0;
 
 impl Caches {
     pub fn new(max_page_size: u32, max_pages: u32) -> Self {
@@ -401,6 +430,7 @@ impl Caches {
             small_images: small_image_cache(max_page_size, max_pages),
             runs: RunBounds::default(),
             max_layer_bytes: DEFAULT_LAYER_BYTES,
+            max_pixels: DEFAULT_PIXELS,
             max_texture_size: max_page_size as i32,
         }
     }
@@ -446,6 +476,8 @@ impl Plan {
         self.layer_count = 0;
         self.live_bytes = 0;
         self.refused = 0;
+        self.pixels_left = caches.max_pixels as f64;
+        self.clip_depths.clear();
         self.open_layer(viewport, viewport);
         self.open[0].starts_with = Start::Target;
         let limits = LayerLimits {
@@ -473,7 +505,7 @@ impl Plan {
         for (index, op) in ops.iter().enumerate() {
             if hidden_depth > 0 {
                 match op {
-                    Op::Save | Op::SaveLayer { .. } => hidden_depth += 1,
+                    Op::Save | Op::SaveLayer { .. } | Op::SaveLayer3d { .. } => hidden_depth += 1,
                     Op::Restore => hidden_depth -= 1,
                     _ => {}
                 }
@@ -500,7 +532,7 @@ impl Plan {
                         self.saved.push(Saved { state, layer: None });
                         continue;
                     }
-                    let filters = device_filters(&paint.filters, state.transform);
+                    let filters = device_filters(&paint.filters, state.transform, self.range);
                     let region = layer_region(state.clip_bounds, bounds, state.transform, &filters);
                     let changes_nothing = paint.blend == BlendMode::Dst
                         || (paint.alpha == 0.0 && paint.blend.ignores_transparent_source());
@@ -512,11 +544,42 @@ impl Plan {
                         filters,
                         alpha: paint.alpha,
                         blend: paint.blend,
+                        placed: None,
                     });
                     self.saved.push(Saved { state, layer });
                     self.open_layer(region, state.clip_bounds);
                     // The clips so far apply to the finished layer, not to its content.
                     state = State::new(state.transform, region);
+                    continue;
+                }
+                Op::SaveLayer3d {
+                    bounds,
+                    matrix,
+                    paint,
+                } => {
+                    let paint = &picture.layers()[paint.0 as usize];
+                    let matrix = &picture.matrices()[matrix.0 as usize];
+                    let filters = |to_layer| device_filters(&paint.filters, to_layer, self.range);
+                    // Room for the margins of blurs.
+                    let max = limits.max_size as u32 - 128;
+                    let placed = PlacedLayer::new(bounds, matrix, state.transform, filters, max);
+                    let visible =
+                        placed.filter(|(p, _)| p.bounds_device.intersects(state.clip_bounds));
+                    let changes_nothing = paint.blend == BlendMode::Dst || paint.alpha == 0.0;
+                    let Some((placed, filters)) = visible.filter(|_| !changes_nothing) else {
+                        hidden_depth = 1;
+                        continue;
+                    };
+                    let layer = Some(LayerUse {
+                        filters,
+                        alpha: paint.alpha,
+                        blend: paint.blend,
+                        placed: Some(placed),
+                    });
+                    self.saved.push(Saved { state, layer });
+                    let region = device_rect(placed.content);
+                    self.open_layer(region, region);
+                    state = State::new(placed.to_layer, region);
                     continue;
                 }
                 Op::Restore => {
@@ -531,7 +594,7 @@ impl Plan {
                 }
                 Op::FilterBackdrop { shape: id, filters } => {
                     let filters = &picture.filters()[filters.0 as usize];
-                    let filters = device_filters(filters, state.transform);
+                    let filters = device_filters(filters, state.transform, self.range);
                     let shape = Shape {
                         rect: rrect(id),
                         outer_id: self.use_rrect(id, picture),
@@ -585,13 +648,17 @@ impl Plan {
                     paint,
                 } => {
                     let run = &picture.glyph_runs()[run.0 as usize];
+                    // Glyphs are drawn in em units.
+                    let pen = stroke(pen).map(|stroke| stroke.scaled(1.0 / run.size));
+                    if pen == Some(None) {
+                        continue;
+                    }
                     let used = self.use_paint(paint.0, picture, &state, &mut uses, caches)?;
                     let paint = &picture.paints()[paint.0 as usize];
                     let glyphs = PlacedRun {
                         run,
                         origin,
-                        // Glyphs are drawn in em units.
-                        stroke: stroke(pen).map(|stroke| stroke.scaled(1.0 / run.size)),
+                        stroke: pen.flatten(),
                     };
                     self.draw_glyphs(&mut state, &glyphs, paint, used, caches, merge)?;
                     continue;
@@ -672,6 +739,7 @@ impl Plan {
                 filters: Vec::new(),
                 alpha: 1.0,
                 blend: BlendMode::SrcOver,
+                placed: None,
             };
             self.put_down(&state, &layer, true, limits, merge);
         }
@@ -760,7 +828,10 @@ impl Plan {
             return;
         };
         let max_size = limits.max_size;
-        let visible = pixel_rect(state.clip_bounds);
+        let visible = match &paint.placed {
+            Some(placed) => placed.shown,
+            None => pixel_rect(state.clip_bounds),
+        };
         let fills_transparent = paint.filters.iter().any(DeviceFilter::fills_transparent);
         let is_used_part_enough = paint.blend.ignores_transparent_source() && !fills_transparent;
         if !layer.has_parts() {
@@ -798,8 +869,9 @@ impl Plan {
             texture_bytes(region)
         };
         let filter_bytes = self.filter_bytes(filters.clone());
+        let cost = pixels(region) + self.filter_cost(filters.clone());
         // Its children are still in use, so room has to be made elsewhere.
-        if !self.make_room(own_bytes + filter_bytes, limits) {
+        if !self.spend(cost) || !self.make_room(own_bytes + filter_bytes, limits) {
             self.filter_passes.truncate(first);
             self.refused += 1;
             return self.abandon(layer);
@@ -821,6 +893,9 @@ impl Plan {
         }
 
         let texture = BatchTexture::Layer(index);
+        if let Some(placed) = &paint.placed {
+            return self.put_down_3d(state, placed, shown, texture, paint, merge);
+        }
         let used = self.layer_paint(shown, texture, paint.alpha, paint.blend);
         let shape = Shape {
             rect: shown,
@@ -861,6 +936,71 @@ impl Plan {
         bytes.iter().take(3).sum()
     }
 
+    fn filter_cost(&self, passes: Range<usize>) -> f64 {
+        let sizes = self.filter_passes[passes].iter().map(|pass| pass.size);
+        let pixels = sizes.map(|(width, height)| f64::from(width) * f64::from(height));
+        pixels.sum::<f64>() * FILTER_COST
+    }
+
+    /// Returns false if the GPU has enough to do already. Smaller things may still fit.
+    fn spend(&mut self, cost: f64) -> bool {
+        let is_possible = cost <= self.pixels_left;
+        if is_possible {
+            self.pixels_left -= cost;
+        }
+        is_possible
+    }
+
+    /// Draws a finished layer that was turned in space. `region` is the part of it that the
+    /// texture has. The rest is transparent.
+    fn put_down_3d(
+        &mut self,
+        state: &State,
+        placed: &PlacedLayer,
+        region: Rect,
+        texture: BatchTexture,
+        layer: &LayerUse,
+        merge: bool,
+    ) {
+        let [x, y, w] = placed.from_device;
+        let bits = |v: f32| v.to_bits() as i32;
+        let (left, top) = (placed.shown.left as f32, placed.shown.top as f32);
+        self.paints.push(GpuPaint {
+            color: [layer.alpha; 4],
+            matrix: [x[0], y[0], x[1], y[1]],
+            origin: [x[2], y[2]],
+            kind: 7,
+            source: [bits(w[0]), bits(w[1]), bits(w[2]), 0],
+            tile: [placed.shown.width(), placed.shown.height()],
+            atlas: [(region.left - left) as i32, (region.top - top) as i32],
+            first_stop: region.width() as u32,
+            stop_count: region.height() as u32,
+            page: -1,
+            blend: layer.blend as u32,
+            ..Default::default()
+        });
+        let paint = PaintUse {
+            id: (self.paints.len() - 1) as u32,
+            is_special: true,
+            program_length: 0,
+            blend: layer.blend.into(),
+            texture: Some(texture),
+        };
+        // The shader cuts the exact shape out of this.
+        let room = state.clip_bounds.outset(2.0, 2.0).round_out();
+        let shape = Shape {
+            rect: placed.bounds_device.intersection(room),
+            outer_id: NONE,
+            inner_id: NONE,
+        };
+        let mut state = State {
+            transform: Affine::IDENTITY,
+            prepared: None,
+            ..*state
+        };
+        self.draw(&mut state, &shape, paint, merge);
+    }
+
     /// Paint that shows a texture whose pixels line up with those of the target.
     fn layer_paint(
         &mut self,
@@ -879,6 +1019,8 @@ impl Plan {
         });
         PaintUse {
             id: (self.paints.len() - 1) as u32,
+            is_special: false,
+            program_length: 0,
             blend: blend.into(),
             texture: Some(texture),
         }
@@ -893,7 +1035,14 @@ impl Plan {
         limits: LayerLimits,
         merge: bool,
     ) {
-        let region = self.open.last().map_or(Rect::default(), |l| l.region);
+        let Some(layer) = self.open.last_mut() else {
+            return;
+        };
+        // Usually, a layer that does not fit into a texture is cut at the end, when it is
+        // known which part is empty. But here, its content is needed already.
+        let visible = pixel_rect(layer.visible);
+        layer.region = device_rect(trimmed(pixel_rect(layer.region), visible, limits.max_size));
+        let region = layer.region;
         // The clips do not matter here: what they hide can still be blurred into
         // what they show.
         let area = state.transform.map_rect_bounds(shape.rect);
@@ -918,7 +1067,8 @@ impl Plan {
             return;
         }
         let bytes = texture_bytes(area) + self.filter_bytes(first..self.filter_passes.len());
-        if !self.make_room(bytes, limits) {
+        let cost = self.filter_cost(first..self.filter_passes.len());
+        if !self.spend(cost) || !self.make_room(bytes, limits) {
             self.filter_passes.truncate(first);
             self.refused += 1;
             return;
@@ -994,6 +1144,7 @@ impl Plan {
             parent_id: state.clip_id,
             padding: [0; 2],
         });
+        self.count_clip(state.clip_id);
         state.clip_id = (self.clips.len() - 1) as u32;
     }
 
@@ -1022,8 +1173,15 @@ impl Plan {
             parent_id: state.clip_id,
             ..GpuClip::zeroed()
         });
+        self.count_clip(state.clip_id);
         state.clip_id = (self.clips.len() - 1) as u32;
         Ok(())
+    }
+
+    /// Call after adding a clip.
+    fn count_clip(&mut self, parent: u32) {
+        let depth = self.clip_depths.get(parent as usize).map_or(0, |d| *d);
+        self.clip_depths.push(depth + 1);
     }
 
     /// Shape id and device bounds of a mask.
@@ -1092,14 +1250,26 @@ impl Plan {
     ) -> Result<PaintUse, Error> {
         let shrunk = factors.and_then(|factors| shrunk_paint(paint, factors));
         let paint = shrunk.as_ref().unwrap_or(paint);
-        self.paints.push(gpu_paint(paint, &mut self.stops));
+        self.paints
+            .push(gpu_paint(paint, &mut self.stops, self.range));
         let id = (self.paints.len() - 1) as u32;
-        let texture = match &paint.shader {
-            Shader::Image { image, .. } => self.place_image(id, image, caches)?,
-            _ => None,
+        let (image, program_length) = match &paint.shader {
+            Shader::Image { image, .. } => (Some(image), 0),
+            Shader::Program { program, image, .. } => {
+                (image.as_ref(), program.instructions().len() as u32)
+            }
+            _ => (None, 0),
         };
+        let texture = match image {
+            Some(image) => self.place_image(id, image, caches)?,
+            None => None,
+        };
+        let is_rare_gradient = matches!(paint.shader, Shader::TwoCircleGradient { .. });
+        let is_converted = image.is_some_and(|image| image.color_space() != ColorSpace::Srgb);
         Ok(PaintUse {
             id,
+            is_special: is_converted || program_length > 0 || is_rare_gradient,
+            program_length,
             blend: paint.blend.into(),
             texture,
         })
@@ -1297,6 +1467,19 @@ impl Plan {
 
     /// `bounds` contains every device pixel that is read or changed.
     fn push_instance(&mut self, instance: Instance, bounds: Rect, paint: PaintUse, merge: bool) {
+        // Every clip is checked for every pixel.
+        let clips = self.clip_depths.get(instance.clip_id as usize);
+        let mut cost = pixels(bounds) * (1.0 + clips.map_or(0.0, |depth| f64::from(*depth)));
+        if paint.blend == BatchBlend::Backdrop {
+            cost *= BACKDROP_COST;
+        }
+        if paint.program_length > 0 {
+            cost *= PROGRAM_COST + f64::from(paint.program_length);
+        }
+        if !self.spend(cost) {
+            self.refused += 1;
+            return;
+        }
         let batch = self.assign_batch(paint, bounds, merge);
         self.ordered.push(Placed {
             instance,
@@ -1322,7 +1505,9 @@ impl Plan {
                 };
                 let overlaps = batch.bounds.intersects(bounds);
                 let sees_everything = batch.blend != BatchBlend::Backdrop || !overlaps;
-                if batch.blend == paint.blend && textures_fit && sees_everything {
+                let is_same_kind =
+                    batch.blend == paint.blend && batch.is_special == paint.is_special;
+                if is_same_kind && textures_fit && sees_everything {
                     batch.bounds = batch.bounds.union(bounds);
                     batch.instances.end += 1;
                     batch.texture = batch.texture.or(paint.texture);
@@ -1336,6 +1521,7 @@ impl Plan {
         let index = self.batches.len() as u32;
         self.batches.push(Batch {
             blend: paint.blend,
+            is_special: paint.is_special,
             texture: paint.texture,
             instances: 0..1,
             bounds,
@@ -1371,6 +1557,11 @@ struct LayerLimits {
     max_size: i32,
     /// Of all textures for layers together.
     max_bytes: u64,
+}
+
+/// Zero if it is empty.
+fn pixels(area: Rect) -> f64 {
+    f64::from(area.width().max(0.0)) * f64::from(area.height().max(0.0))
 }
 
 /// Size of the texture for a layer.
@@ -1464,8 +1655,9 @@ fn gpu_rrect(rrect: &RRect) -> GpuRRect {
 ///
 /// Every gradient is reduced to a matrix into its own space, where it is always
 /// the same: linear runs along x from 0 to 1, radial is the unit circle, conic
-/// starts on the x axis.
-fn gpu_paint(paint: &Paint, gpu_stops: &mut Vec<GpuStop>) -> GpuPaint {
+/// starts on the x axis. Between two circles, the first is at the origin and the second
+/// on the x axis. How far away, and their size, takes the place of `source`.
+fn gpu_paint(paint: &Paint, gpu_stops: &mut Vec<GpuStop>, range: ColorRange) -> GpuPaint {
     let base = GpuPaint {
         color: [paint.alpha; 4],
         page: -1,
@@ -1475,17 +1667,50 @@ fn gpu_paint(paint: &Paint, gpu_stops: &mut Vec<GpuStop>) -> GpuPaint {
     let (gradient, stops) = match &paint.shader {
         Shader::Solid(color) => {
             return GpuPaint {
-                color: color.premultiplied().map(|v| v * paint.alpha),
+                color: color.premultiplied_in(range).map(|v| v * paint.alpha),
+                ..base
+            };
+        }
+        Shader::Program {
+            program,
+            params,
+            image,
+        } => {
+            let first_stop = gpu_stops.len() as u32;
+            // Everything is a small whole number, which floats can hold exactly.
+            gpu_stops.extend(program.instructions().iter().map(|instruction| {
+                let [a, b, c, d] = instruction.args.map(f32::from);
+                let operation = f32::from(instruction.operation as u8);
+                GpuStop {
+                    color: [operation, f32::from(instruction.target), a, b],
+                    offset: c,
+                    padding: [d, f32::from(instruction.parts), 0.0],
+                }
+            }));
+            gpu_stops.extend(program.values(params).into_iter().map(|color| GpuStop {
+                color,
+                offset: 0.0,
+                padding: [0.0; 3],
+            }));
+            let size = |image: &Image| [0, 0, image.width() as i32, image.height() as i32];
+            return GpuPaint {
+                kind: 8,
+                sampling: image
+                    .as_ref()
+                    .map_or(0, |image| gpu_sampling(Sampling::Linear, image, range)),
+                source: image.as_ref().map_or([0; 4], size),
+                first_stop,
+                stop_count: program.instructions().len() as u32,
                 ..base
             };
         }
         Shader::Image {
+            image,
             source,
             transform,
             tile_x,
             tile_y,
             sampling,
-            ..
         } => {
             // The picture guarantees a usable transform.
             let inverse = transform.inverse().unwrap_or_default();
@@ -1493,10 +1718,7 @@ fn gpu_paint(paint: &Paint, gpu_stops: &mut Vec<GpuStop>) -> GpuPaint {
                 matrix: [inverse.a, inverse.b, inverse.c, inverse.d],
                 origin: [transform.e, transform.f],
                 kind: 4,
-                sampling: match sampling {
-                    Sampling::Nearest => 0,
-                    Sampling::Linear => 1,
-                },
+                sampling: gpu_sampling(*sampling, image, range),
                 source: [source.left, source.top, source.width(), source.height()]
                     .map(|v| v as i32),
                 tile: [gpu_tile(*tile_x), gpu_tile(*tile_y)],
@@ -1536,6 +1758,36 @@ fn gpu_paint(paint: &Paint, gpu_stops: &mut Vec<GpuStop>) -> GpuPaint {
             };
             (gradient, stops)
         }
+        Shader::TwoCircleGradient {
+            start_center,
+            start_radius,
+            end_center,
+            end_radius,
+            stops,
+            tile,
+        } => {
+            let from = |a: f32, b: f32| f64::from(b) - f64::from(a);
+            let dx = from(start_center.x, end_center.x);
+            let dy = from(start_center.y, end_center.y);
+            let distance = dx.hypot(dy);
+            let growth = from(*start_radius, *end_radius);
+            let scale = 1.0 / distance.max(growth.abs());
+            let (cos, sin) = if distance > 0.0 {
+                (dx / distance, dy / distance)
+            } else {
+                (1.0, 0.0)
+            };
+            let circles = [distance, f64::from(*start_radius), growth, 0.0];
+            let gradient = GpuPaint {
+                matrix: [cos, -sin, sin, cos].map(|v| (v * scale) as f32),
+                origin: [start_center.x, start_center.y],
+                kind: 6,
+                source: circles.map(|v| ((v * scale) as f32).to_bits() as i32),
+                tile: [gpu_tile(*tile), 0],
+                ..base
+            };
+            (gradient, stops)
+        }
         Shader::ConicGradient {
             center,
             start_angle,
@@ -1554,7 +1806,7 @@ fn gpu_paint(paint: &Paint, gpu_stops: &mut Vec<GpuStop>) -> GpuPaint {
     };
     let first_stop = gpu_stops.len() as u32;
     gpu_stops.extend(stops.iter().map(|stop| GpuStop {
-        color: stop.color.premultiplied(),
+        color: stop.color.premultiplied_in(range),
         offset: stop.offset,
         padding: [0.0; 3],
     }));
@@ -1563,6 +1815,20 @@ fn gpu_paint(paint: &Paint, gpu_stops: &mut Vec<GpuStop>) -> GpuPaint {
         stop_count: stops.len() as u32,
         ..gradient
     }
+}
+
+/// One bit for the kind of sampling, two for the color space, and one for the range.
+fn gpu_sampling(sampling: Sampling, image: &Image, range: ColorRange) -> u32 {
+    let sampling = match sampling {
+        Sampling::Nearest => 0,
+        Sampling::Linear => 1,
+    };
+    let space = match image.color_space() {
+        ColorSpace::Srgb => 0,
+        ColorSpace::DisplayP3 => 1,
+        ColorSpace::Rec2020 => 2,
+    };
+    sampling | space << 1 | u32::from(range == ColorRange::Wide) << 3
 }
 
 fn gpu_tile(tile: TileMode) -> u32 {

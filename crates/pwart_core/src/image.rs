@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use crate::Pixmap;
+use crate::{ColorSpace, Pixmap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlphaType {
@@ -25,6 +25,7 @@ pub struct Image {
 struct Inner {
     id: u64,
     pixels: Pixmap,
+    space: ColorSpace,
     /// The one used last is at the end.
     copies: Mutex<Vec<(CopyKey, Image)>>,
 }
@@ -55,8 +56,6 @@ impl Image {
         mut pixels: Vec<u8>,
         alpha: AlphaType,
     ) -> Result<Self, ImageError> {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-
         if width == 0 || height == 0 {
             return Err(ImageError::Empty);
         }
@@ -76,14 +75,33 @@ impl Image {
                 height,
                 length,
             })?;
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        Ok(Self {
+        Ok(Self::new(pixels, ColorSpace::Srgb))
+    }
+
+    fn new(pixels: Pixmap, space: ColorSpace) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        Self {
             inner: Arc::new(Inner {
-                id,
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
                 pixels,
+                space,
                 copies: Mutex::default(),
             }),
-        })
+        }
+    }
+
+    /// The same numbers, but in another space. Photos from phones are often in
+    /// `DisplayP3`. Their colors are converted while drawing, which takes a little longer.
+    /// Whoever decodes a file has to find out about its space.
+    pub fn with_color_space(&self, space: ColorSpace) -> Self {
+        if space == self.color_space() {
+            return self.clone();
+        }
+        Self::new(self.pixels().clone(), space)
+    }
+
+    pub fn color_space(&self) -> ColorSpace {
+        self.inner.space
     }
 
     /// Unique for the lifetime of the process, shared by clones.

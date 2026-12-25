@@ -185,7 +185,7 @@ fn fs_color_matrix(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
     let color = source_pixel(vec2<i32>(position.xy) + params.source_offset);
     var straight = vec4<f32>(0.0);
     if color.a > 0.0 {
-        straight = vec4<f32>(min(color.rgb / color.a, vec3<f32>(1.0)), color.a);
+        straight = vec4<f32>(min(color.rgb / color.a, vec3<f32>(params.shift.y)), color.a);
     }
     let result = clamp(
         vec4<f32>(
@@ -194,8 +194,8 @@ fn fs_color_matrix(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
             dot(params.matrix[2], straight),
             dot(params.matrix[3], straight),
         ) + params.color,
-        vec4<f32>(0.0),
-        vec4<f32>(1.0),
+        vec4<f32>(params.shift.xxx, 0.0),
+        vec4<f32>(params.shift.yyy, 1.0),
     );
     return vec4<f32>(result.rgb * result.a, result.a);
 }

@@ -1,0 +1,17 @@
+[package]
+name = "pwart_fuzz"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+font-test-data.workspace = true
+pwart_core.workspace = true
+pwart_gpu.workspace = true
+pwart_hal.workspace = true
+pwart_raster.workspace = true
+pwart_testing.workspace = true
+pwart_text.workspace = true

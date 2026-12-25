@@ -19,6 +19,10 @@ const KIND_CONIC: u32 = 3u;
 const KIND_IMAGE: u32 = 4u;
 // A finished layer. Its pixels line up with those of the target.
 const KIND_LAYER: u32 = 5u;
+const KIND_TWO_CIRCLES: u32 = 6u;
+// A layer that was turned in space. Uses the fields of `Paint` for other things.
+const KIND_LAYER_3D: u32 = 7u;
+const KIND_PROGRAM: u32 = 8u;
 
 const TILE_CLAMP: u32 = 0u;
 const TILE_REPEAT: u32 = 1u;
@@ -91,9 +95,12 @@ struct Paint {
     blend: u32,
 }
 
+// Also holds the instructions of programs, and then the numbers that they load.
 struct Stop {
-    color: vec4<f32>, // premultiplied
-    offset: f32,
+    color: vec4<f32>, // premultiplied; operation, target, first and second argument
+    offset: f32,      // third argument
+    fourth: f32,
+    parts: f32,
 }
 
 struct Frame {
@@ -454,7 +461,7 @@ fn texel(paint: Paint, index: vec2<i32>) -> vec4<f32> {
 }
 
 fn image_color(paint: Paint, p: vec2<f32>) -> vec4<f32> {
-    if paint.sampling == SAMPLING_NEAREST {
+    if (paint.sampling & 1u) == SAMPLING_NEAREST {
         return texel(paint, vec2<i32>(floor(p + NEAREST_BIAS)));
     }
     // Texel centers are at half coordinates.
@@ -468,6 +475,101 @@ fn image_color(paint: Paint, p: vec2<f32>) -> vec4<f32> {
         weight.x,
     );
     return mix(upper, lower, weight.y);
+}
+
+// ---- Color spaces, as in `ColorSpace::to_srgb`. Negative numbers mirror the curves.
+
+fn decode_srgb(v: vec3<f32>) -> vec3<f32> {
+    let size = abs(v);
+    let light = select(
+        pow((size + 0.055) / 1.055, vec3<f32>(2.4)),
+        size / 12.92,
+        size <= vec3<f32>(0.04045),
+    );
+    return light * sign(v);
+}
+
+fn encode_srgb(light: vec3<f32>) -> vec3<f32> {
+    let size = abs(light);
+    let v = select(
+        1.055 * pow(size, vec3<f32>(1.0 / 2.4)) - 0.055,
+        size * 12.92,
+        size <= vec3<f32>(0.0031308),
+    );
+    return v * sign(light);
+}
+
+fn decode_rec2020(v: vec3<f32>) -> vec3<f32> {
+    return select(
+        pow((v + 0.0992968) / 1.0992968, vec3<f32>(1.0 / 0.45)),
+        v / 4.5,
+        v < vec3<f32>(0.01805397 * 4.5),
+    );
+}
+
+const SPACE_DISPLAY_P3: u32 = 1u;
+
+fn converted_image_color(paint: Paint, p: vec2<f32>) -> vec4<f32> {
+    let color = image_color(paint, p);
+    let space = (paint.sampling >> 1u) & 3u;
+    if space == 0u || color.a <= 0.0 {
+        return color;
+    }
+    let v = color.rgb / color.a;
+    var light: vec3<f32>;
+    if space == SPACE_DISPLAY_P3 {
+        let l = decode_srgb(v);
+        light = vec3<f32>(
+            dot(l, vec3<f32>(1.2249401763, -0.2249401763, 0.0)),
+            dot(l, vec3<f32>(-0.0420569547, 1.0420569547, 0.0)),
+            dot(l, vec3<f32>(-0.0196375546, -0.0786360456, 1.0982736001)),
+        );
+    } else {
+        let l = decode_rec2020(v);
+        light = vec3<f32>(
+            dot(l, vec3<f32>(1.6604910021, -0.5876411388, -0.0728498633)),
+            dot(l, vec3<f32>(-0.1245504745, 1.1328998971, -0.0083494226)),
+            dot(l, vec3<f32>(-0.0181507634, -0.1005788980, 1.1187296614)),
+        );
+    }
+    var result = encode_srgb(light);
+    if (paint.sampling & 8u) == 0u {
+        result = clamp(result, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    return vec4<f32>(result * color.a, color.a);
+}
+
+// Must match `last_circle` in `shade.rs`. The second circle is on the x axis.
+fn two_circles_color(paint: Paint, p: vec2<f32>) -> vec4<f32> {
+    let distance = bitcast<f32>(paint.source.x);
+    let start = bitcast<f32>(paint.source.y);
+    let growth = bitcast<f32>(paint.source.z);
+    let a = distance * distance - growth * growth;
+    let b = p.x * distance + start * growth;
+    let c = dot(p, p) - start * start;
+    var t = 0.0;
+    if abs(a) < 1e-6 * (distance * distance + growth * growth) {
+        if b == 0.0 {
+            return vec4<f32>(0.0);
+        }
+        t = c / (2.0 * b);
+    } else {
+        let squared = b * b - a * c;
+        if squared < 0.0 {
+            return vec4<f32>(0.0);
+        }
+        let root = sqrt(squared);
+        let t0 = (b + root) / a;
+        let t1 = (b - root) / a;
+        t = max(t0, t1);
+        if start + t * growth < 0.0 {
+            t = min(t0, t1);
+        }
+    }
+    if start + t * growth < 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return gradient_color(paint, t);
 }
 
 fn paint_color(id: u32, position_local: vec2<f32>, device: vec2<f32>) -> vec4<f32> {
@@ -499,8 +601,64 @@ fn paint_color(id: u32, position_local: vec2<f32>, device: vec2<f32>) -> vec4<f3
     }
 }
 
+// Where a device pixel is in a layer that was turned in space, in its pixels. The third
+// number is only positive in front of the viewer.
+fn in_layer_3d(paint: Paint, device: vec2<f32>) -> vec3<f32> {
+    let w = bitcast<vec3<f32>>(paint.source.xyz);
+    return vec3<f32>(
+        apply(paint.matrix, device) + paint.origin,
+        w.x * device.x + w.y * device.y + w.z,
+    );
+}
+
+fn layer_3d_coverage(paint: Paint, device: vec2<f32>) -> f32 {
+    let q = in_layer_3d(paint, device);
+    if q.z <= 0.0 {
+        return 0.0;
+    }
+    let p = q.xy / q.z;
+    // How far this moves in the layer from one device pixel to the next.
+    let w = bitcast<vec3<f32>>(paint.source.xyz);
+    let along_x = (paint.matrix.xy - p * w.x) / q.z;
+    let along_y = (paint.matrix.zw - p * w.y) / q.z;
+    let units = vec2<f32>(
+        length(vec2<f32>(along_x.x, along_y.x)),
+        length(vec2<f32>(along_x.y, along_y.y)),
+    );
+    return box_coverage(vec4<f32>(0.0, 0.0, vec2<f32>(paint.tile)), p, units);
+}
+
+fn layer_3d_texel(paint: Paint, position: vec2<f32>) -> vec4<f32> {
+    let inside = clamp(position, vec2<f32>(0.0), vec2<f32>(paint.tile) - 1.0);
+    let index = vec2<i32>(inside) - paint.atlas;
+    let size = vec2<i32>(i32(paint.first_stop), i32(paint.stop_count));
+    if any(index < vec2<i32>(0)) || any(index >= size) {
+        return vec4<f32>(0.0);
+    }
+    return textureLoad(image, index, 0);
+}
+
+fn layer_3d_color(paint: Paint, device: vec2<f32>) -> vec4<f32> {
+    let q = in_layer_3d(paint, device);
+    let p = q.xy / q.z - 0.5;
+    let base = floor(p);
+    let weight = p - base;
+    let upper = mix(
+        layer_3d_texel(paint, base),
+        layer_3d_texel(paint, base + vec2<f32>(1.0, 0.0)),
+        weight.x,
+    );
+    let lower = mix(
+        layer_3d_texel(paint, base + vec2<f32>(0.0, 1.0)),
+        layer_3d_texel(paint, base + vec2<f32>(1.0, 1.0)),
+        weight.x,
+    );
+    return mix(upper, lower, weight.y);
+}
+
 struct Shaded {
-    color: vec4<f32>,
+    position_local: vec2<f32>,
+    device: vec2<f32>,
     coverage: f32,
 }
 
@@ -532,17 +690,55 @@ fn shade(in: VertexOutput) -> Shaded {
     if coverage > 0.0 {
         coverage *= clip_coverage(device, in.clip_device, in.ids.z);
     }
-    if coverage <= 0.0 {
-        return Shaded(vec4<f32>(0.0), 0.0);
-    }
-    return Shaded(paint_color(in.ids.y, position_local, device), coverage);
+    return Shaded(position_local, device, max(coverage, 0.0));
 }
 
 // For blend modes that the hardware can do.
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let shaded = shade(in);
-    return shaded.color * shaded.coverage;
+    if shaded.coverage == 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return paint_color(in.ids.y, shaded.position_local, shaded.device) * shaded.coverage;
+}
+
+// The same for rare kinds of paints. See `Batch::is_special`.
+@fragment
+fn fs_special(in: VertexOutput) -> @location(0) vec4<f32> {
+    let shaded = shade_special(in);
+    if shaded.coverage == 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return special_color(paints[in.ids.y], shaded) * shaded.coverage;
+}
+
+fn shade_special(in: VertexOutput) -> Shaded {
+    var shaded = shade(in);
+    let paint = paints[in.ids.y];
+    if shaded.coverage > 0.0 && paint.kind == KIND_LAYER_3D {
+        shaded.coverage *= layer_3d_coverage(paint, shaded.device);
+    }
+    return shaded;
+}
+
+fn special_color(paint: Paint, shaded: Shaded) -> vec4<f32> {
+    switch paint.kind {
+        case KIND_LAYER_3D: {
+            return paint.color * layer_3d_color(paint, shaded.device);
+        }
+        case KIND_PROGRAM: {
+            return program_color(paint, shaded.position_local);
+        }
+        case KIND_TWO_CIRCLES: {
+            let p = apply(paint.matrix, shaded.position_local - paint.origin);
+            return paint.color * two_circles_color(paint, p);
+        }
+        default: {
+            let p = apply(paint.matrix, shaded.position_local - paint.origin);
+            return paint.color * converted_image_color(paint, p);
+        }
+    }
 }
 
 // For all other blend modes. Replaces the target with the finished result.
@@ -554,8 +750,124 @@ fn fs_backdrop(in: VertexOutput) -> @location(0) vec4<f32> {
         // let through, so what it has here is out of date.
         discard;
     }
+    let color = paint_color(in.ids.y, shaded.position_local, shaded.device);
+    return on_backdrop(in, color, shaded.coverage);
+}
+
+@fragment
+fn fs_special_backdrop(in: VertexOutput) -> @location(0) vec4<f32> {
+    let shaded = shade_special(in);
+    if shaded.coverage <= 0.0 {
+        discard;
+    }
+    let color = special_color(paints[in.ids.y], shaded);
+    return on_backdrop(in, color, shaded.coverage);
+}
+
+fn on_backdrop(in: VertexOutput, color: vec4<f32>, coverage: f32) -> vec4<f32> {
     let below = textureLoad(backdrop, vec2<i32>(in.position.xy), 0);
-    return mix(below, blended(shaded.color, below, paints[in.ids.y].blend), shaded.coverage);
+    return mix(below, blended(color, below, paints[in.ids.y].blend), coverage);
+}
+
+// ---- Programs, as in `Program::color_at`. See there for what the instructions do.
+
+fn divide(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+    let is_zero = b == vec4<f32>(0.0);
+    return select(a / select(b, vec4<f32>(1.0), is_zero), vec4<f32>(0.0), is_zero);
+}
+
+fn truth(v: vec4<bool>) -> vec4<f32> {
+    return select(vec4<f32>(0.0), vec4<f32>(1.0), v);
+}
+
+// Which of the components take part in a sum.
+fn first_parts(count: u32) -> vec4<f32> {
+    return truth(vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(count));
+}
+
+fn program_texture(paint: Paint, p: vec2<f32>) -> vec4<f32> {
+    if paint.source.z == 0 {
+        return vec4<f32>(0.0);
+    }
+    let color = converted_image_color(paint, p);
+    if color.a <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(color.rgb / color.a, color.a);
+}
+
+fn program_color(paint: Paint, p: vec2<f32>) -> vec4<f32> {
+    var registers: array<vec4<f32>, 16>;
+    registers[0] = vec4<f32>(p, 0.0, 0.0);
+    var result = vec4<f32>(0.0);
+    let values = paint.first_stop + paint.stop_count;
+    for (var i = 0u; i < paint.stop_count; i++) {
+        let code = stops[paint.first_stop + i];
+        let first = u32(code.color.z);
+        let parts = u32(code.parts);
+        if code.color.x == 0.0 {
+            result = stops[values + first].color;
+            registers[u32(code.color.y)] = result;
+            continue;
+        }
+        let a = registers[first];
+        let b = registers[u32(code.color.w)];
+        let c = registers[u32(code.offset)];
+        switch u32(code.color.x) {
+            case 1u: { result = a + b; }
+            case 2u: { result = a - b; }
+            case 3u: { result = a * b; }
+            case 4u: { result = divide(a, b); }
+            case 5u: { result = a - b * floor(divide(a, b)); }
+            case 6u: { result = min(a, b); }
+            case 7u: { result = max(a, b); }
+            case 8u: { result = abs(a); }
+            case 9u: { result = sign(a); }
+            case 10u: { result = floor(a); }
+            case 11u: { result = ceil(a); }
+            case 12u: { result = a - floor(a); }
+            case 13u: { result = sqrt(max(a, vec4<f32>(0.0))); }
+            case 14u: { result = exp(min(a, vec4<f32>(80.0))); }
+            case 15u: { result = log(max(a, vec4<f32>(1e-30))); }
+            case 16u: { result = sin(a); }
+            case 17u: { result = cos(a); }
+            case 18u: {
+                let is_positive = a > vec4<f32>(0.0);
+                let power = pow(select(vec4<f32>(1.0), a, is_positive), b);
+                result = select(vec4<f32>(0.0), power, is_positive);
+            }
+            case 19u: {
+                // atan2(0, 0) is undefined in WGSL.
+                let is_center = (a == vec4<f32>(0.0)) & (b == vec4<f32>(0.0));
+                result = select(atan2(a, select(b, vec4<f32>(1.0), is_center)), vec4<f32>(0.0), is_center);
+            }
+            case 20u: { result = truth(b >= a); }
+            case 21u: { result = min(max(a, b), c); }
+            case 22u: { result = a + (b - a) * c; }
+            case 23u: {
+                let t = clamp(divide(c - a, b - a), vec4<f32>(0.0), vec4<f32>(1.0));
+                result = t * t * (3.0 - 2.0 * t);
+            }
+            case 24u: { result = vec4<f32>(dot(a * first_parts(parts), b)); }
+            case 25u: { result = vec4<f32>(length(a * first_parts(parts))); }
+            case 26u: { result = truth(a < b); }
+            case 27u: { result = truth(a == b); }
+            case 28u: { result = select(b, a, c == vec4<f32>(0.0)); }
+            case 29u: {
+                let d = registers[u32(code.fourth)];
+                result = vec4<f32>(
+                    a[parts & 3u],
+                    b[(parts >> 2u) & 3u],
+                    c[(parts >> 4u) & 3u],
+                    d[(parts >> 6u) & 3u],
+                );
+            }
+            default: { result = program_texture(paint, a.xy); }
+        }
+        registers[u32(code.color.y)] = result;
+    }
+    let color = clamp(result, vec4<f32>(0.0), vec4<f32>(1.0));
+    return paint.color * vec4<f32>(color.rgb * color.a, color.a);
 }
 
 // ---- Blending, as in blend.rs of pwart_raster. See there for the source of the
@@ -621,7 +933,7 @@ fn straight(c: vec4<f32>) -> vec3<f32> {
     if c.a <= 0.0 {
         return vec3<f32>(0.0);
     }
-    return min(c.rgb / c.a, vec3<f32>(1.0));
+    return clamp(c.rgb / c.a, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // `B(Cb, Cs)`

@@ -42,11 +42,21 @@ pub struct Affine { pub a: f32, pub b: f32, pub c: f32, pub d: f32, pub e: f32, 
 ## Color
 
 ```rust
-/// Non-premultiplied, sRGB-encoded, components in 0..=1.
+/// Non-premultiplied, sRGB-encoded. Usually, components are in 0..=1.
 pub struct Color { pub r: f32, pub g: f32, pub b: f32, pub a: f32 }
+
+Color::from_space(ColorSpace::DisplayP3, 1.0, 0.0, 0.0) // redder than sRGB can be
+Color::WHITE.brightened(3.0)                            // HDR: three times as much light
+image.with_color_space(ColorSpace::DisplayP3)           // the same pixels, but mean P3
 ```
 
-The API takes non-premultiplied colors. The renderer converts them; users do not need to care. Components are clamped to 0 to 1, and NaN counts as 0.
+The API takes non-premultiplied colors. The renderer converts them; users do not need to care. NaN counts as 0.
+
+Colors that sRGB does not have lie outside of 0 to 1. They need a target with the format `Rgba16Float`, which the host has to show as **extended sRGB**: encoded like usual, not linear. All other targets show the closest components instead.
+
+- On such a target, `Plus` can get brighter than white. The blend modes from `Multiply` on, and programs, still limit colors to 0 to 1, because their formulas mean nothing beyond that.
+- Color matrices only keep the range on wide targets. Everywhere else, their results are limited to 0 to 1.
+- Images have 8 bits per channel, whatever their space. There are no HDR images yet.
 
 ## Paint
 
@@ -76,7 +86,9 @@ pub enum Shader {
     LinearGradient { start: Point, end: Point, stops: Arc<[Stop]>, tile: TileMode },
     RadialGradient { center: Point, radius: Radius, stops: Arc<[Stop]>, tile: TileMode },
     ConicGradient { center: Point, start_angle: f32, stops: Arc<[Stop]> },
+    TwoCircleGradient { start_center: Point, start_radius: f32, end_center: Point, end_radius: f32, stops: Arc<[Stop]>, tile: TileMode },
     Image { image: Image, source: Rect, transform: Affine, tile_x: TileMode, tile_y: TileMode, sampling: Sampling },
+    Program { program: Program, params: Arc<[f32]>, image: Option<Image> },
 }
 
 pub struct Stop { pub offset: f32, pub color: Color }
@@ -87,9 +99,30 @@ pub enum Sampling { Nearest, Linear }                // default: Linear
 - Gradients interpolate **premultiplied** colors, as in CSS. Otherwise, fading from an opaque color to `transparent` picks up a gray tint.
 - Shader coordinates are in local space at the time of drawing.
 - Angles are in radians. Angle 0 of `ConicGradient` points right and increases clockwise. CSS starts at the top, so the browser subtracts π/2. It always covers exactly one turn, so there is no tile mode; for `repeating-conic-gradient` the browser repeats the stops.
+- `TwoCircleGradient` is `createRadialGradient` of the HTML canvas, and `fx`, `fy` and `fr` of SVG. Points that no circle touches stay transparent.
 - Stop offsets are clamped to 0 to 1, and none may be smaller than the one before it, as in CSS. Stops sharing an offset make a hard edge.
 - `Shader::Image` tiles only the `source` part of the image, rounded out to whole pixels. `transform` maps image pixels to local space.
 - With `Sampling::Linear`, images that are shrunk to half their size or less are averaged first, so that no pixel gets lost. This only looks at `source`: nothing around it bleeds in, and tiles still fit together. `Nearest` does not do that.
+
+## Programs
+
+```rust
+let ripples = Program::new("
+    param center: vec2;
+    param time;
+    let wave = 0.5 + 0.5 * sin(distance(p, center) * 0.3 - time);
+    return vec4(mix(vec3(0.1, 0.2, 0.6), vec3(0.9), wave), 1.0);
+")?;
+let shader = Shader::Program { program: ripples, params: [40.0, 50.0, seconds].into(), image: None };
+```
+
+A program computes the color of each point `p`, in local units. The language is a small part of WGSL; the documentation of `Program` lists all of it.
+
+- `params` holds the numbers of all parameters, one after the other. Changing them costs nothing.
+- Results are colors that are not premultiplied, limited to 0 to 1.
+- There are no loops, at most 256 instructions, and at most 16 values at the same time, one of them `p` at the beginning. `Program::new` explains what is wrong, with the line.
+- Make a program once and keep it. Reading the source is fast, but not free.
+- Programs are carried out one instruction at a time, see [D30](decisions.md#d30-interpret-programs-instead-of-compiling-them). They cost more than built-in paints, so use those where they can do the same.
 
 ## Strokes
 
@@ -128,6 +161,18 @@ let path: Path = b.finish(FillRule::NonZero); // or EvenOdd
 
 Path positions are rounded to 1/1024 of a pixel in device space, so that scrolling can reuse cached masks. Keep a `Path` and draw it again instead of rebuilding it every frame: the cache recognizes paths by id, not by content.
 
+### Combining paths
+
+```rust
+let hole = card.combine(&circle, PathOp::Difference)?; // also Union, Intersect, Xor
+let outline = letters.simplified()?;                   // the same area without overlaps
+```
+
+- Both return an `Option`: `None` if a path is not finite, or if there are more places where lines cross than anyone can wait for.
+- Curves stay curves, and points that do not change come out exactly as they went in.
+- The result has no overlaps and winds the same way everywhere. Neighbors merge without a seam.
+- Use it for shapes that are drawn often or need an outline. To only draw an intersection once, a clip is cheaper.
+
 ## Canvas
 
 ```rust
@@ -140,6 +185,7 @@ impl Canvas {
     pub fn restore(&mut self);
     pub fn with_save(&mut self, f: impl FnOnce(&mut Self));
     pub fn save_layer(&mut self, bounds: Option<Rect>, layer: &LayerPaint);
+    pub fn save_layer_3d(&mut self, bounds: Rect, matrix: &Matrix4, layer: &LayerPaint);
     pub fn concat(&mut self, transform: Affine);
 
     // Clip, always intersecting
@@ -167,6 +213,11 @@ pub struct BoxShadow { pub offset: Point, pub blur_sigma: f32, pub spread: f32, 
 - `concat` applies the new transform **inside** the current one, like Skia and the HTML canvas.
 - `restore` restores both the transform and the clip; for `save_layer` it also composites the layer.
 - `save_layer` draws what follows on its own, starting out transparent. Clips that are already active apply once, to the finished layer. Clips made inside end with it. `bounds` is in local coordinates and rounded out to whole device pixels; content outside is cut off, which keeps layers small. `with_save` and `with_layer` close themselves.
+- `save_layer_3d` does the same, but then turns the finished layer in space. `Matrix4` follows CSS: `rotate_y(0.5).then(perspective(800.0))`. The layer is flat and gets as many pixels as it needs where it is closest to the viewer, so `bounds` is required.
+    - Layers do not cut through each other. Draw those that are farther away first. For `preserve-3d`, multiply the matrices.
+    - For `backface-visibility: hidden`, leave out layers for which `Matrix4::shows_front` is false.
+    - Modes such as `DstIn` only change pixels that the layer covers.
+    - Where a layer is much farther away on one side, fine details there can flicker, because linear filtering only looks at four pixels.
 - Axis-aligned clip rects are intersected as geometry, so clipping twice along the same edge fades it only once. The coverage of all other clips is multiplied.
 - `draw_drrect` draws the coverage of `outer` minus that of `inner`, used for a `border` with the same color on all four sides. Nothing is left where the edges coincide, so a side may have zero width. An empty `inner` leaves no hole.
 - `draw_picture` copies the commands of another picture, but not the paths, glyphs and images they use. Transforms and clips in it end with it. It belongs to the current layer, so blend modes and backdrop filters in it see what is already there.
@@ -221,9 +272,11 @@ pub struct GlyphRun {
 - `shape` handles only text with a single font, script and direction. Itemization, bidi, font fallback and line breaking are up to the caller. `ShapedText` also holds the advance and the source position of every glyph, for line breaking and cursors. `has_char` and `has_missing_glyphs` help to choose fallback fonts.
 - `ShapeOptions` can set the direction, the language and OpenType features. The script is guessed from the text.
 - `FontFace::metrics` gives ascent, descent, line gap and underline for a size. Draw underlines with `draw_rect`.
-- `Font` is a handle to a `GlyphSource`, a trait with two functions: the outline of a glyph, and optionally an image of it. `FontFace` implements it for font files; hosts can implement it for their own glyphs, such as icons.
+- **Variable fonts:** `face.axes()` lists what can be changed, and `face.with_variations(&[(*b"wght", 650.0)])` returns a face with other values. Keep it, like any other face.
+- **Color fonts:** glyphs from `COLR` tables, versions 0 and 1, are drawings that stay sharp at any size. They become part of the picture while text is being recorded. `face.with_palette(1)` chooses other colors, if the font has them. The color of the text is used where the font asks for it.
+- `Font` is a handle to a `GlyphSource`, a trait with three functions: the outline of a glyph, and optionally a picture or an image of it. `FontFace` implements it for font files; hosts can implement it for their own glyphs, such as icons.
 - Glyph positions are rounded: along the line to a quarter of a device pixel, across to a whole one. Rotated and skewed text uses quarters both ways. Glyphs larger than 128 device pixels are not rounded.
-- Glyphs with an image, such as emoji, keep their colors. Only the alpha of the paint, the alpha of a solid color, and the blend mode apply to them.
+- Glyphs with an image or a picture, such as emoji, keep their colors. Only the alpha of the paint, the alpha of a solid color, and the blend mode apply to them.
 - `ShapedText::position_of` and `index_at` convert between places in the text and on the line, for cursors, selections and clicks. Both are for text from left to right.
 - Fonts are untrusted data. `from_bytes` rejects unusable ones; glyphs that turn out to be broken are not drawn.
 
@@ -280,7 +333,11 @@ Anyone can put a path on a web page that takes seconds, or a thousand blurred la
 
 - `path_steps`: work for turning new paths into masks. What does not fit is left out and counted in `FrameStats::postponed`: draw another frame and it appears. A path that exceeds the limit on its own never does, and is counted in `refused`. The CPU renderer has no such limit.
 - `layer_bytes`: memory for layers and filters. When it runs out, layers are drawn in several parts, which takes longer but changes nothing. Layers that do not even fit alone are left out and counted in `refused`.
-- Not limited: how long the GPU takes.
+- `pixels`: how much the GPU draws for each picture, counted again for everything on top of each other. Clips, filters, programs and special blend modes count several times. What exceeds it is left out and counted in `refused`. The default covers a 4K screen 240 times.
+
+### Memory
+
+When the GPU has no memory left, `render` returns `Error::OutOfMemory`, draws nothing, and gives back everything that can be made again. Try again in the next frame. `Renderer::free_memory` does the same on request, such as when a phone asks for it. On the web, a lack of memory only shows as a lost device.
 
 ### Who rasterizes paths
 
@@ -322,10 +379,16 @@ Both features are on by default. Without `wgpu`, pwart does not depend on it at 
 | More than 100,000 dashes and gaps in a contour | Solid line |
 | Gradient with no stops / one stop | Draw nothing / solid color |
 | Gradient with zero length or radius | Solid color of the last stop |
+| `TwoCircleGradient` with the same circle twice, or without any positive radius | Draw nothing |
+| Program with the wrong number of `params`, or with NaN or infinity in them | Draw nothing |
+| NaN as the result of a program | Any color. No crash |
+| `save_layer_3d` seen from the side, or behind the viewer | The layer and its content are not drawn |
+| `save_layer_3d` that reaches behind the viewer | Cut off in front of the viewer |
+| Values for axes that a font does not have, NaN or infinity | Ignored. Others are limited to the range of the axis |
 | Image larger than the device allows | `render` returns an error, unless a smaller copy is enough |
 | `TiledPicture` with NaN in `area` or `origin` | Shows nothing, or treats it as 0 |
 | Path without segments, or with NaN or infinity | Draw nothing. Clip: the clip becomes empty |
-| `GlyphRun.size` that is not positive or not finite | Draw nothing |
+| `GlyphRun.size` that is not positive or not finite, or too small for its stroke | Draw nothing |
 | Glyph with NaN or infinity in its offset, or unknown to the font | Skip that glyph |
 | Extra `restore` | Ignored, with a `debug_assert!` |
 | `save` without `restore` | Closed automatically by `finish` |
@@ -346,4 +409,5 @@ Both features are on by default. Without `wgpu`, pwart does not depend on it at 
 | Hairline when the width is 0 | Draws nothing | Matches `border-width: 0` |
 | `drawString`, `SkTextBlob` | Positioned glyphs only | The browser does its own layout |
 | Clips support difference | Intersection only | CSS does not need it |
-| `SkMatrix` has perspective | Affine only | See [D8](decisions.md#d8-canvas-accepts-affine-transforms-only) |
+| `SkMatrix` has perspective | Only layers have it | See [D8](decisions.md#d8-canvas-accepts-affine-transforms-only) |
+| Runtime effects are compiled | Programs are interpreted | See [D30](decisions.md#d30-interpret-programs-instead-of-compiling-them) |

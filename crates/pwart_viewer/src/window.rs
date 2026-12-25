@@ -17,10 +17,11 @@ use winit::{
 
 use crate::Content;
 
-pub fn run<S: Surface>(content: Content) -> Result<(), Box<dyn Error>> {
+pub fn run<S: Surface>(content: Content, is_wide: bool) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::new()?;
     let mut app = App::<S> {
         content,
+        is_wide,
         state: None,
         error: None,
     };
@@ -30,6 +31,7 @@ pub fn run<S: Surface>(content: Content) -> Result<(), Box<dyn Error>> {
 
 struct App<S: Surface> {
     content: Content,
+    is_wide: bool,
     state: Option<WindowState<S>>,
     /// `ApplicationHandler` callbacks cannot return errors, so keep it for `run`.
     error: Option<Box<dyn Error>>,
@@ -52,7 +54,7 @@ impl<S: Surface> ApplicationHandler for App<S> {
             Content::Page(_) => LogicalSize::new(1512, 900),
             _ => LogicalSize::new(scenes::WIDTH * 2, scenes::HEIGHT * 2),
         };
-        match WindowState::new(event_loop, size) {
+        match WindowState::new(event_loop, size, self.is_wide) {
             Ok(state) => {
                 state.set_title(self.content.name());
                 self.state = Some(state);
@@ -143,10 +145,14 @@ struct WindowState<S: Surface> {
 }
 
 impl<S: Surface> WindowState<S> {
-    fn new(event_loop: &ActiveEventLoop, size: LogicalSize<u32>) -> Result<Self, Box<dyn Error>> {
+    fn new(
+        event_loop: &ActiveEventLoop,
+        size: LogicalSize<u32>,
+        is_wide: bool,
+    ) -> Result<Self, Box<dyn Error>> {
         let attributes = Window::default_attributes().with_inner_size(size);
         let window = Arc::new(event_loop.create_window(attributes)?);
-        let surface = S::new(event_loop, window.clone())?;
+        let surface = S::new(event_loop, window.clone(), is_wide)?;
         let options = RendererOptions {
             target_format: surface.format(),
         };

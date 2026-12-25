@@ -46,13 +46,24 @@ pub trait Backend: Clone + 'static {
     /// still allowed, but have no effect.
     fn is_lost(&self) -> bool;
 
-    fn create_buffer(&self, label: &str, usage: BufferUsage, size: u64) -> Self::Buffer;
+    /// Memory can run out at any time, because other programs use it as well. The renderer
+    /// then frees what it can. On the web, that only becomes known later, and the device is
+    /// lost.
+    fn create_buffer(
+        &self,
+        label: &str,
+        usage: BufferUsage,
+        size: u64,
+    ) -> Result<Self::Buffer, OutOfMemory>;
 
     /// Replaces the content of a buffer. What comes after `data` becomes undefined,
     /// which allows backends to switch to other memory instead of waiting for the GPU.
     fn write_buffer(&self, buffer: &Self::Buffer, data: &[u8]);
 
-    fn create_texture(&self, descriptor: &TextureDescriptor<'_>) -> Self::Texture;
+    fn create_texture(
+        &self,
+        descriptor: &TextureDescriptor<'_>,
+    ) -> Result<Self::Texture, OutOfMemory>;
 
     /// `data` has the given width and height, without gaps between rows.
     fn write_texture(
@@ -366,6 +377,18 @@ pub enum Load {
     /// Red, green, blue and alpha, as they are stored.
     Clear([f64; 4]),
 }
+
+/// The GPU has no memory left for something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutOfMemory;
+
+impl fmt::Display for OutOfMemory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the GPU is out of memory")
+    }
+}
+
+impl std::error::Error for OutOfMemory {}
 
 /// Something went wrong in the graphics API, in its own words.
 #[derive(Clone, Debug, PartialEq, Eq)]

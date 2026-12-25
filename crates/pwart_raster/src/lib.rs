@@ -10,6 +10,7 @@ mod coverage;
 mod filter;
 mod flatten;
 mod glyph;
+mod layer3d;
 mod mask;
 mod shade;
 mod shrink;
@@ -18,28 +19,60 @@ mod tiles;
 
 use std::{mem, rc::Rc};
 
+use shade::mix;
+
 use blend::{blend, to_u8};
 use coverage::{Bounds, Space, box_coverage, rrect_coverage, shadow_coverage};
 use filter::{Colors, Edge};
 pub use filter::{DeviceFilter, blur_block, device_filters, kernel_radius, layer_region};
 pub use flatten::{TOLERANCE, flatten};
 pub use glyph::{GlyphPlacement, image_alpha, place_glyphs};
+pub use layer3d::PlacedLayer;
 pub use mask::{
     PixelRect, WorkLimit, path_bounds, path_mask, path_mask_within, snap_position, stroke_reach,
 };
 use pwart_core::{
-    Affine, BlendMode, Color, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader, Stroke, Style,
+    Affine, BlendMode, Color, ColorRange, Op, Paint, Path, Picture, Pixmap, RRect, Rect, Shader,
+    Stroke, Style,
 };
 pub use shrink::{ShrinkFactors, prepare_images, shrink_factors, shrunk_paint};
 pub use tiles::{PathTile, TILE_SIZE, TiledPath, tile_path};
 
 /// Draws `picture` on top of `clear`, or on transparent pixels when `None`.
 pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) -> Pixmap {
+    match draw(picture, width, height, clear, ColorRange::Standard).pixels {
+        Pixels::Standard(pixmap) => pixmap,
+        Pixels::Wide(_) => unreachable!("the range was given"),
+    }
+}
+
+/// Like `render`, but keeps colors that are outside of `0..=1`. Premultiplied, with the top
+/// row first.
+pub fn render_wide(
+    picture: &Picture,
+    width: u32,
+    height: u32,
+    clear: Option<Color>,
+) -> Vec<[f32; 4]> {
+    match draw(picture, width, height, clear, ColorRange::Wide).pixels {
+        Pixels::Wide(pixels) => pixels,
+        Pixels::Standard(_) => unreachable!("the range was given"),
+    }
+}
+
+fn draw(
+    picture: &Picture,
+    width: u32,
+    height: u32,
+    clear: Option<Color>,
+    range: ColorRange,
+) -> Surface {
     let screen = Rect::from_ltrb(0.0, 0.0, width as f32, height as f32);
-    let mut surface = Surface::new(screen);
+    let mut surface = Surface::new(screen, range);
     if let Some(color) = clear {
-        let pixel = color.premultiplied().map(|v| to_u8(f64::from(v)));
-        surface.pixmap.pixels_mut().fill(pixel);
+        surface
+            .pixels
+            .fill(color.premultiplied_in(range).map(f64::from));
     }
 
     let rrect = |id: pwart_core::RRectId| picture.rrects()[id.0 as usize];
@@ -59,16 +92,44 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
             }
             Op::SaveLayer { bounds, paint } => {
                 let paint = &picture.layers()[paint.0 as usize];
-                let filters = device_filters(&paint.filters, state.transform);
+                let filters = device_filters(&paint.filters, state.transform, range);
                 let region = layer_region(state.clip.visible, bounds, state.transform, &filters);
                 let layer = Layer {
-                    below: mem::replace(&mut surface, Surface::new(region)),
+                    below: mem::replace(&mut surface, Surface::new(region, range)),
                     filters,
                     alpha: paint.alpha,
                     blend: paint.blend,
+                    placed: None,
                 };
                 saved.push((state.clone(), Some(layer)));
                 // The clips so far apply to the finished layer, not to its content.
+                state.clip = Clip::new(region);
+                continue;
+            }
+            Op::SaveLayer3d {
+                bounds,
+                matrix,
+                paint,
+            } => {
+                let paint = &picture.layers()[paint.0 as usize];
+                let matrix = &picture.matrices()[matrix.0 as usize];
+                let filters = |to_layer| device_filters(&paint.filters, to_layer, range);
+                let placed = PlacedLayer::new(bounds, matrix, state.transform, filters, u32::MAX);
+                // An empty surface swallows everything that cannot be seen.
+                let (placed, filters) = match placed {
+                    Some((placed, filters)) => (Some(placed), filters),
+                    None => (None, Vec::new()),
+                };
+                let region = placed.map_or(Rect::default(), |placed| rect_of(placed.content));
+                let layer = Layer {
+                    below: mem::replace(&mut surface, Surface::new(region, range)),
+                    filters,
+                    alpha: paint.alpha,
+                    blend: paint.blend,
+                    placed,
+                };
+                saved.push((state.clone(), Some(layer)));
+                state.transform = placed.map_or(state.transform, |placed| placed.to_layer);
                 state.clip = Clip::new(region);
                 continue;
             }
@@ -77,6 +138,13 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
                     state = previous;
                     if let Some(layer) = layer {
                         let content = mem::replace(&mut surface, layer.below);
+                        if let Some(placed) = layer.placed {
+                            let shown = rect_of(placed.shown);
+                            let content = content.with_filters(&layer.filters, layer.blend, shown);
+                            let look = (layer.alpha, layer.blend);
+                            surface.put_down_3d(&content, &placed, look, &state.clip);
+                            continue;
+                        }
                         let content =
                             content.with_filters(&layer.filters, layer.blend, state.clip.visible);
                         let coverage = |p| state.clip.coverage(p);
@@ -87,7 +155,7 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
             }
             Op::FilterBackdrop { shape, filters } => {
                 let filters = &picture.filters()[filters.0 as usize];
-                let filters = device_filters(filters, state.transform);
+                let filters = device_filters(filters, state.transform, range);
                 let shape = rrect(shape);
                 if let Some(space) = Space::new(state.transform) {
                     let area = state.transform.map_rect_bounds(shape.rect).round_out();
@@ -156,6 +224,10 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
                 let run = &picture.glyph_runs()[run.0 as usize];
                 // Glyphs are drawn in em units.
                 let pen = stroke(pen).map(|stroke| stroke.scaled(1.0 / run.size));
+                if pen == Some(None) {
+                    continue;
+                }
+                let pen = pen.flatten();
                 let paint = &picture.paints()[paint.0 as usize];
                 place_glyphs(run, origin, state.transform, |glyph| match glyph {
                     GlyphPlacement::Outline { path, transform } => {
@@ -200,7 +272,7 @@ pub fn render(picture: &Picture, width: u32, height: u32, clear: Option<Color>) 
         };
         fill(&mut surface, &shape, state.transform, &state.clip, paint);
     }
-    surface.pixmap
+    surface
 }
 
 /// A layer whose content is still being drawn.
@@ -210,6 +282,8 @@ struct Layer {
     filters: Vec<DeviceFilter>,
     alpha: f32,
     blend: BlendMode,
+    /// Set if it was turned in space.
+    placed: Option<PlacedLayer>,
 }
 
 fn pixel_rect(rect: Rect) -> PixelRect {
@@ -218,18 +292,68 @@ fn pixel_rect(rect: Rect) -> PixelRect {
 }
 
 /// Pixels for a part of device space. Layers with filters reach beyond the screen.
+/// Premultiplied colors, row by row.
+enum Pixels {
+    /// Rounded like in a texture with 8 bits.
+    Standard(Pixmap),
+    Wide(Vec<[f32; 4]>),
+}
+
+impl Pixels {
+    fn new(width: u32, height: u32, range: ColorRange) -> Self {
+        match range {
+            ColorRange::Standard => Self::Standard(Pixmap::new(width, height)),
+            ColorRange::Wide => Self::Wide(vec![[0.0; 4]; width as usize * height as usize]),
+        }
+    }
+
+    fn range(&self) -> ColorRange {
+        match self {
+            Self::Standard(_) => ColorRange::Standard,
+            Self::Wide(_) => ColorRange::Wide,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Standard(pixmap) => pixmap.pixels().len(),
+            Self::Wide(pixels) => pixels.len(),
+        }
+    }
+
+    fn get(&self, index: usize) -> [f64; 4] {
+        match self {
+            Self::Standard(pixmap) => pixmap.pixels()[index].map(|v| f64::from(v) / 255.0),
+            Self::Wide(pixels) => pixels[index].map(f64::from),
+        }
+    }
+
+    fn set(&mut self, index: usize, color: [f64; 4]) {
+        match self {
+            Self::Standard(pixmap) => pixmap.pixels_mut()[index] = color.map(to_u8),
+            Self::Wide(pixels) => pixels[index] = color.map(|v| v as f32),
+        }
+    }
+
+    fn fill(&mut self, color: [f64; 4]) {
+        for index in 0..self.len() {
+            self.set(index, color);
+        }
+    }
+}
+
 struct Surface {
     region: PixelRect,
-    pixmap: Pixmap,
+    pixels: Pixels,
 }
 
 impl Surface {
     /// Transparent. `region` has whole coordinates.
-    fn new(region: Rect) -> Self {
+    fn new(region: Rect, range: ColorRange) -> Self {
         let region = pixel_rect(region);
         Self {
             region,
-            pixmap: Pixmap::new(region.width(), region.height()),
+            pixels: Pixels::new(region.width(), region.height(), range),
         }
     }
 
@@ -245,12 +369,13 @@ impl Surface {
         let region = pixel_rect(area).intersection(self.region);
         let mut copy = Self {
             region,
-            pixmap: Pixmap::new(region.width(), region.height()),
+            pixels: Pixels::new(region.width(), region.height(), self.pixels.range()),
         };
         for row in region.top..region.bottom {
             for column in region.left..region.right {
                 let index = copy.index(column, row);
-                copy.pixmap.pixels_mut()[index] = self.pixmap.pixels()[self.index(column, row)];
+                copy.pixels
+                    .set(index, self.pixels.get(self.index(column, row)));
             }
         }
         copy
@@ -275,7 +400,7 @@ impl Surface {
         let mut bounds: Option<Rect> = None;
         for row in self.region.top..self.region.bottom {
             for column in self.region.left..self.region.right {
-                if self.pixmap.pixels()[self.index(column, row)] != [0; 4] {
+                if self.pixels.get(self.index(column, row)) != [0.0; 4] {
                     let pixel = Rect::from_xywh(column as f32, row as f32, 1.0, 1.0);
                     bounds = Some(bounds.map_or(pixel, |b| b.union(pixel)));
                 }
@@ -290,12 +415,7 @@ impl Surface {
         }
         let mut colors = Colors {
             region: self.region,
-            data: self
-                .pixmap
-                .pixels()
-                .iter()
-                .map(|p| p.map(|v| f64::from(v) / 255.0))
-                .collect(),
+            data: (0..self.pixels.len()).map(|i| self.pixels.get(i)).collect(),
         };
         // What each filter has to produce for the ones after it.
         let mut needed = vec![pixel_rect(wanted)];
@@ -305,13 +425,72 @@ impl Surface {
         for (filter, needed) in filters.iter().zip(needed.into_iter().rev()) {
             colors = colors.filtered(filter, edge, needed);
         }
-        let mut pixmap = Pixmap::new(colors.region.width(), colors.region.height());
-        for (pixel, color) in pixmap.pixels_mut().iter_mut().zip(&colors.data) {
-            *pixel = color.map(to_u8);
+        let (width, height) = (colors.region.width(), colors.region.height());
+        let mut pixels = Pixels::new(width, height, self.pixels.range());
+        for (index, color) in colors.data.iter().enumerate() {
+            pixels.set(index, *color);
         }
         Self {
             region: colors.region,
-            pixmap,
+            pixels,
+        }
+    }
+
+    /// Blends a finished layer onto this one that was turned in space.
+    fn put_down_3d(
+        &mut self,
+        content: &Self,
+        placed: &PlacedLayer,
+        (alpha, mode): (f32, BlendMode),
+        clip: &Clip,
+    ) {
+        let size = [placed.shown.width(), placed.shown.height()].map(f64::from);
+        let matrix = placed.from_device.map(|row| row.map(f64::from));
+        // Transparent where the filtered content ends early.
+        let texel = |x: f64, y: f64| {
+            let column = x.clamp(0.0, size[0] - 1.0) as i32 + placed.shown.left;
+            let row = y.clamp(0.0, size[1] - 1.0) as i32 + placed.shown.top;
+            let r = content.region;
+            let is_inside = (r.left..r.right).contains(&column) && (r.top..r.bottom).contains(&row);
+            if is_inside {
+                content.pixels.get(content.index(column, row))
+            } else {
+                [0.0; 4]
+            }
+        };
+        let area = pixel_rect(placed.bounds_device.intersection(clip.visible));
+        let area = area.intersection(self.region);
+        for row in area.top..area.bottom {
+            for column in area.left..area.right {
+                let device = [f64::from(column) + 0.5, f64::from(row) + 0.5];
+                let [x, y, w] = matrix.map(|m| m[0] * device[0] + m[1] * device[1] + m[2]);
+                if w <= 0.0 {
+                    continue;
+                }
+                let p = [x / w, y / w];
+                // How far this moves in the layer from one device pixel to the next.
+                let units = [0, 1].map(|i| {
+                    let along = |axis: usize| (matrix[i][axis] - p[i] * matrix[2][axis]) / w;
+                    along(0).hypot(along(1))
+                });
+                let edges = box_coverage([0.0, 0.0, size[0], size[1]], p, units);
+                let coverage = edges * clip.coverage(device);
+                if coverage <= 0.0 {
+                    continue;
+                }
+                let (u, v) = (p[0] - 0.5, p[1] - 0.5);
+                let (left, top) = (u.floor(), v.floor());
+                let upper = mix(texel(left, top), texel(left + 1.0, top), u - left);
+                let lower = mix(
+                    texel(left, top + 1.0),
+                    texel(left + 1.0, top + 1.0),
+                    u - left,
+                );
+                let color = mix(upper, lower, v - top).map(|v| v * f64::from(alpha));
+                let index = self.index(column, row);
+                let below = self.pixels.get(index);
+                self.pixels.set(index, blend(below, color, coverage, mode));
+            }
         }
     }
 
@@ -328,14 +507,20 @@ impl Surface {
             for column in common.left..common.right {
                 let coverage = coverage([f64::from(column) + 0.5, f64::from(row) + 0.5]);
                 if coverage > 0.0 {
-                    let color = layer.pixmap.pixels()[layer.index(column, row)]
-                        .map(|v| f64::from(v) / 255.0 * f64::from(alpha));
+                    let color = layer.pixels.get(layer.index(column, row));
+                    let color = color.map(|v| v * f64::from(alpha));
                     let index = self.index(column, row);
-                    blend(&mut self.pixmap.pixels_mut()[index], color, coverage, mode);
+                    let below = self.pixels.get(index);
+                    self.pixels.set(index, blend(below, color, coverage, mode));
                 }
             }
         }
     }
+}
+
+fn rect_of(r: PixelRect) -> Rect {
+    let [left, top, right, bottom] = [r.left, r.top, r.right, r.bottom].map(|v| v as f32);
+    Rect::from_ltrb(left, top, right, bottom)
 }
 
 #[derive(Clone)]
@@ -546,10 +731,12 @@ fn fill(surface: &mut Surface, shape: &Shape<'_>, transform: Affine, clip: &Clip
                 coverage *= clip.coverage(device);
             }
             if coverage > 0.0 {
-                let color = shade::color_at(paint, local);
+                let color = shade::color_at(paint, local, surface.pixels.range());
                 let index = surface.index(column, row);
-                let pixel = &mut surface.pixmap.pixels_mut()[index];
-                blend(pixel, color, coverage, paint.blend);
+                let below = surface.pixels.get(index);
+                surface
+                    .pixels
+                    .set(index, blend(below, color, coverage, paint.blend));
             }
         }
     }

@@ -28,6 +28,8 @@ pub(crate) struct Progress {
     done: u64,
     /// The GPU gave up on some commands. What is in the textures is unknown from then on.
     pub has_failed: bool,
+    /// In the words of Metal.
+    pub failure: Option<String>,
     /// Texture uploads that go before the next submission.
     pub uploads: Option<Uploads>,
     pub timing: Option<Timing>,
@@ -65,7 +67,12 @@ impl Progress {
         while let Some((number, commands)) = self.running.front() {
             match commands.status() {
                 MTLCommandBufferStatus::Completed => {}
-                MTLCommandBufferStatus::Error => self.has_failed = true,
+                MTLCommandBufferStatus::Error => {
+                    self.has_failed = true;
+                    self.failure = commands
+                        .error()
+                        .map(|e| e.localizedDescription().to_string());
+                }
                 _ => break,
             }
             self.done = *number;
