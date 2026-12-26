@@ -2,7 +2,7 @@
 
 What a program that uses `pwart` has to know. How versions are numbered is in [API](docs/api.md#stability).
 
-## 0.1.0-alpha.1 (not released yet)
+## 0.1.0-alpha.1 (26 December 2026)
 
 The first version.
 
