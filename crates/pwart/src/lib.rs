@@ -23,7 +23,9 @@
 //! - [`raster`] draws pictures on the CPU, for tests and images without a GPU.
 //! - [`display_list`] shows what is in a picture, for renderers and tools of your own.
 //!
-//! The guide in `docs/guide.md` explains everything step by step.
+//! The [guide] explains everything step by step.
+//!
+//! [guide]: https://github.com/pilotworks/pwart/blob/main/docs/guide.md
 #![forbid(unsafe_code)]
 
 pub use pwart_core::{
@@ -66,3 +68,8 @@ pub mod backend {
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/guide.md")]
 struct Guide;
+
+/// The same for the page on crates.io.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

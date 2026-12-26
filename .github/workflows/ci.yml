@@ -42,6 +42,16 @@ jobs:
           path: target/image-failures
           if-no-files-found: ignore
 
+  # What gets uploaded to crates.io, and with the oldest Rust that we promise.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup toolchain install 1.90 --profile minimal
+      - run: cargo +stable publish --workspace --dry-run --locked
+      - run: cargo +1.90 check -p pwart --locked
+
   wasm:
     runs-on: ubuntu-latest
     steps:

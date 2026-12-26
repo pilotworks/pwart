@@ -4,24 +4,31 @@ members = ["crates/*"]
 default-members = ["crates/pwart_viewer"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pilotworks/pwart"
-publish = false
+# What the dependencies need. CI tries it.
+rust-version = "1.90"
+keywords = ["graphics", "2d", "gpu", "canvas", "skia"]
+categories = ["graphics", "rendering"]
+# Tests need crates that are not published.
+include = ["/src", "/examples", "/README.md", "/LICENSE-*"]
 
 [workspace.dependencies]
-pwart = { path = "crates/pwart" }
-pwart_core = { path = "crates/pwart_core" }
+# Crates with a version are published, see `docs/releasing.md`. They only fit together in
+# exactly the same version.
+pwart = { path = "crates/pwart", version = "=0.1.0-alpha.1" }
+pwart_core = { path = "crates/pwart_core", version = "=0.1.0-alpha.1" }
 pwart_fuzz = { path = "crates/pwart_fuzz" }
-pwart_gpu = { path = "crates/pwart_gpu" }
+pwart_gpu = { path = "crates/pwart_gpu", version = "=0.1.0-alpha.1" }
 pwart_host = { path = "crates/pwart_host" }
-pwart_hal = { path = "crates/pwart_hal" }
-pwart_metal = { path = "crates/pwart_metal" }
-pwart_raster = { path = "crates/pwart_raster" }
+pwart_hal = { path = "crates/pwart_hal", version = "=0.1.0-alpha.1" }
+pwart_metal = { path = "crates/pwart_metal", version = "=0.1.0-alpha.1" }
+pwart_raster = { path = "crates/pwart_raster", version = "=0.1.0-alpha.1" }
 pwart_testing = { path = "crates/pwart_testing" }
-pwart_text = { path = "crates/pwart_text" }
-pwart_wgpu = { path = "crates/pwart_wgpu" }
+pwart_text = { path = "crates/pwart_text", version = "=0.1.0-alpha.1" }
+pwart_wgpu = { path = "crates/pwart_wgpu", version = "=0.1.0-alpha.1" }
 
 bytemuck = { version = "1.25", features = ["derive"] }
 # Loads fontconfig at run time, so building on Linux does not need it.

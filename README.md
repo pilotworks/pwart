@@ -64,6 +64,8 @@ The [roadmap](docs/roadmap.md#platform-support) says when each one gets verified
 | [Parity](docs/parity.md) | Feature coverage compared with Skia and the needs of CSS |
 | [Testing](docs/testing.md) | Image comparison, CPU/GPU cross-checks, fuzzing, benchmarks |
 | [Performance](docs/performance.md) | Measurements, what they led to, and what is still slow |
+| [Changes](CHANGELOG.md) | What is new in each version |
+| [Releasing](docs/releasing.md) | How to publish a version |
 | [Learning](docs/learning.md) | Background knowledge and reading for each milestone |
 
 [CLAUDE.md](CLAUDE.md) holds the working conventions of this repo for Claude Code.

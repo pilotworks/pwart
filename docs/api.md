@@ -13,7 +13,7 @@ The public API is what the crate `pwart` offers. The crates behind it are intern
 | `pwart::gpu::hal` | Grows with every backend. Only matters for those who write one |
 | `pwart::display_list` | Follows what the renderers need. Can change in any version |
 
-Nothing is published yet, so the version stays at 0.1. From the first release on:
+Alpha versions such as `0.1.0-alpha.1` promise nothing: each one can break programs. From 0.1.0 on:
 
 - A change that breaks programs raises the version from 0.1 to 0.2, and so on. Before a name disappears, it is `#[deprecated]` for one version, with a hint about what to use instead.
 - New variants of enums that may grow, such as `Shader`, `Filter` and all errors, do not count as breaking. They are `#[non_exhaustive]`, so a `match` needs a case for everything else.

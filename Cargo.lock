@@ -1466,7 +1466,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "pwart"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "png",
  "pollster",
@@ -1482,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "pwart_bench"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pwart",
  "pwart_testing",
@@ -1490,15 +1490,15 @@ dependencies = [
 
 [[package]]
 name = "pwart_core"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "pwart_d3d12"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "pwart_fuzz"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "font-test-data",
  "pwart_core",
@@ -1511,11 +1511,11 @@ dependencies = [
 
 [[package]]
 name = "pwart_gl"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "pwart_gpu"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "bytemuck",
  "pwart_core",
@@ -1528,11 +1528,11 @@ dependencies = [
 
 [[package]]
 name = "pwart_hal"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "pwart_host"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "fontique",
  "objc2 0.6.5",
@@ -1547,7 +1547,7 @@ dependencies = [
 
 [[package]]
 name = "pwart_metal"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "naga",
  "objc2 0.6.5",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "pwart_notes"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pwart",
  "pwart_host",
@@ -1568,7 +1568,7 @@ dependencies = [
 
 [[package]]
 name = "pwart_page"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pwart",
  "pwart_host",
@@ -1578,7 +1578,7 @@ dependencies = [
 
 [[package]]
 name = "pwart_raster"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pwart_core",
  "pwart_testing",
@@ -1587,7 +1587,7 @@ dependencies = [
 
 [[package]]
 name = "pwart_testing"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "font-test-data",
  "png",
@@ -1599,7 +1599,7 @@ dependencies = [
 
 [[package]]
 name = "pwart_text"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "font-test-data",
  "harfrust",
@@ -1611,7 +1611,7 @@ dependencies = [
 
 [[package]]
 name = "pwart_viewer"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pwart",
  "pwart_host",
@@ -1621,11 +1621,11 @@ dependencies = [
 
 [[package]]
 name = "pwart_vulkan"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "pwart_web"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pwart",
  "pwart_testing",
@@ -1636,7 +1636,7 @@ dependencies = [
 
 [[package]]
 name = "pwart_wgpu"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pollster",
  "pwart_hal",
