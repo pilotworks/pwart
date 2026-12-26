@@ -214,19 +214,39 @@ impl TextLayout {
         self.lines[row.min(last)].index_at(p.x)
     }
 
-    /// One rect for each line that is part of a range.
+    /// What to highlight for a range. Usually one rect for each line, but words from right to
+    /// left can leave gaps.
     pub fn rects_of(&self, range: Range<usize>) -> Vec<Rect> {
-        let mut rects = Vec::new();
+        let mut rects: Vec<Rect> = Vec::new();
         for (row, line) in self.lines.iter().enumerate() {
             if range.start > line.range.end || range.end <= line.range.start {
                 continue;
             }
-            let left = line.x_of(range.start.max(line.range.start));
+            let mut spans = Vec::new();
+            for piece in &line.pieces {
+                let (shaped, text) = piece.shaped();
+                let start = range.start.max(piece.start);
+                let end = range.end.min(piece.start + text.len());
+                if start < end {
+                    let x_of = |index| piece.x + shaped.position_of(text, index - piece.start);
+                    let (a, b) = (x_of(start), x_of(end));
+                    // The start is on the right in words from right to left.
+                    spans.push((a.min(b), a.max(b)));
+                }
+            }
             // A selected line break shows as a bit of extra space.
-            let is_open = range.end > line.range.end;
-            let right = line.x_of(range.end.min(line.range.end)) + if is_open { 6.0 } else { 0.0 };
+            if range.end > line.range.end {
+                spans.push((line.width, line.width + 6.0));
+            }
             let top = row as f32 * self.line_height;
-            rects.push(Rect::from_ltrb(left, top, right, top + self.line_height));
+            let first = rects.len();
+            for (left, right) in spans {
+                match rects[first..].last_mut() {
+                    // Rounding must not leave a gap between two words.
+                    Some(last) if left <= last.right + 0.01 => last.right = right,
+                    _ => rects.push(Rect::from_ltrb(left, top, right, top + self.line_height)),
+                }
+            }
         }
         rects
     }
@@ -281,6 +301,27 @@ mod tests {
             }
             index = next(text, index);
         }
+    }
+
+    #[test]
+    fn selections_cover_words_in_both_directions() {
+        let mut typesetter = Typesetter::default();
+        let text = "ab שלום cd\nx";
+        let layout = typesetter.layout(text, 16.0, f32::INFINITY);
+        let width = layout.lines[0].width;
+        let all = layout.rects_of(0..text.len());
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].left, all[0].right), (0.0, width + 6.0));
+        // The first half of the word is its right half.
+        let word = text.find('ש').unwrap();
+        let half = layout.rects_of(word..word + 4);
+        let whole = layout.rects_of(word..word + 8);
+        assert_eq!((half.len(), whole.len()), (1, 1));
+        assert!(half[0].left > whole[0].left && half[0].left < half[0].right);
+        assert_eq!(half[0].right, whole[0].right);
+        // From "ab" into the word, there is a gap for the part that is not selected.
+        assert_eq!(layout.rects_of(0..word + 4).len(), 2);
+        assert_eq!(layout.rects_of(3..3).len(), 0);
     }
 
     #[test]

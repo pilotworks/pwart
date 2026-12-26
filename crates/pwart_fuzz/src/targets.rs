@@ -513,6 +513,7 @@ fn try_font(face: &FontFace) {
         face.has_char(text.chars().next().unwrap_or(' '));
         if let Ok(shaped) = face.shape(text, 20.0, &ShapeOptions::default()) {
             let _ = shaped.index_at(text, 9.0);
+            let _ = shaped.run.intercepts(1.0, 3.0);
             canvas.draw_glyphs(
                 &shaped.run,
                 Point::new(2.0, 30.0),

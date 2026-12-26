@@ -248,6 +248,65 @@ fn cursors_find_their_place_in_shaped_text() {
 }
 
 #[test]
+fn cursors_find_their_place_in_text_from_right_to_left() {
+    // The font has no such letters, but its empty boxes are as wide as any other glyph.
+    // Several letters, one letter, and letters with marks.
+    for text in ["שלום", "ש", "ب", "שָׁלוֹם", "بِسْمِ"] {
+        let shaped = shape(&noto(), text);
+        assert_eq!(shaped.direction, Direction::RightToLeft);
+        let mut last = shaped.advance + 1.0;
+        for (index, c) in text.char_indices() {
+            if ('\u{591}'..='\u{5c7}').contains(&c) || ('\u{64b}'..='\u{65f}').contains(&c) {
+                continue;
+            }
+            let x = shaped.position_of(text, index);
+            assert!(x < last, "{text:?} at {index}: {x}");
+            assert_eq!(shaped.index_at(text, x - 0.1), index, "{text:?}");
+            last = x;
+        }
+        assert_eq!(shaped.position_of(text, 0), shaped.advance);
+        assert!(shaped.position_of(text, text.len()) < 0.001);
+        assert_eq!(shaped.index_at(text, f32::MAX), 0);
+        assert_eq!(shaped.index_at(text, -5.0), text.len());
+    }
+}
+
+/// Lam and alef are always drawn as one glyph. The lam is read first, so it is on the right.
+#[test]
+fn ligatures_from_right_to_left_are_divided_from_the_right() {
+    let mut shaped = shape(&noto(), "ש");
+    (shaped.advance, shaped.advances) = (10.0, vec![10.0]);
+    let text = "لا";
+    let positions = [0, 2, 4].map(|index| shaped.position_of(text, index));
+    assert_eq!(positions, [10.0, 5.0, 0.0]);
+    let indices = [9.0, 6.0, 1.0].map(|x| shaped.index_at(text, x));
+    assert_eq!(indices, [0, 2, 4]);
+}
+
+/// The direction may also be forced on letters that are usually read the other way.
+#[test]
+fn cursors_follow_the_direction_that_was_asked_for() {
+    let options = ShapeOptions {
+        direction: Some(Direction::RightToLeft),
+        ..ShapeOptions::default()
+    };
+    let shaped = noto().shape("a", 16.0, &options).unwrap();
+    assert_eq!(shaped.position_of("a", 0), shaped.advance);
+    assert_eq!(shaped.position_of("a", 1), 0.0);
+}
+
+#[test]
+fn only_letters_below_the_baseline_interrupt_an_underline() {
+    let text = "agile";
+    let shaped = noto().shape(text, 100.0, &ShapeOptions::default()).unwrap();
+    let found = shaped.run.intercepts(8.0, 14.0);
+    let (left, right) = (shaped.position_of(text, 1), shaped.position_of(text, 2));
+    assert_eq!(found.len(), 1);
+    assert!(left < found[0].start && found[0].end < right, "{found:?}");
+    assert!(found[0].end - found[0].start > 0.5 * (right - left));
+}
+
+#[test]
 fn axes_change_outlines_and_advances() {
     let face = FontFace::from_bytes(font_test_data::CANTARELL_VF_TRIMMED, 0).unwrap();
     let axes = face.axes();

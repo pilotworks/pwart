@@ -297,6 +297,7 @@ pub struct GlyphRun {
 - `shape` handles only text with a single font, script and direction. Itemization, bidi, font fallback and line breaking are up to the caller. `ShapedText` also holds the advance and the source position of every glyph, for line breaking and cursors. `has_char` and `has_missing_glyphs` help to choose fallback fonts.
 - `ShapeOptions` can set the direction, the language and OpenType features. The script is guessed from the text.
 - `FontFace::metrics` gives ascent, descent, line gap and underline for a size. Draw underlines with `draw_rect`.
+- `GlyphRun::intercepts(top, bottom)` gives the ranges of x where glyphs cross a horizontal band, for underlines that leave a gap there (`text-decoration-skip-ink`). They are relative to the origin of the run and do not overlap. Each glyph counts as a whole, from its leftmost to its rightmost place in the band. How much more space to leave is up to the caller. Glyphs without an outline are left out, and a band that is empty or NaN gives nothing.
 - **Variable fonts:** `face.axes()` lists what can be changed, and `face.with_variations(&[(*b"wght", 650.0)])` returns a face with other values. Keep it, like any other face.
 - **Slanted fonts:** `face.with_slant(FontFace::ITALIC_ANGLE)` is for families without an italic font. It slants outlines, images and drawings around the baseline by 14 degrees, as browsers do. The glyphs are slanted, not the canvas: baselines stay sharp, and gradients stay as they are. For a bold font, see [strokes](#strokes).
 - **Emoji of Apple** are drawn 1/8 of the font size lower than their font says, as macOS and its browsers do.
@@ -304,7 +305,7 @@ pub struct GlyphRun {
 - `Font` is a handle to a `GlyphSource`, a trait with three functions: the outline of a glyph, and optionally a picture or an image of it. `FontFace` implements it for font files; hosts can implement it for their own glyphs, such as icons.
 - Glyph positions are rounded: along the line to a quarter of a device pixel, across to a whole one. Rotated and skewed text uses quarters both ways. Glyphs larger than 128 device pixels are not rounded.
 - Glyphs with an image or a picture, such as emoji, keep their colors. Only the alpha of the paint, the alpha of a solid color, and the blend mode apply to them.
-- `ShapedText::position_of` and `index_at` convert between places in the text and on the line, for cursors, selections and clicks. Both are for text from left to right.
+- `ShapedText::position_of` and `index_at` convert between places in the text and on the line, for cursors, selections and clicks. Positions count from the left end of the run in both directions. In text from right to left, the start of the text is therefore at `advance`, and the start of a selection is its right edge. `ShapedText::direction` tells which one it is.
 - Fonts are untrusted data. `from_bytes` rejects unusable ones; glyphs that turn out to be broken are not drawn.
 
 Keep a `FontFace` for as long as its text may be drawn again. Glyphs are cached per face, so loading the same file twice does the work twice.

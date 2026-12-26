@@ -66,7 +66,7 @@ Every feature that is done works on both backends, because the renderer is the s
 | `overflow: hidden` | `clip_rect`, `clip_rrect` | ✅ | M2 |
 | `clip-path` | `clip_path` | ✅ | M3 |
 | Text | `draw_glyphs` | ✅ | M4 |
-| `text-decoration` (solid lines; the text does not interrupt them) | `draw_rect`, `draw_path` | 🟨 | M4 |
+| `text-decoration` (solid lines; `text-decoration-skip-ink` with the places from `intercepts`) | `draw_rect`, `draw_path`, `GlyphRun::intercepts` | 🟨 | M4 |
 | `opacity` | `save_layer` | ✅ | M5 |
 | `mix-blend-mode` | `save_layer` | ✅ | M5 |
 | `box-shadow` | `draw_box_shadow` | ✅ | M7 |

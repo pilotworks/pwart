@@ -2,6 +2,12 @@
 
 What a program that uses `pwart` has to know. How versions are numbered is in [API](docs/api.md#stability).
 
+## Not released yet
+
+- `GlyphRun::intercepts` tells where glyphs cross a horizontal band, for underlines that do not run through them.
+- `ShapedText::position_of` and `index_at` also work for text from right to left. Before, their results were wrong.
+- **Breaking:** `ShapedText` has a new field, `direction`. Only programs that build one themselves have to change.
+
 ## 0.1.0-alpha.1 (26 December 2026)
 
 The first version.

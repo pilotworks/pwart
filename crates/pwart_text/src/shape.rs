@@ -37,6 +37,8 @@ pub struct ShapedText {
     /// Byte index of the text each glyph comes from. Several glyphs may share
     /// one, and one glyph may stand for several characters.
     pub clusters: Vec<usize>,
+    /// What was asked for, or guessed from the script.
+    pub direction: Direction,
 }
 
 impl ShapedText {
@@ -46,23 +48,36 @@ impl ShapedText {
         self.run.glyphs.iter().any(|glyph| glyph.id == 0)
     }
 
-    /// Where a text cursor stands before the character at a byte index, from the start
+    /// Where a text cursor stands before the character at a byte index, from the left end
     /// of the run. `text` is what was shaped.
     ///
-    /// A glyph for several characters, such as a ligature, is divided evenly. Only for
-    /// text from left to right.
+    /// In text from right to left, that is the right edge of the character, and the cursor
+    /// at the end of the text is at 0. A selection from one index to another then has its
+    /// left end at the second one.
+    ///
+    /// A glyph for several characters, such as a ligature, is divided evenly.
     pub fn position_of(&self, text: &str, index: usize) -> f32 {
+        let read = self.distance_to(text, index);
+        match self.direction {
+            Direction::LeftToRight => read,
+            // Rounding could end up slightly outside.
+            Direction::RightToLeft => (self.advance - read).max(0.0),
+        }
+    }
+
+    /// How wide everything before a byte index is, in the order of reading.
+    fn distance_to(&self, text: &str, index: usize) -> f32 {
         let mut x = 0.0;
         for (cluster, advance) in self.clusters(text.len()) {
             if index >= cluster.end {
                 x += advance;
             } else if index > cluster.start {
-                let part = &text[cluster.clone()];
-                let count = |s: &str| s.chars().filter(|c| !is_mark(*c)).count().max(1);
-                let before = text
-                    .get(cluster.start..index)
-                    .map_or(0, |s| s.chars().filter(|c| !is_mark(*c)).count());
-                return x + advance * before as f32 / count(part) as f32;
+                let count = |range| {
+                    let part = text.get(range).unwrap_or("");
+                    part.chars().filter(|c| !is_mark(*c)).count()
+                };
+                let before = count(cluster.start..index);
+                return x + advance * before as f32 / count(cluster).max(1) as f32;
             } else {
                 break;
             }
@@ -83,10 +98,17 @@ impl ShapedText {
             .unwrap_or(0)
     }
 
-    /// Text ranges that share their glyphs, and how wide they are.
+    /// Text ranges that share their glyphs, and how wide they are, in the order of reading.
     fn clusters(&self, end: usize) -> Vec<(Range<usize>, f32)> {
         let mut clusters: Vec<(Range<usize>, f32)> = Vec::new();
-        for (start, advance) in self.clusters.iter().zip(&self.advances) {
+        let count = self.clusters.len().min(self.advances.len());
+        for i in 0..count {
+            // Glyphs are in the order of drawing, so the last one is read first.
+            let i = match self.direction {
+                Direction::LeftToRight => i,
+                Direction::RightToLeft => count - 1 - i,
+            };
+            let (start, advance) = (&self.clusters[i], &self.advances[i]);
             match clusters.last_mut() {
                 Some((range, sum)) if range.start == *start => *sum += advance,
                 last => {
@@ -106,6 +128,11 @@ fn is_mark(c: char) -> bool {
     matches!(
         u32::from(c),
         0x300..=0x36f | 0x200d | 0xfe00..=0xfe0f | 0x1f3fb..=0x1f3ff
+        // Hebrew: accents and vowels.
+        | 0x591..=0x5bd | 0x5bf | 0x5c1..=0x5c2 | 0x5c4..=0x5c5 | 0x5c7
+        // Arabic: vowels, and signs for reading the Quran.
+        | 0x610..=0x61a | 0x64b..=0x65f | 0x670 | 0x6d6..=0x6dc | 0x6df..=0x6e4
+        | 0x6e7..=0x6e8 | 0x6ea..=0x6ed | 0x898..=0x89f | 0x8ca..=0x8e1 | 0x8e3..=0x8ff
     )
 }
 
@@ -132,6 +159,10 @@ impl FontFace {
         buffer.set_language(language.and_then(|tag| Language::from_str(tag).ok()));
         // Only fills in what is not set yet.
         buffer.guess_segment_properties();
+        let direction = match buffer.direction() {
+            harfrust::Direction::RightToLeft => Direction::RightToLeft,
+            _ => Direction::LeftToRight,
+        };
         let features: Vec<Feature> = options
             .features
             .iter()
@@ -172,6 +203,7 @@ impl FontFace {
             advance: x as f32 * scale,
             advances,
             clusters,
+            direction,
         })
     }
 }
